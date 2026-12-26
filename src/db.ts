@@ -14,25 +14,18 @@ import { DEFAULT_PARAMS, type Learnt, type MemoryHistory, type ProgramMemory, ty
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * There was one ChatGPT account, and all models on a subscription used it;
- * now there are several, and each such model names its own. Those that nobody
- * had signed in for were passed over; there is no such model any more.
+ * The steps of the policy agent did not say how much of their input came from
+ * the provider's cache, nor what they cost. It is not known of those that are there.
  */
 const FROM_BEFORE = `
-WITH signedIn AS (SELECT value ->> 'clientId' AS account FROM params WHERE key = 'chatgpt' AND value ->> 'since' IS NOT NULL)
-UPDATE params SET value = json_set(value, '$.models', json((
-  SELECT json_group_array(json(iif(m.value ->> 'provider' = 'chatgpt', json_set(m.value, '$.account', (SELECT account FROM signedIn)), m.value)) ORDER BY m.key)
-  FROM json_each(params.value, '$.models') m
-  WHERE m.value ->> 'provider' <> 'chatgpt' OR EXISTS (SELECT 1 FROM signedIn)
-))) WHERE key = 'agentModels';
-UPDATE params SET value = json_object('hostId', value ->> 'hostId', 'accounts', iif(value ->> 'subject' IS NULL, json('[]'),
-  json_array(json_remove(json_set(value, '$.id', value ->> 'clientId'), '$.hostId', '$.clientId'))
-)) WHERE key = 'chatgpt';
+ALTER TABLE agent_steps ADD COLUMN cachedInputTokens INTEGER;
+ALTER TABLE agent_steps ADD COLUMN cacheWriteTokens INTEGER;
+ALTER TABLE agent_steps ADD COLUMN costUsd REAL;
 `;
 
 /**
@@ -214,8 +207,11 @@ CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, eac
   reasoning TEXT,                           -- null if the provider returned none
   text TEXT NOT NULL,
   toolCalls TEXT NOT NULL,                  -- JSON: [{tool, input, output} or {tool, input, error}]
-  inputTokens INTEGER,
+  inputTokens INTEGER,                      -- all of the input; the next two are parts of it
+  cachedInputTokens INTEGER,                -- read from the provider's cache
+  cacheWriteTokens INTEGER,                 -- written to it
   outputTokens INTEGER,
+  costUsd REAL,                             -- at the prices of that moment; null if it cannot be told
   PRIMARY KEY (runId, step)
 );
 CREATE TABLE IF NOT EXISTS agent_events (   -- what wakes the agent
@@ -557,9 +553,15 @@ export interface AgentRun {
   events: PolicyEvent[];
   summary: string | null;
   error: string | null;
-  /** Of all its steps; null if the provider told none. */
+  /** Of all its steps, as are the next three; null if the provider told none. */
   inputTokens: number | null;
+  /** The part of the input that was read from the provider's cache; null also for steps from before this was recorded. */
+  cachedInputTokens: number | null;
+  /** The part of the input that was written to the cache. */
+  cacheWriteTokens: number | null;
   outputTokens: number | null;
+  /** What the tokens cost at the API's prices of then, in US dollars; null unless it is known of every step. A ChatGPT subscription is not charged for each run. */
+  costUsd: number | null;
   changes: AgentLogEntry[];
 }
 
@@ -580,8 +582,12 @@ export interface AgentStep {
   reasoning: string | null;
   text: string;
   toolCalls: AgentToolCall[];
+  /** As for the whole run. */
   inputTokens: number | null;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
   outputTokens: number | null;
+  costUsd: number | null;
 }
 
 /** Everything that is on record about a run. */
@@ -2498,8 +2504,9 @@ export class Store {
 
   addAgentStep(runId: number, step: Omit<AgentStep, "at">): void {
     this.run(
-      "INSERT INTO agent_steps (runId, step, at, reasoning, text, toolCalls, inputTokens, outputTokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      runId, step.step, Date.now(), step.reasoning, step.text, JSON.stringify(step.toolCalls), step.inputTokens, step.outputTokens,
+      "INSERT INTO agent_steps (runId, step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, costUsd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      runId, step.step, Date.now(), step.reasoning, step.text, JSON.stringify(step.toolCalls),
+      step.inputTokens, step.cachedInputTokens, step.cacheWriteTokens, step.outputTokens, step.costUsd,
     );
   }
 
@@ -2584,7 +2591,10 @@ export class Store {
   /** The columns of a run as listed: without what it was given, which may be long. */
   private static readonly RUN_COLUMNS = `id, startedAt, finishedAt, attempt, provider, model, summary, error,
     (SELECT sum(inputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS inputTokens,
-    (SELECT sum(outputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS outputTokens`;
+    (SELECT sum(cachedInputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cachedInputTokens,
+    (SELECT sum(cacheWriteTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cacheWriteTokens,
+    (SELECT sum(outputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS outputTokens,
+    (SELECT iif(count(*) = count(costUsd), sum(costUsd), NULL) FROM agent_steps WHERE runId = agent_runs.id) AS costUsd`;
 
   private toAgentRun = (r: Row): AgentRun => ({
     ...(r as unknown as Omit<AgentRun, "events" | "changes">),
@@ -2598,7 +2608,7 @@ export class Store {
   getAgentRun(id: number): AgentRunDetail | undefined {
     const r = this.get<Row>(`SELECT ${Store.RUN_COLUMNS}, instructions, prompt FROM agent_runs WHERE id = ?`, id);
     if (!r) return undefined;
-    const steps = this.all<Row>("SELECT step, at, reasoning, text, toolCalls, inputTokens, outputTokens FROM agent_steps WHERE runId = ? ORDER BY step", id);
+    const steps = this.all<Row>("SELECT step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, costUsd FROM agent_steps WHERE runId = ? ORDER BY step", id);
     return {
       ...(this.toAgentRun(r) as Omit<AgentRunDetail, "steps">),
       steps: steps.map((s) => ({ ...(s as unknown as AgentStep), toolCalls: JSON.parse(s.toolCalls as string) })),

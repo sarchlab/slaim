@@ -323,6 +323,21 @@ describe("a failed attempt", () => {
 });
 
 describe("the record of a run", () => {
+  it("says what each step and the run cost at the prices of then; not without prices", async () => {
+    const c = testCluster({ model: scripted(call(["query_state", {}]), say("One."), say("Two."), say("Three.")) });
+    const changeModel = (fields: object) => c.api("admin", "PUT", `${SETTINGS}/agentModels/1`, { provider: "openai", ...fields });
+    const post = async () => (await c.api("alice", "POST", "/api/jobs", job(1)), await c.slaim.policy.idle());
+    // Of 100 tokens in, 30 are cached and 25 written to the cache; 10 are out.
+    await post(); // the list prices of the default model
+    await changeModel({ model: "some-model" });
+    await post();
+    await changeModel({ model: "some-model", prices: { input: 1000, output: 20_000 } });
+    await post();
+    const step = (45 * 2 + 30 * 0.1 + 25 * 2.5 + 10 * 10) / 1e6;
+    expect((await runs(c)).map((r: any) => r.costUsd)).toEqual([expect.closeTo(0.3), null, expect.closeTo(2 * step, 10)]);
+    expect((await c.api("bob", "GET", "/api/agent/runs/1")).body.steps.map((s: any) => s.costUsd)).toEqual([expect.closeTo(step, 10), expect.closeTo(step, 10)]);
+  });
+
   it("holds what the agent was given and each step, for every user to read", async () => {
     const model = scripted(
       call(["query_job", { jobId: 1 }], ["enqueue", { entries: [{ machine: "m1", jobId: 1, count: 1 }], reason: "urgent" }], ["reorder", { jobId: 1, to: "sideways", reason: "too much" }]),
@@ -335,8 +350,8 @@ describe("the record of a run", () => {
     await c.slaim.policy.idle();
 
     const [listed] = await runs(c);
-    expect(Object.keys(listed).sort()).toEqual(["attempt", "changes", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
-    expect(listed).toMatchObject({ attempt: 1, provider: "openai", model: "some-model", inputTokens: 200, outputTokens: 20 });
+    expect(Object.keys(listed).sort()).toEqual(["attempt", "cacheWriteTokens", "cachedInputTokens", "changes", "costUsd", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
+    expect(listed).toMatchObject({ attempt: 1, provider: "openai", model: "some-model", inputTokens: 200, cachedInputTokens: 60, cacheWriteTokens: 50, outputTokens: 20 });
 
     const run = (await c.api("bob", "GET", "/api/agent/runs/1")).body;
     expect(run).toMatchObject(listed);
@@ -345,7 +360,7 @@ describe("the record of a run", () => {
     expect(run.prompt).toBe((user!.content as { text: string }[])[0]!.text);
     expect(run.steps).toMatchObject([
       {
-        step: 1, text: "", inputTokens: 100, outputTokens: 10, at: expect.any(Number),
+        step: 1, text: "", inputTokens: 100, cachedInputTokens: 30, cacheWriteTokens: 25, outputTokens: 10, at: expect.any(Number),
         toolCalls: [
           { tool: "query_job", input: { jobId: 1 }, output: { job: { id: 1, sessionId: 1 }, conversation: [{ id: 1, from: "alice", text: "urgent" }], tasks: [{ command: "./sim --seed 0" }] } },
           { tool: "enqueue", input: { entries: [{ machine: "m1", jobId: 1, count: 1 }] }, output: { ok: true, results: [{ machine: "m1", jobId: 1, ok: true, tasks: 1 }] } },

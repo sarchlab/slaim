@@ -2,7 +2,7 @@
 import { MockLanguageModelV4 } from "ai/test";
 
 const usage = {
-  inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined },
+  inputTokens: { total: 100, noCache: 45, cacheRead: 30, cacheWrite: 25 },
   outputTokens: { total: 10, text: 10, reasoning: undefined },
 };
 export const say = (text: string) => ({ content: [{ type: "text" as const, text }], finishReason: { unified: "stop" as const, raw: undefined }, usage, warnings: [] });

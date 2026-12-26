@@ -11,7 +11,7 @@ import { JobDetail } from "./JobDetail.tsx";
 const run = (id: number, change: Partial<AgentRun> = {}): AgentRun => ({
   id, startedAt: 1_800_000_000_000, finishedAt: 1_800_000_042_000, attempt: 1, provider: "openai", model: "some-model",
   events: [{ type: "job_submitted", jobId: 7, sessionId: 70, messageId: 1, user: "alice", intent: "paper deadline" }],
-  summary: `Summary of ${id}`, error: null, inputTokens: 41_200, outputTokens: 310, changes: [], ...change,
+  summary: `Summary of ${id}`, error: null, inputTokens: 41_200, cachedInputTokens: 30_000, cacheWriteTokens: 1_100, outputTokens: 310, costUsd: 0.0521, changes: [], ...change,
 });
 const detail = (change: Partial<AgentRunDetail> = {}): AgentRunDetail => ({ ...run(3), instructions: "You are the policy agent", prompt: `## Events ${"x".repeat(5000)}`, steps: [], ...change });
 const alice = { login: "alice", isAdmin: false, createdAt: 0 };
@@ -74,11 +74,11 @@ test("a run's page has everything: what it was given, its steps and changes; lon
       body: detail({
         changes: [{ id: 1, runId: 3, at: 1, action: "reorder", detail: { machine: "m1", jobId: 7, tasks: 5, to: "front" }, reason: "a deadline" }],
         steps: [
-          { step: 1, at: 1_800_000_001_000, reasoning: "The deadline is near.", text: "", inputTokens: 100, outputTokens: 10, toolCalls: [
+          { step: 1, at: 1_800_000_001_000, reasoning: "The deadline is near.", text: "", inputTokens: 100, cachedInputTokens: 40, cacheWriteTokens: 60, outputTokens: 10, costUsd: 0.0002, toolCalls: [
             { tool: "query_state", input: {}, output: { machines: "m".repeat(900) } },
             { tool: "reorder", input: { jobId: 999 }, error: "invalid input" },
           ] },
-          { step: 2, at: 1_800_000_002_000, reasoning: null, text: "Put it first.", inputTokens: null, outputTokens: null, toolCalls: [] },
+          { step: 2, at: 1_800_000_002_000, reasoning: null, text: "Put it first.", inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, costUsd: null, toolCalls: [] },
         ],
       }),
     },
@@ -100,6 +100,53 @@ test("a run's page has everything: what it was given, its steps and changes; lon
   expect(screen.queryByText(/mmmm/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /Show result/ }));
   expect(screen.getByText(/mmmm/)).toBeTruthy();
+});
+
+test("a run's page tells the input that came from the provider's cache from the rest, and says so where it is not known", async () => {
+  const step = { at: 1_800_000_001_000, reasoning: null, text: "", toolCalls: [] };
+  const known = { inputTokens: 41_200, cachedInputTokens: 30_000, cacheWriteTokens: 1_100, outputTokens: 310, costUsd: 0.0521 };
+  const notKnown = { ...known, cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };
+  vi.stubGlobal("fetch", fakeFetch({
+    "GET /api/agent/runs/3": { body: detail({ ...known, steps: [{ ...step, ...known, step: 1 }] }) },
+    "GET /api/agent/runs/4": { body: detail({ ...notKnown, id: 4, steps: [{ ...step, ...notKnown, step: 1 }] }) },
+  }));
+  const fact = (label: string) => screen.getByText(label).nextElementSibling!.textContent;
+
+  const { unmount } = renderApp(<AgentRunPage id="3" />, "/agent/runs/3");
+  await screen.findByText("Step 1");
+  expect(["Tokens in", "Tokens in, cached", "Tokens in, not cached", "Tokens out"].map(fact)).toEqual(["41,200", "30,000", "11,200 (1,100 written to the cache)", "310"]);
+  expect(screen.getByText(/41,200 tokens in \(30,000 cached\), 310 out, \$0\.052/)).toBeTruthy();
+  expect(fact("Cost")).toBe("$0.052");
+  unmount();
+
+  renderApp(<AgentRunPage id="4" />, "/agent/runs/4");
+  await screen.findByText("Step 1");
+  expect(["Tokens in", "Tokens in, cached", "Tokens in, not cached", "Tokens out"].map(fact)).toEqual(["41,200", "not told", "not told", "310"]);
+  expect(screen.getByText(/41,200 tokens in, 310 out$/)).toBeTruthy();
+  expect(fact("Cost")).toBe("not known");
+});
+
+test("the list says what each run cost, and a run on a subscription that it is not charged", async () => {
+  const runs = [run(3, { costUsd: 1.234 }), run(2, { costUsd: 0.0001 }), run(1, { cachedInputTokens: null, costUsd: null })];
+  vi.stubGlobal("fetch", fakeFetch({
+    "GET /api/agent/status": { body: well },
+    "GET /api/sessions?limit=50": { body: [] },
+    "GET /api/sessions?kind=standalone&status=lasting&limit=1000": { body: [] },
+    ...noQuestions,
+    "GET /api/agent/wakeups": { body: [] },
+    "GET /api/agent/runs?limit=20": { body: runs, total: 3 },
+    "GET /api/agent/runs/5": { body: detail({ id: 5, provider: "chatgpt" }) },
+  }));
+  const { unmount } = renderApp(<Agent me={alice} agentEnabled />, "/agent");
+  const row = async (id: number) => (await screen.findByRole("link", { name: `Run #${id}` })).closest("tr")!.textContent;
+  expect(await row(3)).toContain("41,20072% cached$1.23");
+  expect(await row(2)).toContain("<$0.001");
+  expect(await row(1)).not.toMatch(/cached|\$/);
+  expect(screen.getByText(/a ChatGPT subscription is not charged for each run/)).toBeTruthy();
+  unmount();
+
+  renderApp(<AgentRunPage id="5" />, "/agent/runs/5");
+  expect((await screen.findByText("Cost at the API's prices")).nextElementSibling!.textContent).toBe("$0.052");
 });
 
 const failed = { status: 403, body: { error: "out of order" } };

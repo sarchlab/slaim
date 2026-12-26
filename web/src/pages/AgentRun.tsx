@@ -6,11 +6,17 @@ import type { AgentChange, AgentModel, AgentRunDetail, AgentStep, AgentToolCall,
 import { EventName, PROVIDERS, RunState } from "../components/agent.tsx";
 import { CopyBlock, Fact, Notice, Page, QueryError, Section } from "../components/bits.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { bytes, count, duration, when } from "../format.ts";
+import { bytes, count, duration, usd, when } from "../format.ts";
 
 const pretty = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 const words = (name: string): string => name.replaceAll("_", " ");
 const tokens = (n: number | null): string => (n === null ? "not told" : count(n));
+
+/** The input that did not come from the provider's cache, and how much of it was put there for the next time. */
+function notCached({ inputTokens, cachedInputTokens, cacheWriteTokens }: AgentRunDetail): string {
+  if (inputTokens === null || cachedInputTokens === null) return tokens(null);
+  return count(inputTokens - cachedInputTokens) + (cacheWriteTokens ? ` (${count(cacheWriteTokens)} written to the cache)` : "");
+}
 
 /** Text of any length: shown if it is short, else behind a button that says how long it is. */
 function Long({ name, text, open: initially = text.length <= 400 }: { name: string; text: string; open?: boolean }) {
@@ -39,7 +45,7 @@ const ToolCall = ({ call }: { call: AgentToolCall }) => (
 const Step = ({ step }: { step: AgentStep }) => (
   <div>
     <Stack gap="xs">
-      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in, {tokens(step.outputTokens)} out</span></Text>
+      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in{step.cachedInputTokens !== null && ` (${count(step.cachedInputTokens)} cached)`}, {tokens(step.outputTokens)} out{step.costUsd !== null && `, ${usd(step.costUsd)}`}</span></Text>
       {step.reasoning && <Long name="reasoning" text={step.reasoning} open={false} />}
       {step.text && <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{step.text}</Text>}
       {step.toolCalls.map((call, i) => <ToolCall key={i} call={call} />)}
@@ -69,7 +75,10 @@ export function AgentRunPage({ id }: { id: string }) {
             <Fact label="Attempt" value={r.attempt} />
             <Fact label="Model" value={`${r.model} (${PROVIDERS[r.provider as AgentModel["provider"]] ?? r.provider})`} />
             <Fact label="Tokens in" value={tokens(r.inputTokens)} />
+            <Fact label="Tokens in, cached" value={tokens(r.cachedInputTokens)} />
+            <Fact label="Tokens in, not cached" value={notCached(r)} />
             <Fact label="Tokens out" value={tokens(r.outputTokens)} />
+            <Fact label={r.provider === "chatgpt" ? "Cost at the API's prices" : "Cost"} value={r.costUsd === null ? "not known" : usd(r.costUsd)} />
           </SimpleGrid>
 
           <Section title="Woken by">

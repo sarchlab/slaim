@@ -357,7 +357,7 @@ it("the state filters and counts agree with each job's own state, for every kind
   // Held: only while nothing of it is in a machine's queue or running.
   expect(all.filter((j) => j.state === "held").every((j) => j.held && j.taskCounts.queued && !j.taskCounts.pending && !j.taskCounts.running)).toBe(true);
   expect(all.filter((j) => j.state === "pending").every((j) => j.taskCounts.pending && !j.taskCounts.running)).toBe(true);
-});
+}, 30_000); // it makes 512 jobs, for which GitHub's runners may take more than the usual 5 s
 
 describe("long waits of open jobs", () => {
   // Only the date is faked: it stands still, but for `pause`.
