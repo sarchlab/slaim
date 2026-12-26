@@ -358,6 +358,8 @@ describe("what the policy agent is shown of memory", () => {
     const used = { measured: 1, medianMb: 1500, highestMb: 1500, aboveDeclared: 1, highestOfRunningMb: 3500 };
     expect(state.activeJobs[0].memoryUsed).toEqual(used);
     expect(state).not.toHaveProperty("tasksSentBack");
+    // The same amount as the dispatcher counts: one task holds more than its booking.
+    expect((await tools(c)("query_machine", { machine: "m1" })).running).toMatchObject([{ jobId: 1, tasks: 2, bookedMemoryMb: 6500 }]);
     const queried = await tools(c)("query_job", { jobId: 1 });
     expect(queried.memoryByProgram).toEqual([{ program: "./sim --seed _", ...used }]);
     expect(queried.tasks).toContainEqual(expect.objectContaining({ declaredMemoryMb: 1000, bookedMemoryMb: 3000, peakMemoryMb: 3500 }));
@@ -431,6 +433,15 @@ describe("what the policy agent is shown of memory", () => {
       history: [{ reason: "submitted" }, { reason: "enqueued" }, { reason: "started" }, { reason: "low_memory", machine: "m1", bookedMemoryMb: 100, memoryMb: 5000 }],
     });
     expect(state.activeJobs[0].memoryUsed).toEqual({ stoppedForMemory: 1 });
+
+    // The others can be read while all of these stay where they are.
+    const rest = await tools(c)("query_state", { skipSentBack: 20 });
+    expect(rest.tasksSentBack.map((t: any) => t.taskId)).toEqual([4, 3, 2, 1]);
+    expect(rest.tasksSentBack[3].history.map((e: any) => e.reason)).toEqual(["submitted", "enqueued", "started", "process_gone"]);
+    expect(rest).not.toHaveProperty("tasksSentBackNotListed");
+    expect((await tools(c)("query_state", { skipSentBack: 2 })).tasksSentBackNotListed).toBe(2);
+    expect(await tools(c)("query_state", { skipSentBack: 24 })).not.toHaveProperty("tasksSentBack");
+    expect((await tools(c)("query_state", {})).tasksSentBack).toEqual(state.tasksSentBack);
 
     // Once it is placed it is not listed; stopped again, its latest entries are.
     for (let attempt = 1; attempt < 4; attempt++) {

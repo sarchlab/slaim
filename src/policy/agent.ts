@@ -100,9 +100,10 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it
   needs: book clearly more, or take a machine with more free memory. If no machine is large enough,
-  leave it queued and say so in its job's session. If some are not listed (tasksSentBackNotListed),
-  first place those that are, by their index (firstIndex and lastIndex in enqueue), and call
-  query_state for the next: an enqueue by count alone may take some whose history you have not read.
+  leave it queued and say so in its job's session. If more follow (tasksSentBackNotListed), read
+  them with query_state, skipSentBack set to how many you have read that are still queued. Place such
+  tasks by their index (firstIndex and lastIndex in enqueue): an enqueue by count alone may take some
+  whose history you have not read.
 - Pending tasks that wait long may have others before them, or not fit yet: query_machine tells what
   each waits for. Leave them, move them to a machine with more room, or, if the booking is higher than
   such tasks need, take them back and enqueue them with a lower one.

@@ -1594,17 +1594,18 @@ export class Store {
 
   /**
    * Tasks in the global queue that had to leave a machine: stopped, lost, not
-   * started, or too large for it. At most `limit` of them, those that memory
-   * was the reason for first, then the latest; and how many there are.
+   * started, or too large for it. At most `limit` of them after the first
+   * `skip`, those that memory was the reason for first, then the latest; and
+   * how many there are in all (0 also if none is left after those skipped).
    */
-  tasksSentBack(limit: number): { total: number; tasks: Task[] } {
+  tasksSentBack(limit: number, skip = 0): { total: number; tasks: Task[] } {
     const rows = this.all<Row & { total: number }>(
       `SELECT t.*, s.total FROM (
          SELECT e.taskId, max(e.id) AS last, max(e.reason IN ('low_memory', 'too_large')) AS memory, count(*) OVER () AS total
          FROM task_events e JOIN tasks q ON q.id = e.taskId WHERE e.${SENT_BACK} AND q.state = 'queued'
-         GROUP BY e.taskId ORDER BY memory DESC, last DESC LIMIT ?
+         GROUP BY e.taskId ORDER BY memory DESC, last DESC LIMIT ? OFFSET ?
        ) s JOIN tasks t ON t.id = s.taskId ORDER BY s.memory DESC, s.last DESC`,
-      limit,
+      limit, skip,
     );
     return { total: rows[0]?.total ?? 0, tasks: rows.map(({ total: _, ...r }) => this.toTask(r)) };
   }

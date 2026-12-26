@@ -113,9 +113,10 @@ const SENT_BACK_ENTRIES = 8;
 /** And of its command this much. */
 const SENT_BACK_COMMAND = 300;
 
-/** Tasks to place anew after they were stopped, lost or sent back, each with what happened to it. */
-function sentBack(store: Store) {
-  const { total, tasks } = store.tasksSentBack(SENT_BACK_TASKS);
+/** Tasks to place anew after they were stopped, lost or sent back, each with what happened to it; not the first `skip`. */
+function sentBack(store: Store, skip: number) {
+  const { total, tasks } = store.tasksSentBack(SENT_BACK_TASKS, skip);
+  const after = total - skip - tasks.length;
   if (total === 0) return {};
   return {
     tasksSentBack: tasks.map((t) => {
@@ -131,7 +132,7 @@ function sentBack(store: Store) {
         history: history.map(historyEntry),
       };
     }),
-    ...(total > tasks.length ? { tasksSentBackNotListed: total - tasks.length } : {}),
+    ...(after > 0 ? { tasksSentBackNotListed: after } : {}),
   };
 }
 
@@ -233,8 +234,8 @@ function mismatch(m: Machine, j: Pick<JobSummary, "os" | "arch" | "labels">): st
   return `${m.name} is not what the job asks for: ${wrong.join(", ")}`;
 }
 
-/** A compact picture of the cluster for the agent, with the jobs and sessions that its events are about, whether or not they are listed anyway. */
-export function snapshot(store: Store, about: Concerned = concernedWith()) {
+/** A compact picture of the cluster for the agent, with the jobs and sessions that its events are about, whether or not they are listed anyway; of the tasks sent back without the first so many. */
+export function snapshot(store: Store, about: Concerned = concernedWith(), skipSentBack = 0) {
   const running = store.runningTasks();
   const queues = store.queues();
   const has = work(store);
@@ -297,7 +298,7 @@ export function snapshot(store: Store, about: Concerned = concernedWith()) {
       };
     }),
     /** They wait in the global queue. */
-    ...sentBack(store),
+    ...sentBack(store, skipSentBack),
     unfinishedJobs,
     unfinishedJobsNotListed: unfinishedJobs - [...jobs.values()].filter((j) => UNFINISHED_STATES.includes(j.state)).length,
     /** The newest of them, if there are many, and those that the events are about, finished or not. */
@@ -500,12 +501,14 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
   const tools = {
     query_state: tool({
       description:
-        "The current state, as in the prompt: the global note, machines with their queues, unfinished jobs, standalone sessions in force and open, wake-ups and users.",
-      inputSchema: z.object({}),
-      execute: async () => {
+        "The current state, as in the prompt: the global note, machines with their queues, unfinished jobs, standalone sessions in force and open, wake-ups and users. bookedMemoryMb of a machine is what its running tasks hold: what is booked for each, or its peak so far if that is more.",
+      inputSchema: z.object({
+        skipSentBack: z.number().int().min(0).optional().describe("Leave out this many of tasksSentBack from its start, to read those after them."),
+      }),
+      execute: async ({ skipSentBack }) => {
         const globalNote = store.getGlobalNote();
         about.queriedNotes.add(noteKey(null, globalNote));
-        return { globalNote, ...snapshot(store, concernedWith(about.queried, about.queriedNotes)) };
+        return { globalNote, ...snapshot(store, concernedWith(about.queried, about.queriedNotes), skipSentBack) };
       },
     }),
     list_jobs: tool({
@@ -589,7 +592,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_machine: tool({
-      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
+      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job, bookedMemoryMb being what they hold together: what is booked for each, or its peak so far if that is more. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
       inputSchema: z.object({
         machine: z.string(),
         after: z.number().int().optional().describe("Go on from an earlier answer: its next."),
@@ -604,6 +607,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const room = rooms(input).get(name)!;
         const { unbooked, measured } = room;
         const waitsFor = (r: (typeof runs)[number]) => obstacles({ cores: r.cores, memoryMb: r.bookedMemoryMb, gpus: r.gpus, diskMb: r.diskMb }, room);
+        const heldMb = new Map(input.running.map((t) => [t.id, holds(t).memoryMb]));
         // Rounded down, to hundredths of a core.
         const least = (...of: number[]) => Math.max(0, Math.floor(Math.min(...of) * 100) / 100);
         return {
@@ -617,7 +621,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           queuedTasks: tasks,
           queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),
-          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: tasks.reduce((n, t) => n + t.cores, 0), bookedMemoryMb: mb(tasks.reduce((n, t) => n + t.bookedMemoryMb!, 0)) })),
+          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: tasks.reduce((n, t) => n + t.cores, 0), bookedMemoryMb: mb(tasks.reduce((n, t) => n + heldMb.get(t.id)!, 0)) })),
         };
       },
     }),
