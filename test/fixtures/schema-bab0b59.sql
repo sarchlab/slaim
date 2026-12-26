@@ -172,8 +172,11 @@ CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, eac
   reasoning TEXT,                           -- null if the provider returned none
   text TEXT NOT NULL,
   toolCalls TEXT NOT NULL,                  -- JSON: [{tool, input, output} or {tool, input, error}]
-  inputTokens INTEGER,
+  inputTokens INTEGER,                      -- all of the input; the next two are parts of it
+  cachedInputTokens INTEGER,                -- read from the provider's cache
+  cacheWriteTokens INTEGER,                 -- written to it
   outputTokens INTEGER,
+  costUsd REAL,                             -- at the prices of that moment; null if it cannot be told
   PRIMARY KEY (runId, step)
 );
 CREATE TABLE IF NOT EXISTS agent_events (   -- what wakes the agent

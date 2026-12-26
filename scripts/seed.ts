@@ -9,7 +9,7 @@
  */
 import type { PolicyEvent } from "../src/policy/events.ts";
 import { fingerprint, type Resources } from "../src/scheduler.ts";
-import { contentHash, USAGE_SAMPLE_MS, type MachineUse, type QueueChange, type Store } from "../src/db.ts";
+import { contentHash, USAGE_SAMPLE_MS, type MachineUse, type QueueChange, type Store, type Task } from "../src/db.ts";
 import { machineViews } from "../src/views.ts";
 
 const MINUTE = 60_000;
@@ -213,7 +213,8 @@ class Ledger {
   constructor(machines: MachineSpec[], r: ReturnType<typeof random>) {
     this.r = r;
     this.order = machines.filter((m) => m.state === "ready");
-    for (const m of this.order) this.free.set(m.name, { cores: m.cores, memoryMb: m.memoryMb, gpus: m.gpus });
+    // A tenth of the memory stays free, as the scheduler has it.
+    for (const m of this.order) this.free.set(m.name, { cores: m.cores, memoryMb: 0.9 * m.memoryMb, gpus: m.gpus });
   }
   place(p: Project, need: Resources): string | null {
     const fits = (m: MachineSpec) => {
@@ -452,7 +453,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
       const lost = store.listTasks({ jobId: bigJobId, state: "queued", limit: 2, order: "index" });
       for (const t of lost) {
         at(now - 3 * HOUR - 20 * MINUTE, () => start(bigJobId, t, "epyc-112"));
-        at(now - 3 * HOUR - 12 * MINUTE, () => store.loseTask(t, { kill: false }));
+        at(now - 3 * HOUR - 12 * MINUTE, () => store.loseTask(t, "process_gone", { kill: false }));
       }
 
       // Jobs that waited long are reported as the monitor does, an hour after they came.
@@ -460,34 +461,78 @@ export function seed(store: Store, now = Date.now()): Seeded {
       store.takeLongWaitingJobs(HOUR);
 
       // ---- what the policy agent did lately
-      const agent = (t: number, event: PolicyEvent, actions: [string, unknown, string][], summary: string) =>
+      type Actions = [tool: string, detail: unknown, reason: string][];
+      /** A run of the agent at `t`: with what it did, or a function that does it in that run. */
+      const agent = (t: number, event: PolicyEvent, did: Actions | ((runId: number) => Actions), summary: string) =>
         at(t, () => {
           store.addAgentEvent(event);
           const eventIds = store.takeAgentEvents(1).map((e) => e.id);
           const run = store.startAgentRun({ eventIds, provider: "openai", model: "gpt-6.2-sol", instructions: "(made up by the demo)", prompt: `## Events\n${JSON.stringify(event)}` });
+          const actions = typeof did === "function" ? did(run) : did;
           store.addAgentStep(run, { step: 1, reasoning: "(made up by the demo)", text: "", toolCalls: actions.map(([tool, detail, reason]) => ({ tool, input: { reason }, output: { ok: true, ...(detail as object) } })), inputTokens: 41_200, cachedInputTokens: 9_000, cacheWriteTokens: 32_200, outputTokens: 310, costUsd: 0.0845 });
           store.addAgentStep(run, { step: 2, reasoning: null, text: summary, toolCalls: [], inputTokens: 41_700, cachedInputTokens: 41_200, cacheWriteTokens: 500, outputTokens: 60, costUsd: 0.00597 });
           for (const [action, detail, reason] of actions) store.logAgentAction(run, action, detail, reason);
           store.finishAgentRun(run, { summary });
         });
-      const changes = (action: string, list: QueueChange[], reason: string): [string, unknown, string][] =>
+      const changes = (action: string, list: QueueChange[], reason: string): Actions =>
         list.filter((c) => c.tasks > 0).map((c) => [action, c, reason]);
       agent(
         now - 15 * HOUR, store.jobSubmitted(store.getJob(bigJobId)!),
         changes("enqueue", bigQueues.slice(0, 12), "The 100,000-task sweep would take the whole cluster for two days; its intent allows others to go first, so it gets about 16,000 cores"),
         "Put the sweep in the epyc machines' queues, a share of each.",
       );
+      // Three tasks of the sweep that need far more memory than their owner declared.
+      const [again, heavy, returned] = store.listTasks({ jobId: bigJobId, state: "queued", limit: 3, offset: 2, order: "index" }) as [Task, Task, Task];
+      const book = (tasks: Task[], machine: string, memoryMb: number, reason: string) => (runId: number): Actions => {
+        for (const t of tasks) store.enqueue({ machine, jobId: bigJobId, count: 1, firstIndex: t.idx, lastIndex: t.idx, memoryMb, fit: ANY, by: { runId, reason } });
+        return [["enqueue", { machine, jobId: bigJobId, tasks: tasks.length, bookedMemoryMb: memoryMb }, reason]];
+      };
+      const begin = (...tasks: Task[]) => {
+        for (const t of tasks) (store.startTask(t.id), store.confirmTaskStart(t.id));
+      };
+      /** Stops a task on a machine that has little memory left, which is as it was afterwards. */
+      const stop = (t: Task, machine: string, usedMb: number) => {
+        store.recordTaskPeak(t.id, usedMb);
+        const { freeMemoryMb } = store.getMachine(machine)!;
+        store.updateMachine(machine, { freeMemoryMb: 71_300 });
+        store.loseTask(store.getTask(t.id)!, "low_memory", { kill: false, memoryMb: usedMb });
+        store.updateMachine(machine, { freeMemoryMb });
+      };
+      const ended: PolicyEvent = { type: "tasks_finished", jobId: bigJobId, machine: "epyc-020", succeeded: 40, failed: 0, cancelled: 0 };
+      const stopped = (machine: string, tasks: number): PolicyEvent => ({ type: "tasks_stopped", jobId: bigJobId, machine, tasks });
+      agent(now - 6 * HOUR, ended, book([again, heavy, returned], "epyc-020", 3 * 1024, "The sweep's finished tasks used 2.1 GB at most, so 3 GB for each leaves room"), "Refilled epyc-020.");
+      at(now - 5.9 * HOUR, () => begin(again, heavy, returned));
+      at(now - 5.4 * HOUR, () => [again, heavy].forEach((t, i) => stop(t, "epyc-020", (58 + 9 * i) * 1024)));
+      at(now - 5.4 * HOUR, () => stop(returned, "epyc-020", 212 * 1024));
+      agent(now - 5.3 * HOUR, stopped("epyc-020", 3), (runId) => [
+        ...book([again, heavy], "epyc-021", 90 * 1024, "They were stopped at 58 and 67 GB, which is only the least they need; epyc-021 has room for 90 GB each")(runId),
+        ...book([returned], "epyc-099", 400 * 1024, "It was stopped at 212 GB and still growing; epyc-099 has the most memory free")(runId),
+      ], "Placed the three stopped tasks anew, with much more memory.");
+      at(now - 5.2 * HOUR, () => begin(again, heavy));
+      at(now - 4.1 * HOUR, () => {
+        store.recordTaskPeak(again.id, 81_500);
+        store.finishTask(again.id, 0, null);
+        stop(heavy, "epyc-021", 240 * 1024);
+      });
+      // As if a probe had found less memory there than before.
+      at(now - 4 * HOUR, () => store.returnTooLarge([returned.id]));
+      agent(now - 3.9 * HOUR, stopped("epyc-021", 1), [], `Left task ${heavy.id} in the global queue: it used 240 GB when it was stopped, and no machine has that much to spare before tonight.`);
+
       const jlee = left.find((l) => l.plan.user === "jlee" && inQueues.has(l.jobId));
       if (jlee) {
         const moved = at(now - 2 * HOUR - 5 * MINUTE, () => store.reorder({ jobId: jlee.jobId, to: "front" }));
         agent(now - 2 * HOUR - 5 * MINUTE, { type: "job_waiting_long", jobId: jlee.jobId }, changes("reorder", moved, "jlee's job has waited over an hour and its intent mentions tomorrow's deadline"), "Put one job first in its machine's queue.");
       }
-      const back = at(now - 25 * MINUTE, () => store.dequeue({ machine: bigQueues[0]!.machine, jobId: bigJobId, count: 10 }));
-      agent(now - 25 * MINUTE, { type: "global_note_changed" }, changes("dequeue", back, "Its intent says other people's short jobs may go first; three users have been waiting for over an hour"), "Took some of the big sweep back to the global queue.");
+      const yielding = "Its intent says other people's short jobs may go first; three users have been waiting for over an hour";
+      agent(
+        now - 25 * MINUTE, { type: "global_note_changed" },
+        (runId) => changes("dequeue", store.dequeue({ machine: bigQueues[0]!.machine, jobId: bigJobId, count: 10, by: { runId, reason: yielding } }), yielding),
+        "Took some of the big sweep back to the global queue.",
+      );
 
       // ---- a day of use, every five minutes, ending at what runs now
       const current = store.usageByUser();
-      const held = new Map(machineViews(store, now).map((m) => [m.name, m]));
+      const held = new Map(machineViews(store).map((m) => [m.name, m]));
       /** What a machine held and measured `ago` hours before now: waves that end at what it holds now, and lower before the big sweep came. */
       const machineUse = (m: MachineSpec, k: number, t: number, ago: number) => {
         const v = held.get(m.name)!;

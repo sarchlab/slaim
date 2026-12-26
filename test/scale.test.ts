@@ -1,14 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { FAILURE_GROUPS, USAGE_KEEP_MS, USAGE_SAMPLE_MS, commandKey, lastLine, type NewJob, type NewTask } from "../src/db.ts";
+import { FAILURE_GROUPS, USAGE_KEEP_MS, USAGE_SAMPLE_MS, lastLine, type NewJob, type NewTask } from "../src/db.ts";
 import { machineUse } from "../src/views.ts";
-import { anySize, dir, job, startOn, testCluster as baseCluster } from "./helpers.ts";
-
-/** A test cluster that starts all tasks of a new command at once, without the slow start. */
-const testCluster = (options: Parameters<typeof baseCluster>[0] = {}) => {
-  const c = baseCluster(options);
-  c.slaim.store.setParams({ slowStartTasks: 1000 });
-  return c;
-};
+import { anySize, dir, job, startOn, testCluster } from "./helpers.ts";
 
 /** What the website's at-scale pages read: paged lists, summaries and history. */
 describe("paged and filtered lists", () => {
@@ -110,55 +103,34 @@ describe("paged and filtered lists", () => {
     expect(pages).toEqual([[a, 0], [a, 1], [a, 2], [b, 0], [b, 1], [b, 2]]);
   });
 
-  it("learns each command group's peak from its own finished tasks, among many groups in one job", () => {
+  it("sums up what a job's tasks were seen to use, together and by program", () => {
     const store = testCluster().slaim.store;
-    // Every task its own command: half finished with a peak, half waiting in a machine's queue.
-    const tasks = Array.from({ length: 400 }, (_, i) => ({ command: `./c${i % 200}/run`, fingerprint: `./c${i % 200}/run` }));
-    const id = store.createJob(newJob(tasks));
-    for (const t of store.listTasks({ jobId: id, limit: 200 })) {
-      startOn(store, t, "m1");
-      store.recordTaskPeak(t.id, 1000 + t.idx);
-      store.finishTask(t.id, t.idx % 2);
-    }
-    store.enqueue({ machine: "m1", jobId: id, count: 200, fit: anySize });
-    const { programs, commands } = store.memoryHistory();
-    expect(programs.sameJob.size).toBe(200);
-    expect(programs.sameJob.get(`${id}|./c7/run`)).toEqual({ peakMb: 1007, overrun: 10.07 });
-    expect(programs.anyJob.get("./c199/run")!.peakMb).toBe(1199);
-    expect(commands.sameJob.size).toBe(100); // those that succeeded
-    expect(commands.anyJob.get(commandKey("./c198/run", {}))).toBe(1198);
-    expect(commands.anyJob.has(commandKey("./c199/run", {}))).toBe(false);
-    // Asked for some groups, the same peaks for those.
-    const some = store.memoryHistory({ groups: [{ jobId: id, fingerprint: "./c7/run" }, { jobId: id, fingerprint: "./c9/run" }] }).programs;
-    expect([...some.sameJob].map(([key, { peakMb }]) => [key, peakMb])).toEqual([[`${id}|./c7/run`, 1007], [`${id}|./c9/run`, 1009]]);
-    expect(some.anyJob.get("./c9/run")!.peakMb).toBe(1009);
-    // What running tasks book needs only their groups: none runs here.
-    const running = store.memoryHistory({ runningOnly: true });
-    expect([running.programs.sameJob.size, running.commands.anyJob.size]).toEqual([0, 0]);
-  });
-
-  it("learns from the most recent tasks of other jobs, and how far each overran its own declaration", () => {
-    const store = testCluster().slaim.store;
-    const run = (tasks: [memoryMb: number, peakMb: number][]) => {
-      const id = store.createJob(newJob(tasks.map(([memoryMb]) => ({ command: "./sim 1", fingerprint: "./sim _", memoryMb }))));
-      store.listTasks({ jobId: id, limit: -1 }).forEach((t, i) => {
-        startOn(store, t, "m1");
-        store.recordTaskPeak(t.id, tasks[i]![1]);
-        store.finishTask(t.id, 0);
-      });
-    };
-    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
-    run([[100, 90_000]]); // long ago: no longer among the 20 most recent
-    vi.setSystemTime(2_000_000);
-    run([[8000, 6000], [10, 30], ...Array.from({ length: 18 }, (): [number, number] => [100, 50])]);
-    vi.useRealTimers();
-    const waiting = store.createJob(newJob([{ command: "./sim 1", fingerprint: "./sim _" }]));
-    store.enqueue({ machine: "m1", jobId: waiting, count: 1, fit: anySize });
-    const { programs, commands } = store.memoryHistory();
-    expect(programs.anyJob.get("./sim _")).toEqual({ peakMb: 6000, overrun: 3 });
-    expect(commands.anyJob.get(commandKey("./sim 1", {}))).toBe(6000);
-    expect(programs.sameJob.has(`${waiting}|./sim _`)).toBe(false);
-    expect(commands.sameJob.size).toBe(0);
+    const id = store.createJob(newJob([
+      ...[50, 90, 130, 400].map((_, i) => ({ command: `./a ${i}`, fingerprint: "./a _", memoryMb: 100 })),
+      ...[0, 7000].map((_, i) => ({ command: `./b ${i}`, fingerprint: "./b _", memoryMb: 8000 })),
+      { command: "./a live", fingerprint: "./a _", memoryMb: 100 },
+      { command: "./c", fingerprint: "./c", memoryMb: 100 },
+    ]));
+    const other = store.createJob(newJob([{ command: "./a 1", fingerprint: "./a _" }]));
+    const tasks = store.listTasks({ jobId: id, limit: 100 }).sort((a, b) => a.idx - b.idx);
+    [50, 90, 130, 400, 0, 7000].forEach((peakMb, i) => {
+      startOn(store, tasks[i]!, "m1");
+      store.recordTaskPeak(tasks[i]!.id, peakMb); // 0: too short to be measured
+      store.finishTask(tasks[i]!.id, i % 2);
+    });
+    startOn(store, tasks[6]!, "m1");
+    store.recordTaskPeak(tasks[6]!.id, 600);
+    startOn(store, tasks[7]!, "m1");
+    store.loseTask(tasks[7]!, "low_memory", { kill: false, memoryMb: 900 });
+    const a = { measured: 4, medianMb: 110, highestMb: 400, aboveDeclared: 2, runningMb: 600, stoppedForMemory: 0 };
+    expect(store.taskPeaks(id, { limit: 10 })).toEqual([
+      { program: "./a _", ...a },
+      { program: "./b _", measured: 1, medianMb: 7000, highestMb: 7000, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 },
+      { program: "./c", measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 1 },
+    ]);
+    expect(store.taskPeaks(id, { limit: 1 })).toHaveLength(1);
+    expect(store.taskPeaks(id)).toEqual({ measured: 5, medianMb: 130, highestMb: 7000, aboveDeclared: 2, runningMb: 600, stoppedForMemory: 1 });
+    expect(store.taskPeaks(other)).toEqual({ measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 });
   });
 
   it("sums up what a job's tasks declare, and the cores its running ones hold", () => {

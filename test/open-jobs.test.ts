@@ -1,14 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JOB_FILTER_STATES, type Store } from "../src/db.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
-import { dir, job, tempDir, testCluster as baseCluster, type TestCluster } from "./helpers.ts";
-
-/** A test cluster that starts all tasks of a new command at once, without the slow start. */
-const testCluster = (options: Parameters<typeof baseCluster>[0] = {}) => {
-  const c = baseCluster(options);
-  c.slaim.store.setParams({ slowStartTasks: 1000 });
-  return c;
-};
+import { dir, job, tempDir, testCluster, type TestCluster } from "./helpers.ts";
 
 const tasks = (...commands: string[]) => commands.map((command) => ({ command }));
 /** An open job without tasks, unless `overrides` has some; its defaults are 1 core and 1000 MB. */

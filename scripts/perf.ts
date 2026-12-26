@@ -25,7 +25,7 @@ import { agentTools, concernedWith, snapshot } from "../src/policy/tools.ts";
 import { work } from "../src/policy/work.ts";
 import { fingerprint, schedule } from "../src/scheduler.ts";
 import { machineViews } from "../src/views.ts";
-import { seed } from "./seed.ts";
+import { BIG_TASKS, seed } from "./seed.ts";
 
 const RUNS = Number(process.env.RUNS ?? 30);
 const TARGET_MS = 200;
@@ -40,8 +40,8 @@ let t = performance.now();
 const seeded = seed(slaim.store);
 console.log(`Seeded ${seeded.jobs.toLocaleString()} jobs, ${seeded.tasks.toLocaleString()} tasks in ${((performance.now() - t) / 1000).toFixed(1)} s; big job #${seeded.bigJobId}.\n`);
 
-// A job of MIXED commands run twice each, the first run finished: the
-// worst case for learning memory per command group (Store.memoryHistory).
+// A job of MIXED commands run twice each, the first run finished: the worst
+// case for what is worked out for each program or command.
 const MIXED = Number(process.env.MIXED ?? 50_000);
 t = performance.now();
 const mixedJobId = slaim.store.transaction(() => {
@@ -59,7 +59,7 @@ const mixedJobId = slaim.store.transaction(() => {
     slaim.store.recordTaskPeak(task.id, 300 + (task.idx % 500));
     slaim.store.finishTask(task.id, 0, null);
   }
-  // The other run of each in the machines' queues, 1,000 to a machine, where the dispatcher needs its memory.
+  // The other run of each in the machines' queues, 1,000 to a machine, where the dispatcher looks at each.
   for (let k = 0; k * 1000 < MIXED; k++) slaim.store.enqueue({ machine: `epyc-${String((k % 168) + 1).padStart(3, "0")}`, jobId, count: 1000, fit: any });
   return jobId;
 });
@@ -132,19 +132,22 @@ const time = <T>(fn: () => T) => {
   const result = fn();
   return [result, performance.now() - start] as const;
 };
-const [history, historyMs] = time(() => slaim.store.memoryHistory());
-const [input, readMs] = time(() => schedulerInput(slaim.store, Date.now()));
+const [input, readMs] = time(() => schedulerInput(slaim.store));
 const [placements, scheduleMs] = time(() => schedule(input));
 const [, viewsMs] = time(() => machineViews(slaim.store));
 console.log(
   `\nDispatcher, not a page's call: reading its input (${input.pending.length.toLocaleString()} pending in ${input.machines.length} machines' queues, ${input.running.length.toLocaleString()} running tasks) ${readMs.toFixed(0)} ms, ` +
-    `one pass ${scheduleMs.toFixed(0)} ms (${placements.length} placements); of the reading, memory history ${historyMs.toFixed(0)} ms ` +
-    `(${history.programs.sameJob.size.toLocaleString()} programs and ${history.commands.sameJob.size.toLocaleString()} exact commands with a peak in their job). Machine views ${viewsMs.toFixed(0)} ms.`,
+    `one pass ${scheduleMs.toFixed(0)} ms (${placements.length} placements). Machine views ${viewsMs.toFixed(0)} ms.`,
 );
 
 const [, snapshotMs] = time(() => snapshot(slaim.store));
 const [, workMs] = time(() => work(slaim.store));
 console.log(`The state that the policy agent is given, once per run: ${snapshotMs.toFixed(0)} ms; of that, how much work each machine has ${workMs.toFixed(0)} ms.`);
+
+// Submitting as many tasks as the big job has, with the first entry of each one's history.
+const bigTasks = Array.from({ length: BIG_TASKS }, (_, i) => ({ command: `./sim --seed ${i}`, env: {}, fingerprint: "./sim --seed _", cores: 1, memoryMb: 2000, gpus: 0, diskMb: 0 }));
+const [, submitMs] = time(() => slaim.store.createJob({ user: "syifan", name: "submitted", intent: "", os: null, arch: null, labels: [], token: "slaim_job_perf_submit", held: true, tasks: bigTasks }));
+console.log(`Submitting a job of ${BIG_TASKS.toLocaleString()} tasks, in the database only: ${submitMs.toFixed(0)} ms.`);
 
 // The policy agent's queue operations, each one statement or transaction, on the big job.
 const fit = { cores: 256, memoryMb: 1_048_576, gpus: 0, diskMb: 1e9 };
@@ -153,10 +156,11 @@ const [, reorderMs] = time(() => slaim.store.reorder({ jobId: big, to: "front" }
 const [, queuesMs] = time(() => slaim.store.queues());
 const [back, dequeueMs] = time(() => slaim.store.dequeue({ jobId: big }));
 const [, durationsMs] = time(() => slaim.store.taskDurations(big, 10));
+const [, peaksMs] = time(() => slaim.store.taskPeaks(big, { limit: 10 }));
 console.log(
   `Queue operations on job #${big}: enqueue ${moved.toLocaleString()} tasks ${enqueueMs.toFixed(0)} ms, reorder to the front ${reorderMs.toFixed(0)} ms, ` +
     `all queues ${queuesMs.toFixed(0)} ms, dequeue all ${back.reduce((n, c) => n + c.tasks, 0).toLocaleString()} from ${back.length} machines ${dequeueMs.toFixed(0)} ms; ` +
-    `how long its tasks took, by program (query_job) ${durationsMs.toFixed(0)} ms.`,
+    `how long its tasks took, by program (query_job) ${durationsMs.toFixed(0)} ms, and their memory ${peaksMs.toFixed(0)} ms.`,
 );
 
 // The agent's enqueue tool itself, 200 entries on the big job; then the one

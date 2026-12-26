@@ -1263,7 +1263,6 @@ describe("a rule in a machine's note", () => {
       ),
     });
     await c.addMachine("m1", { cores: 1 });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await submit(c, job(2));
     expect(places(c)).toEqual(["m1", "pending on m1"]);
     const note = async (text: string) => (await putMachineNote(c, "m1", text), await settle(c));
@@ -1291,7 +1290,6 @@ describe("a job with an unclear intent", () => {
     });
     await c.addMachine("m1", { cores: 1 });
     await c.addMachine("m2", { cores: 1 });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     const agent = await withToken(c);
     const submitted = (await agent("POST", "/api/jobs", job(2, { intent: "not on the slow machine" }))).body; // its intent is message 1
     const asked = (await agent("GET", `/api/messages?session=${submitted.sessionId}&after=1&wait=60`)).body;

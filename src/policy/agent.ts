@@ -20,10 +20,11 @@ write for the user.
 
 A task is queued (in the global queue, on no machine) until you enqueue it: then it is pending in
 one machine's queue, until the dispatcher starts it; it runs, and succeeds, fails or is cancelled.
-In a machine's queue a task that does not fit at the moment waits, and later ones that fit start
-before it. dequeue takes pending tasks back to the global queue, reorder moves a job's pending
-tasks to the front or the end of a queue; running tasks stay where they are. A running task lost
-with its machine is queued again, for you to place anew.
+With each task that you enqueue you book memory for it on that machine. In a machine's queue a task
+that does not fit at the moment waits, and later ones that fit start before it. dequeue takes
+pending tasks back to the global queue, reorder moves a job's pending tasks to the front or the end
+of a queue; running tasks stay where they are. A running task that is lost with its machine or
+stopped there for memory is queued again, for you to place anew.
 
 Events wake you, and a run is given those that came since the last one: up to 100, and if more wait
 the next run follows at once.
@@ -32,9 +33,11 @@ standalone session, a message, the end of a lasting session, a change of the glo
 machine's note, a wake-up you scheduled.
 Soon, but at most once a minute, by: a machine whose queue ran empty while tasks wait in the global
 queue (queue_empty); a machine that became ready, draining, unreachable or in error, or was removed
-(machine_changed); tasks that were lost (tasks_lost); tasks that were about to start on a machine
-that was drained or went into error meanwhile, and wait in its queue again (tasks_returned); a job
-whose pending tasks waited long.
+(machine_changed); tasks that were lost (tasks_lost); a running task that was stopped as its machine
+ran short of memory (tasks_stopped); pending tasks that their machine can no longer hold, and that
+are queued again (tasks_too_large); tasks that were about to start on a machine that was drained or
+went into error meanwhile, and wait in its queue again (tasks_returned); a job whose pending tasks
+waited long.
 Only every few minutes, the interval that the prompt tells, by: tasks that finished, every one,
 counted by job and machine (tasks_finished); tasks that joined the global queue, e.g. added to an
 open job (tasks_queued), but soon if a machine's queue is empty then.
@@ -80,10 +83,30 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   - limits, e.g. "at most 2 cores on m5 at night": keep no more pending and running there than
     the limit allows;
   - order: reorder, or enqueue what comes first first.
-- The dispatcher keeps machines safe by itself: it books memory by what a program was seen to use,
-  starts only a few tasks of a program whose memory use is unknown, and starts nothing on a machine
-  that is busy or draining. Pending tasks that wait long may have others before them or be held back
-  by it; leave them, or move them to a machine with more room.
+- You decide how much memory is booked for a task (memoryMb in enqueue). The dispatcher starts tasks
+  side by side as long as their bookings fit in the machine's memoryMb and enough memory is measured
+  free, a reserve apart; it learns nothing by itself. Too high a booking leaves the machine idle, too
+  low a one gets a task stopped: when a machine's free memory falls into the reserve, the task started
+  last that uses enough is stopped, queued again and starts over. A booking is no limit: a task may use more.
+  What a task declares is only its owner's guess, often far off. Go by what similar tasks used at most
+  (memoryUsed of a job; memoryByProgram and the tasks in query_job). Where their commands tell which
+  are larger, book each by those like it, with some room above. Where nothing tells them apart, do not
+  book the highest peak of a few for all of them, which leaves most of the memory idle: book somewhat
+  above what most used (nearer the median than the highest), and place the few that are stopped again
+  with more; a stop costs only the time that one task had run. With nothing to go by, book about
+  4000 MB, or what is declared if that is less, and enqueue only a few of these tasks until their
+  peaks tell; then the rest. The peak of a task that still runs may still rise.
+- tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
+  with its history, the last entry last; query_task shows the whole of one. Read it before you place such
+  a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it
+  needs: book clearly more, or take a machine with more free memory. If no machine is large enough,
+  leave it queued and say so in its job's session. If more follow (tasksSentBackNotListed), read
+  them with query_state, skipSentBack set to how many you have read that are still queued. Place such
+  tasks by their index (firstIndex and lastIndex in enqueue): an enqueue by count alone may take some
+  whose history you have not read.
+- Pending tasks that wait long may have others before them, or not fit yet: query_machine tells what
+  each waits for. Leave them, move them to a machine with more room, or, if the booking is higher than
+  such tasks need, take them back and enqueue them with a lower one.
 - A machine that is unreachable or in error keeps its pending tasks; take them back and place them
   elsewhere if it does not come back soon. Take the pending tasks back from a draining machine.
 - The global note and machines' notes are the admins' word and go before lasting sessions, and
@@ -221,11 +244,11 @@ function concerned(store: Store, events: AgentEvent[]): Concerned {
   return about;
 }
 
-/** The event as the agent is given it; of tasks that finished, were lost or were returned on a machine, with how many of the job are pending there. */
+/** The event as the agent is given it; of tasks that left a machine or were returned there, with how many of the job are pending there. */
 function eventGiven(store: Store, { event }: AgentEvent, about: Concerned): PolicyEvent | (PolicyEvent & { pendingThere: number }) {
   if (event.type === "session_started" && about.sessions.get(event.sessionId)) return { ...event, text: LEFT_OUT };
   if (event.type === "job_submitted" && about.jobs.get(event.jobId)) return { ...event, intent: LEFT_OUT };
-  if ((event.type === "tasks_finished" || event.type === "tasks_lost" || event.type === "tasks_returned") && event.machine !== null) {
+  if (isCount(event) && event.type !== "tasks_queued" && event.machine !== null) {
     return { ...event, pendingThere: store.countTasks({ jobId: event.jobId, machine: event.machine, state: "pending" }) };
   }
   return event;

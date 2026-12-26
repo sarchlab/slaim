@@ -33,8 +33,10 @@ const ran = (store: Store, command: string, min: number, { exitCode = 0, peakMem
   pass(min);
   store.finishTask(t!.id, exitCode);
 };
+/** All of a machine's memory may be booked, for round numbers. */
 const cluster = async (m1: Record<string, number> = {}) => {
   const c = testCluster();
+  c.slaim.store.setParams({ memoryReserve: 0 });
   await c.addMachine("m1", { cores: 4, memoryMb: 16_000, ...m1 });
   return { c, store: c.slaim.store };
 };
@@ -127,13 +129,15 @@ describe("how much work a machine has", () => {
     await c.addMachine("capped", { cores: 8, memoryMb: 16_000 }, { capCores: 2 });
     enqueue(store, "capped", task("./a 1", { estimateMinutes: 10 }), task("./a 2", { estimateMinutes: 10 }));
     expect(work(store).get("capped")!.minutes).toBe(10);
-    // The program used ten times what it declared: more is booked for its tasks.
-    ran(store, "./hog 1", 1, { peakMemoryMb: 1000 });
-    enqueue(store, "m1", task("./hog 1", { estimateMinutes: 160 }));
-    const { memoryMargin } = store.getParams();
-    expect(work(store).get("m1")!.minutes).toBe(40); // 1 of 4 cores
-    enqueue(store, "m1", task("./hog 1", { memoryMb: 100, estimateMinutes: 1600 }), task("./hog 1", { cores: 0.01, estimateMinutes: 160_000 }));
-    expect(work(store).get("m1")!.minutes).toBe(minutes((161_760 * 1000 * memoryMargin * MINUTE) / 16_000));
+    // What is booked counts, not what is declared.
+    const book = (memoryMb: number, t: NewTask) => store.enqueue({ machine: "m1", jobId: add(store, t)[0]!.jobId, count: 1, memoryMb, fit: anySize });
+    book(8000, task("./hog 1", { estimateMinutes: 160 }));
+    expect(work(store).get("m1")!.minutes).toBe(80); // half the memory
+    store.setParams({ memoryReserve: 0.2 });
+    expect(work(store).get("m1")!.minutes).toBe(100); // of 12800 MB
+    store.setParams({ memoryReserve: 0 });
+    book(16_000, task("./hog 2", { memoryMb: 32_000, estimateMinutes: 40 }));
+    expect(work(store).get("m1")!.minutes).toBe(120);
   });
 
   it("counts of a running task what is left, and tells how many tasks nothing is known of", async () => {

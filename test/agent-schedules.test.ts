@@ -34,7 +34,6 @@ const outputs = (c: TestCluster, run: number, step = 0) => c.slaim.store.getAgen
 const places = (c: TestCluster, jobId = 1) =>
   c.slaim.store.listTasks({ jobId, limit: 100 }).sort((a, b) => a.idx - b.idx)
     .map((t) => (t.state === "running" ? t.machine : t.state === "pending" ? `pending on ${t.machine}` : t.state));
-const wide = (c: TestCluster) => c.slaim.store.setParams({ slowStartTasks: 1000 });
 /** No second attempt within a test. */
 const NEVER = [1e9];
 const AT_ONCE = [1];
@@ -45,7 +44,6 @@ describe("how often the agent runs", () => {
     const model = reacting(() => null);
     const c = testCluster({ model, agentGaps: "real" });
     await c.addMachine("m1");
-    wide(c);
     await submit(c, job(2));
     expect(shown(model, 0)).toContain("no sooner than 10 minutes after this run began: give each machine about 30 minutes of work.");
     c.enqueue(1, "m1");
@@ -130,7 +128,6 @@ describe("a new job", () => {
     const c = testCluster({ model, agentPausesMs: AT_ONCE });
     await addModel(c);
     await c.addMachine("m1", { cores: 1 });
-    wide(c);
     await submit(c, job(2));
     expect(places(c)).toEqual(["m1", "pending on m1"]);
     down = true;
@@ -180,7 +177,6 @@ describe("a rule that depends on time", () => {
     const first = testCluster({ model: firstModel, monitor });
     await first.addMachine("m1", { cores: 1 });
     await first.addMachine("m2", { cores: 1 });
-    wide(first);
     await submit(first, job(8, { intent: "nobody on m1 between 8am and 10pm" }));
     expect(places(first)).toEqual(["m1", "pending on m1", "m2", "pending on m2", "queued", "queued", "queued", "queued"]);
     expect(await wakeups(first)).toEqual([[1, "2027-03-01T13:00:00.000Z", "08:00"], [2, "2027-03-02T03:00:00.000Z", "22:00"]]);
@@ -336,7 +332,6 @@ describe("what the agent does with a job", () => {
     );
     const c = testCluster({ model });
     await c.addMachine("m1", { cores: 1 });
-    wide(c);
     await submit(c, job(3));
     expect(places(c)).toEqual(["m1", "pending on m1", "pending on m1"]);
     await ask(c, "hold my job for now");
@@ -359,7 +354,6 @@ describe("what the agent does with a job", () => {
     );
     const c = testCluster({ model });
     await c.addMachine("m1");
-    wide(c);
     for (const intent of ["", "", "cancel this if m1 is needed", ""]) await submit(c, job(1, { intent }));
     await ask(c, "cancel alice's jobs", "bob"); // session 5: the jobs' are 1 to 4
     await ask(c, "cancel my first job", "ALICE"); // 6
@@ -428,7 +422,6 @@ describe("what the agent does with a job", () => {
     const model = scripted(enqueue("m1", 1), say("Queued."), call(["query_job", { jobId: 1 }]), say("Looked."));
     const c = testCluster({ model });
     await c.addMachine("m1");
-    wide(c);
     await submit(c, job(3));
     at("2027-03-01T06:03:00Z");
     c.executor.finish(dir("1-0"), 0);
@@ -497,7 +490,6 @@ describe("what the agent does with a job", () => {
     );
     const c = testCluster({ model });
     await c.addMachine("m1", { cores: 2 });
-    wide(c);
     const realStart = c.executor.startTask.bind(c.executor);
     const connect: (() => void)[] = [];
     c.executor.startTask = async (...args) => {
@@ -649,7 +641,6 @@ describe("what the agent does with a job", () => {
     const c = testCluster({ model, agentPausesMs: NEVER });
     const turn = async (on: boolean) => (await turnAgent(c, on), await settle(c));
     await c.addMachine("m1", { cores: 1 });
-    wide(c);
     await submit(c, job(2));
     expect(places(c)).toEqual(["m1", "pending on m1"]);
 

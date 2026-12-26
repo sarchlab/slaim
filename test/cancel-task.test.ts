@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { dir, job, testCluster as baseCluster, type TestCluster } from "./helpers.ts";
-
-/** A test cluster that starts all tasks of a new command at once, without the slow start. */
-const testCluster = () => {
-  const c = baseCluster();
-  c.slaim.store.setParams({ slowStartTasks: 1000 });
-  return c;
-};
+import { dir, job, testCluster, type TestCluster } from "./helpers.ts";
 
 const cancel = (c: TestCluster, id: number, user: string | null = "alice", headers?: Record<string, string>) =>
   c.api(user, "POST", `/api/tasks/${id}/cancel`, undefined, headers);

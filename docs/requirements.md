@@ -104,8 +104,14 @@ Items under **Deferred** are agreed to be left out of the first version.
   queue), `running`, `succeeded`, `failed` (non-zero exit) and `cancelled`.
   Failed tasks are not retried; they are shown on the website and returned
   by the API. A running task whose machine becomes unreachable (or whose
-  process vanished, or that could not be started) is queued again for a new
-  attempt.
+  process vanished, that could not be started, or that was stopped as its
+  machine ran short of memory) is queued again for a new attempt.
+- Each change of a task's state is kept for good in its **history**: when,
+  which state, why (a fixed set of reasons), on which machine, in which run of
+  the policy agent and with what reason of its own, how much memory was booked,
+  what the task had used, how much was free on the machine and how many tasks
+  ran there. The policy agent is shown it before it places a task again, and
+  the website shows it with the task. Tasks from before have none.
 - Job states: `held` (by its owner, until they start it), `queued`,
   `pending`, `running`, `idle`, `succeeded`, `failed`, `cancelled`. A job's
   page and the API say in which machines' queues its pending tasks are.
@@ -164,18 +170,19 @@ only to hardware safety.
   command; else the median of the program's recent successful runs; else
   unknown, and the agent sees how many such tasks there are.
 - The agent's tools, never raw SQL: **enqueue** (a job's queued tasks onto a
-  machine, a count in submission order, optionally within a range of
-  indices; several entries at once), **dequeue** (back to the global queue:
-  of a machine, a job or both, optionally a count from the end of a queue),
-  and **reorder** (a job's pending tasks to the front or the back of one
-  queue or all). Fast at 100,000 tasks, and each change is logged with its
-  reason. Each entry of an enqueue is its own transaction, with its own
-  outcome and log entry (the call's reason); a dequeue or reorder is one
-  transaction, logged per machine and job.
+  machine, a count in submission order, optionally within a range of indices,
+  and the memory to book for each of them; several entries at once),
+  **dequeue** (back to the global queue: of a machine, a job or both,
+  optionally a count from the end of a queue), and **reorder** (a job's
+  pending tasks to the front or the back of one queue or all). Fast at 100,000
+  tasks, and each change is logged with its reason. Each entry of an enqueue
+  is its own transaction, with its own outcome and log entry (the call's
+  reason); a dequeue or reorder is one transaction, logged per machine and
+  job.
 - Enqueue refuses, with the reason, what can never run on the machine: a job
-  whose OS, architecture or labels it lacks, tasks that declare more cores,
-  memory or GPUs than the machine has (with an admin's caps), and a machine
-  not probed yet. Of a job's tasks, those that fit go in and the agent is
+  whose OS, architecture or labels it lacks, tasks that need more cores or
+  GPUs than the machine has (with an admin's caps), a booking above the memory
+  it has for tasks, and a machine not probed yet. Of a job's tasks, those that fit go in and the agent is
   told how many do not. Tasks that merely do not fit now are accepted; free
   disk changes, so it is checked only when a task is about to start. A job
   its owner holds is refused until they start it.
@@ -194,37 +201,41 @@ only to hardware safety.
   fits: one that fits goes before one ahead of it that does not fit yet
   (backfill).
 - Keeps a ledger per worker:
-  `available = capacity − Σ(scheduled usage of running tasks)`.
+  `available = capacity − Σ(what running tasks hold)`: what they declare,
+  and of memory what is booked for them, or their peak if that is higher.
 - Before starting a task, checks the worker's measured load and free memory;
   if the machine is actually full (e.g. someone uses it outside slaim), it
   starts nothing there.
-- Its parameters (slow start, memory margin, load factor) are hardware
+- A pending task that its machine can never hold any more, e.g. as an admin
+  raised the memory reserve or a probe found less memory, goes back to the
+  global queue, and the agent is told.
+- Its parameters (memory reserve, load factor and tolerance) are hardware
   safety, set by admins only.
 
-### Memory learning
+### Memory
 
-- Limits are **not enforced** (no cgroups on macOS). Instead slaim measures.
-- The head records each task's peak memory: VmHWM from `/proc` on Linux,
+- Limits are **not enforced** (no cgroups on macOS). Instead slaim measures:
+  the head records each task's peak memory, VmHWM from `/proc` on Linux,
   sampled RSS via `ps` on macOS.
-- Learning takes the arguments into account, on two levels: the **exact
-  command** (text and environment) and the **program** (its fingerprint: the
-  executables and argument structure, without the values). On each level the
-  same job's finished tasks go before those of other jobs.
-- Memory used for scheduling is never below the declaration:
-  - an exact command that has succeeded before: `its peak × margin`. A run
-    that failed does not count here, as it may have stopped before it needed
-    much, nor does one too short to be measured;
-  - otherwise, a program that was seen before:
-    `min(highest peak, declared × worst overrun) × margin`, where a task's
-    overrun is its peak relative to its own declaration, and counts as at
-    least 1. A small configuration is thus not booked like a large one, yet
-    a sweep that declares too little is still caught;
-  - otherwise the declaration.
-- A running task's peak so far is a lower bound: it can raise these figures,
-  but does not stand in for the peak of a run that succeeded.
-- **Slow start** (deterministic rule): when a program has no history,
-  only a few tasks run first; once their peak memory is known, the scheduler
-  computes how many fit per machine and opens up.
+- **The policy agent decides** how much memory is booked for a task when it
+  puts it in a machine's queue, above or below what the task declares, which
+  is only its owner's guess. The dispatcher learns nothing by itself and goes
+  by the booking alone. The agent sees the measured peaks of each job, by
+  program, and how many of its tasks exceeded their declaration or were
+  stopped; of each machine what is booked and what is measured free. Where
+  nothing tells the tasks that need much from the others, it books somewhat
+  above what most used, not the highest peak for all: a stop costs less than
+  memory that lies idle.
+- A share of each machine's memory, the **reserve** (a tenth), is kept free: no
+  booking may exceed what is left of the machine without it, and no task starts
+  into it by the last measurement.
+- When a poll finds less than that free, the dispatcher **stops one task**
+  there: going from the one started last, the first that uses enough to make up
+  for what is missing; if none does, the one that uses most. It goes back to
+  the global queue, and the agent decides where and with what booking it runs
+  next. No other is stopped until a measurement shows the machine without it.
+  There is no fixed rule for the next booking and no limit of attempts: the
+  agent sees the task's history.
 - Large mismatches between declared and observed memory are shown on the
   website.
 

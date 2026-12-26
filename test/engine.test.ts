@@ -383,7 +383,6 @@ describe("a machine's queue", () => {
   const cluster = async () => {
     vi.useRealTimers();
     const c = testCluster();
-    c.slaim.store.setParams({ slowStartTasks: 1000 });
     await c.addMachine("m1", { cores: 2 });
     await c.addMachine("m2", { cores: 2 });
     return c;

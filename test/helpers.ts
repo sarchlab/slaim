@@ -151,7 +151,7 @@ export function testCluster(
       await slaim.dispatcher.settled();
     },
     enqueue(jobId, machine, count = 1_000_000) {
-      const fit = admits(slaim.store.getMachine(machine)!);
+      const fit = admits(slaim.store.getMachine(machine)!, slaim.store.getParams());
       const tasks = slaim.store.enqueue({ machine, jobId, count, fit });
       slaim.dispatcher.schedule();
       return tasks;

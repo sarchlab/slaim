@@ -1,8 +1,9 @@
-import { runDir, type Job, type Machine, type Store, type Task } from "./db.ts";
+import { reservedMemoryMb, runDir, type Job, type Machine, type Store, type Task } from "./db.ts";
 import { targetOf, type Dispatcher } from "./dispatcher.ts";
 import type { Executor, Target } from "./executor/types.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { headTimeZone } from "./recurrence.ts";
+import { taskToStop, type MemoryUser } from "./scheduler.ts";
 
 const dirOf = (t: Task & { job: Job }) => runDir(t.job, t);
 
@@ -20,6 +21,13 @@ const PASS_DELAY_MS = 1000;
  * the monitor leaves this many times as long as a pass took before its next one.
  */
 const PASS_REST = 9;
+
+/**
+ * The memory of a killed attempt is free this long after the poll that
+ * delivered the kill: SIGKILL follows SIGTERM after five seconds
+ * (`pollScript`), and the system needs a moment to take the memory back.
+ */
+const KILL_SETTLES_MS = 8_000;
 
 /** A pass that no time has been set for yet. */
 function newPass() {
@@ -39,6 +47,9 @@ function newPass() {
  * database on every poll, so the first one after a head restart reconciles
  * the database with the pid and exit-code files on the workers.
  *
+ * It also keeps the machines from running out of memory: when a poll finds
+ * less free than is to be kept free, it stops one task there (`relieve`).
+ *
  * Machine states: a probe makes an `unprobed` machine `ready`. Failed polls
  * make it `unreachable`. A failed task start makes it `error`. From both,
  * only a successful probe leads back to `ready`: the monitor probes a
@@ -55,6 +66,13 @@ export class Monitor {
   private stopped = false;
   /** The poll of a machine in progress, and the one that follows it if any was requested meanwhile; by machine id. */
   private polls = new Map<number, { current: Promise<void>; next: Promise<void> | null }>();
+  /**
+   * From when on a measurement shows a machine without the attempts killed
+   * there last, by machine id. Of the others only this monitor's own time is
+   * known: one before it, until the head restarted, may have killed there last.
+   */
+  private killsSettle = new Map<number, number>();
+  private readonly earlierKillsSettle = Date.now() + KILL_SETTLES_MS;
   /** The scheduling pass that is due, if any: when, and what resolves once it has run or the monitor has stopped. */
   private due: (ReturnType<typeof newPass> & { timer?: NodeJS.Timeout }) | null = null;
   /** The earliest time for the next pass. */
@@ -248,6 +266,7 @@ export class Monitor {
     this.generations.set(machine.id, (this.generations.get(machine.id) ?? 0) + 1);
     this.failedPolls.delete(machine.id);
     this.reprobedAt.delete(machine.id);
+    this.killsSettle.delete(machine.id);
   }
 
   /**
@@ -320,12 +339,14 @@ export class Monitor {
     if (!applies()) return;
     this.failedPolls.delete(machine.id);
     this.store.clearKills(machine.name, kills);
+    if (kills.length > 0) this.killsSettle.set(machine.id, Date.now() + KILL_SETTLES_MS);
     this.store.updateMachine(machine.name, {
       load1: result.load1,
       freeMemoryMb: result.freeMemoryMb,
       freeDiskMb: result.freeDiskMb,
       measuredAt: issuedAt,
     });
+    const running: (Task & MemoryUser)[] = [];
     for (const before of watched) {
       const status = result.tasks.get(dirOf(before));
       // The task may have been cancelled or lost while the poll was under way.
@@ -333,15 +354,21 @@ export class Monitor {
       if (!status || task.state !== "running" || task.attempt !== before.attempt) continue;
       if (status.state === "gone") {
         this.store.transaction(() => {
-          this.store.loseTask(task, { kill: false });
+          // First, for the task's history: its system may have killed it for the memory it used.
+          if (status.peakMemoryMb !== null) this.store.recordTaskPeak(task.id, status.peakMemoryMb);
+          this.store.loseTask(task, "process_gone", { kill: false });
           this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         });
         continue;
       }
       this.store.confirmTaskStart(task.id);
-      // A task too short to be sampled used next to nothing.
-      if (status.peakMemoryMb !== null || status.state === "exited") this.store.recordTaskPeak(task.id, status.peakMemoryMb ?? 0);
-      if (status.state === "exited") {
+      if (status.state === "running") {
+        const seen = Math.max(status.peakMemoryMb ?? 0, status.memoryMb ?? 0);
+        if (seen > 0) this.store.recordTaskPeak(task.id, seen);
+        running.push({ ...task, startedAt: task.startedAt ?? issuedAt, memoryMb: status.memoryMb ?? 0 });
+      } else {
+        // One too short to be sampled used next to nothing.
+        this.store.recordTaskPeak(task.id, status.peakMemoryMb ?? 0);
         const { exitCode, stderrTail } = status;
         this.store.transaction(() => {
           this.store.finishTask(task.id, exitCode, stderrTail);
@@ -350,7 +377,32 @@ export class Monitor {
         });
       }
     }
+    if (issuedAt >= (this.killsSettle.get(machine.id) ?? this.earlierKillsSettle)) this.relieve(machine, result.freeMemoryMb, running);
     await this.recover(machine);
+  }
+
+  /**
+   * Stops one of the tasks that were seen running if the machine is short of
+   * memory, before it slows down or its system picks a process to kill. The
+   * task is queued again, and the machine is polled at once to kill it. Only
+   * one, and none while another attempt is still to be killed there: what that
+   * frees is measured first. None either while a task runs there that this poll
+   * did not see, as its start was still on its way: it is among those started
+   * last, and the next poll tells what it uses. That is soon: nothing starts
+   * on a machine this short of memory, and a start that hangs is given up.
+   */
+  private relieve(machine: Machine, freeMemoryMb: number, running: (Task & MemoryUser)[]): void {
+    const shortageMb = reservedMemoryMb(machine, this.store.getParams()) - freeMemoryMb;
+    if (shortageMb <= 0 || this.store.pendingKills(machine.name).length > 0) return;
+    if (this.store.runningTasks(machine.name).length > running.length) return;
+    const task = taskToStop(running, shortageMb);
+    if (!task) return;
+    const stopped = this.store.transaction(() => {
+      if (!this.store.loseTask(task, "low_memory", { kill: true, memoryMb: task.memoryMb })) return false;
+      this.emit({ type: "tasks_stopped", jobId: task.jobId, machine: machine.name, tasks: 1 });
+      return true;
+    });
+    if (stopped) void this.requestPoll(machine).catch((e) => console.error(`${machine.name}: the poll to stop a task failed:`, e));
   }
 
   /**

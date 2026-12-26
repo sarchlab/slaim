@@ -735,14 +735,14 @@ describe("audit log", () => {
     await c.api("admin", "PUT", `${SETTINGS}/monitor`, { pollIntervalSeconds: 30, reprobeMinutes: 5 }); // the second is no change
     await c.api("carol", "PUT", `${SETTINGS}/ssh`, { extraArgs: ["-o", "LogLevel=ERROR"] });
     await c.api("admin", "PUT", `${SETTINGS}/agent`, { maxSteps: 7 });
-    await c.api("admin", "PUT", "/api/admin/params", { memoryMargin: 1.5 });
+    await c.api("admin", "PUT", "/api/admin/params", { memoryReserve: 0.2 });
     await c.api("carol", "POST", "/api/admin/machines/m1/ssh", { workDir: "elsewhere" });
     await c.api("admin", "PUT", `${SETTINGS}/monitor`, { pollIntervalSeconds: -1 }); // refused: not logged
 
     const log = (await c.api("admin", "GET", "/api/admin/audit")).body;
     expect(log.map((e: any) => [e.user, e.key, e.oldValue, e.newValue])).toEqual([
       ["carol", "machines.m1.workDir", '"slaim"', '"elsewhere"'],
-      ["admin", "scheduler.memoryMargin", "1.2", "1.5"],
+      ["admin", "scheduler.memoryReserve", "0.1", "0.2"],
       ["admin", "agent.maxSteps", "20", "7"],
       ["carol", "ssh.extraArgs", "[]", '["-o","LogLevel=ERROR"]'],
       ["admin", "monitor.pollIntervalSeconds", "10", "30"],
@@ -754,11 +754,11 @@ describe("audit log", () => {
   it("logs each of two overlapping changes of scheduler parameters once", async () => {
     const c = testCluster();
     const put = (body: unknown) => c.api("admin", "PUT", "/api/admin/params", body);
-    await Promise.all([put({ memoryMargin: 1.5 }), put({ slowStartTasks: 7 })]);
-    expect(c.slaim.store.getParams()).toMatchObject({ memoryMargin: 1.5, slowStartTasks: 7 });
+    await Promise.all([put({ memoryReserve: 0.2 }), put({ maxLoadFactor: 2 })]);
+    expect(c.slaim.store.getParams()).toMatchObject({ memoryReserve: 0.2, maxLoadFactor: 2 });
     expect(c.slaim.store.listAudit(10).map((e) => [e.key, e.oldValue, e.newValue]).sort()).toEqual([
-      ["scheduler.memoryMargin", "1.2", "1.5"],
-      ["scheduler.slowStartTasks", expect.any(String), "7"],
+      ["scheduler.maxLoadFactor", expect.any(String), "2"],
+      ["scheduler.memoryReserve", expect.any(String), "0.2"],
     ]);
   });
 });

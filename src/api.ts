@@ -15,7 +15,7 @@ import { z } from "zod";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
 import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, contentHash, jobDir, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
-import { targetOf, usageInput, type Dispatcher } from "./dispatcher.ts";
+import { targetOf, type Dispatcher } from "./dispatcher.ts";
 import type { Executor } from "./executor/types.ts";
 import { instructions } from "./instructions.ts";
 import { HOST_KEY, JoinRequests, fingerprint as hostKeyFingerprint, joinScript, type JoinRequest, type JoinRequestView } from "./join.ts";
@@ -25,7 +25,7 @@ import type { PolicyEngine } from "./policy/engine.ts";
 import { cancelJob, emitRequeued } from "./policy/events.ts";
 import { testModel } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
-import { fingerprint, learntMemory } from "./scheduler.ts";
+import { fingerprint } from "./scheduler.ts";
 import { auditChanges, isSection, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
 import { clusterSummary, machineViews } from "./views.ts";
 
@@ -147,9 +147,7 @@ const machineSchema = z.strictObject({
 });
 
 const paramsSchema = z.strictObject({
-  slowStartTasks: z.number().int().min(1).optional(),
-  slowStartProbeSeconds: z.number().min(0).optional(),
-  memoryMargin: z.number().min(1).max(10).optional(),
+  memoryReserve: z.number().min(0).max(0.9).optional(),
   maxLoadFactor: z.number().positive().optional(),
   loadToleranceCores: z.number().min(0).optional(),
 });
@@ -534,6 +532,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (!task) throw new HTTPException(404, { message: "no such task" });
     return c.json(task);
   });
+  /** What happened to it, oldest first: each change of its state, with what was known then. */
+  app.get("/api/tasks/:id/history", (c) => {
+    const task = store.getTask(id(c));
+    if (!task) throw new HTTPException(404, { message: "no such task" });
+    return c.json(store.taskHistory(task.id));
+  });
   /** Cancels one task and leaves the rest of its job alone. A finished task stays as it is. */
   app.post("/api/tasks/:id/cancel", (c) => {
     const task = store.getTask(id(c));
@@ -607,23 +611,16 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   /**
    * Declared against observed memory, for each job, program and declared
-   * memory; `mismatch` marks the large differences. `scheduledMb` is what the
-   * scheduler books right now, by its own rule, for such a task whose
-   * arguments have not been measured (one whose have is booked by its own
-   * peak); it is null for a group with no queued, pending or running task.
+   * memory; `mismatch` marks the large differences. `scheduledMb` is the most
+   * that is booked for any of the group's tasks now, null if none is in a
+   * machine's queue or runs.
    */
   app.get("/api/memory", (c) => {
-    // What the scheduler knows of the listed groups, also those that only wait:
-    // their learnt memory counts though nothing of theirs runs now.
-    const groups = store.memoryGroups(limit(c, 200));
-    const input = usageInput(store, Date.now(), store.memoryHistory({ groups: groups.filter((g) => g.liveTasks > 0) }));
-    const memory = learntMemory(input);
     return c.json(
-      groups.map((g) => {
+      store.memoryGroups(limit(c, 200)).map((g) => {
         const ratio = g.observedPeakMb / g.declaredMb;
         return {
           ...g,
-          scheduledMb: g.liveTasks > 0 ? memory.estimateMb(g, g.declaredMb) : null,
           // A peak of 0 means the tasks were too short to be sampled, not that they used nothing.
           mismatch: ratio > 1.2 ? "over" : ratio < 0.25 && g.observedPeakMb > 0 ? "under" : null,
         };

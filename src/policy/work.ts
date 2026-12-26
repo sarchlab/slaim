@@ -1,6 +1,6 @@
 import type { Store } from "../db.ts";
 import { schedulerInput } from "../dispatcher.ts";
-import { learntMemory, runningUsage, type Resources } from "../scheduler.ts";
+import { holds, needs, type Resources } from "../scheduler.ts";
 
 /** What a machine has to do: its running tasks and those in its queue. */
 export interface Work {
@@ -17,15 +17,13 @@ export const minutes = (ms: number): number => Number((ms / 60_000).toPrecision(
  * How much work each machine has. A task's share of a resource is how long it
  * takes times what it needs of what the machine has; the tasks' shares add
  * up, and the resource of which most is taken tells the minutes: cores, GPUs,
- * or the memory the dispatcher books. Of a running task what is left counts,
+ * or the memory that is booked for them. Of a running task what is left counts,
  * nothing once it takes longer than expected. A rough figure, as if the tasks
  * filled the machine without gaps: a task that needs one of many cores counts
  * as few minutes, however long it runs.
  */
 export function work(store: Store, now = Date.now()): Map<string, Work> {
-  const input = schedulerInput(store, now);
-  const memory = learntMemory(input);
-  const booked = runningUsage(input, memory);
+  const input = schedulerInput(store);
   const expected = store.expectedDurations();
   const machines = new Map(input.machines.map((m) => [m.name, { capacity: m.capacity, ms: { cores: 0, memoryMb: 0, gpus: 0 }, tasksWithoutEstimate: 0 }]));
   const add = (machine: string, need: Resources, ms: number | null) => {
@@ -36,8 +34,8 @@ export function work(store: Store, now = Date.now()): Map<string, Work> {
   };
   for (const t of input.running) {
     const ms = expected.get(t.id) ?? null;
-    add(t.machine, booked.get(t.id)!, ms === null ? null : Math.max(ms - (t.startedAt === null ? 0 : now - t.startedAt), 0));
+    add(t.machine, holds(t), ms === null ? null : Math.max(ms - (t.startedAt === null ? 0 : now - t.startedAt), 0));
   }
-  for (const t of input.pending) add(t.machine, { ...t.declared, memoryMb: memory.bookedMb(t) }, expected.get(t.id) ?? null);
+  for (const t of input.pending) add(t.machine, needs(t), expected.get(t.id) ?? null);
   return new Map([...machines].map(([name, { ms, tasksWithoutEstimate }]) => [name, { minutes: minutes(Math.max(...Object.values(ms))), tasksWithoutEstimate }]));
 }

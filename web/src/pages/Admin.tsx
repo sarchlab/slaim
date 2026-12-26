@@ -115,9 +115,7 @@ function Users() {
 }
 
 const PARAM_LABELS: Record<keyof SchedulerParams, string> = {
-  slowStartTasks: "Slow start: tasks of a new program that run before its memory use is known",
-  slowStartProbeSeconds: "Slow start: seconds a task must run before its memory use counts as known",
-  memoryMargin: "Memory margin: observed peaks are booked with this factor on top",
+  memoryReserve: "Memory reserve: this share of a machine's memory is kept free (0.1 is a tenth); when less is free, a running task is stopped and queued again",
   maxLoadFactor: "A machine is full when its measured load exceeds cores × this factor, plus the tolerance",
   loadToleranceCores: "Load tolerance: measured load, in cores, a machine may carry beyond that limit",
 };

@@ -365,7 +365,7 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
     expect(done.peakMemoryMb).toBeLessThan(2000);
     const group = (await api("GET", "/api/memory")).body.find((g: any) => g.jobId === jobId);
     expect(group).toMatchObject({ declaredMb: 100, mismatch: "over" });
-    expect(group.scheduledMb).toBeNull(); // nothing of the group is left to schedule
+    expect(group.scheduledMb).toBeNull(); // none of the group is on a machine any more
     // The poll also brought the machine's load and free memory.
     const [w1] = (await api("GET", "/api/machines")).body;
     expect(w1.load1).toBeGreaterThanOrEqual(0);

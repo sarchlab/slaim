@@ -133,6 +133,10 @@ a {
 .rule-list { border-top: 2px solid var(--s-rule); }
 .message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rule-list > * { border-bottom: 1px solid var(--s-line); padding: 10px 0; }
+/* What happened to a task, one entry below the other along a line. */
+.history { list-style: none; margin: 8px 0 0 4px; padding: 0; border-left: 2px solid var(--s-line); }
+.history > li { padding: 0 0 12px 14px; }
+.history > li:last-child { padding-bottom: 0; }
 .attention { display: grid; grid-template-columns: 4px 1fr; gap: 12px; }
 .attention > i { border-radius: 2px; }
 .attention b { display: block; font-weight: 600; }

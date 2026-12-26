@@ -3,7 +3,7 @@ import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/events.ts";
 import { nextDue, type Repeat } from "./recurrence.ts";
-import { DEFAULT_PARAMS, type Learnt, type MemoryHistory, type ProgramMemory, type Resources, type SchedulerParams } from "./scheduler.ts";
+import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
 
 /**
  * Raise this with a change of SCHEMA that a database made before it does not
@@ -14,19 +14,44 @@ import { DEFAULT_PARAMS, type Learnt, type MemoryHistory, type ProgramMemory, ty
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * The steps of the policy agent did not say how much of their input came from
- * the provider's cache, nor what they cost. It is not known of those that are there.
+ * The memory of a task on a machine was booked by what its program had been
+ * seen to use. Now a booking is made for each task when it is put in a
+ * machine's queue; those that are there or run get what they declared. Of what
+ * happened to the tasks until now there is no history.
  */
 const FROM_BEFORE = `
-ALTER TABLE agent_steps ADD COLUMN cachedInputTokens INTEGER;
-ALTER TABLE agent_steps ADD COLUMN cacheWriteTokens INTEGER;
-ALTER TABLE agent_steps ADD COLUMN costUsd REAL;
+ALTER TABLE tasks ADD COLUMN bookedMemoryMb REAL;
+UPDATE tasks SET bookedMemoryMb = memoryMb WHERE state IN ('pending', 'running');
+DROP INDEX IF EXISTS tasks_completed_command;
+UPDATE params SET value = json_remove(value, '$.slowStartTasks', '$.slowStartProbeSeconds', '$.memoryMargin') WHERE key = 'scheduler';
 `;
+
+/** Why a task's state changed, as its history has it. */
+export const TASK_EVENT_REASONS = [
+  "submitted",
+  /** By the policy agent, in a machine's queue; and taken back from there. */
+  "enqueued", "dequeued",
+  /** Back in the global queue from a machine's: the machine was removed, or can no longer hold what is booked for the task. */
+  "machine_removed", "too_large",
+  "started",
+  /** Back at its place in the machine's queue: the machine stopped taking tasks before the start was sent. */
+  "start_not_sent",
+  /** Back in the global queue after an attempt: it could not be started, it was stopped as the machine ran short of memory, its machine stopped answering, or its process vanished. */
+  "start_failed", "low_memory", "machine_lost", "process_gone",
+  "exited", "cancelled",
+] as const;
+export type TaskEventReason = (typeof TASK_EVENT_REASONS)[number];
+
+/**
+ * In SQL: after such an event the policy agent has something to learn from the
+ * task's history before it places it again. The removal of a machine says nothing of the task.
+ */
+const SENT_BACK = "reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'too_large')";
 
 /**
  * SQLite schema and data access. Column names are camelCase so rows map
@@ -113,10 +138,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that
-  failureKey TEXT                  -- of a failed task: names its group, by exit code and that line
+  failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
+  bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
--- to learn a program's memory use in it (Store.programMemory).
+-- what its tasks were seen to use (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS tasks_job_state ON tasks(jobId, state, fingerprint, memoryMb, peakMemoryMb, cores, gpus, diskMb);
 CREATE INDEX IF NOT EXISTS tasks_job_finished ON tasks(jobId, finishedAt);
 CREATE INDEX IF NOT EXISTS tasks_state_finished ON tasks(state, finishedAt);
@@ -125,11 +151,31 @@ CREATE INDEX IF NOT EXISTS tasks_machine_state ON tasks(machine, state);
 CREATE INDEX IF NOT EXISTS tasks_queued ON tasks(jobId, idx) WHERE state = 'queued';
 CREATE INDEX IF NOT EXISTS tasks_pending ON tasks(machine, queuePos, jobId, cores, enqueuedAt) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS tasks_fingerprint ON tasks(fingerprint, finishedAt);
--- The peaks of exact commands that ran to the end (Store.commandPeaks).
-CREATE INDEX IF NOT EXISTS tasks_completed_command ON tasks(commandKey, finishedAt, jobId, state, peakMemoryMb)
-  WHERE state = 'succeeded' AND peakMemoryMb > 0;
--- How long they took, also those too short for a peak (Store.expected); apart from the above, so that looking for a peak need not pass over many without one.
+-- How long exact commands took that ran to the end (Store.expected).
 CREATE INDEX IF NOT EXISTS tasks_succeeded_command ON tasks(commandKey, finishedAt, startedAt) WHERE state = 'succeeded';
+CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one row for good; none for what came before they were recorded
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  taskId INTEGER NOT NULL REFERENCES tasks(id),
+  jobId INTEGER NOT NULL,          -- its job, to find a job's by
+  attempt INTEGER NOT NULL,        -- which it is about: of one that ended, that one
+  at INTEGER NOT NULL,
+  state TEXT NOT NULL,             -- the state it entered, see TaskState
+  reason TEXT NOT NULL,            -- see TASK_EVENT_REASONS
+  machine TEXT,                    -- where it was put, ran or waited
+  runId INTEGER REFERENCES agent_runs(id), -- the run in which the policy agent did it, if it did
+  agentReason TEXT,                -- why, in the agent's words
+  bookedMemoryMb REAL,             -- for it there
+  memoryMb REAL,                   -- what it used at that moment, if it was stopped for memory
+  peakMemoryMb REAL,               -- the most it was seen to use in this attempt
+  freeMemoryMb REAL,               -- as the machine last measured; this and the next one if it began or ceased to run
+  runningTasks INTEGER,            -- slaim's on that machine, itself among them
+  ranMs INTEGER,                   -- since its start was confirmed
+  exitCode INTEGER
+);
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
+-- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
+CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE ${SENT_BACK};
+CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason = 'low_memory';
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
   first INTEGER NOT NULL DEFAULT 1,
@@ -421,11 +467,61 @@ export interface Task extends Resources {
   errorLine: string | null;
   /** Of a failed task: its failure group's key (see `failureKey`). */
   failureKey: string | null;
+  /** Memory set aside for it on its machine, as the policy agent decided; null while it is queued, and in tasks that finished before this was recorded. */
+  bookedMemoryMb: number | null;
 }
 
-const SCHEDULED_COLUMNS = ["id", "jobId", "fingerprint", "commandKey", "cores", "memoryMb", "gpus", "diskMb", "machine", "startedAt", "peakMemoryMb"] as const;
-/** What the scheduler reads of a task, with its job's owner. */
-export type ScheduledTask = Pick<Task, (typeof SCHEDULED_COLUMNS)[number]> & { user: string };
+/** One change of a task's state, with what was known then. What does not apply or was not known is null. */
+export interface TaskEvent {
+  id: number;
+  taskId: number;
+  jobId: number;
+  /** The attempt it is about: of one that ended, that one. */
+  attempt: number;
+  at: number;
+  /** The state it entered. */
+  state: TaskState;
+  reason: TaskEventReason;
+  machine: string | null;
+  /** The run in which the policy agent did it, and why, in its words. */
+  runId: number | null;
+  agentReason: string | null;
+  bookedMemoryMb: number | null;
+  /** What it used at that moment, if it was stopped for memory. */
+  memoryMb: number | null;
+  /** The most it was seen to use in this attempt. */
+  peakMemoryMb: number | null;
+  /** The machine's, as last measured: this and the next one if the task began or ceased to run. */
+  freeMemoryMb: number | null;
+  /** slaim's on that machine, itself among them. */
+  runningTasks: number | null;
+  ranMs: number | null;
+  exitCode: number | null;
+}
+
+/** The policy agent's run that makes a change, and its reason: for the tasks' history. */
+export interface ByAgent {
+  runId: number;
+  reason: string;
+}
+
+/** What tasks were seen to use at most, in MB. */
+export interface TaskPeaks {
+  /** Finished tasks whose peak was measured; the next three are of these. */
+  measured: number;
+  medianMb: number | null;
+  highestMb: number | null;
+  /** How many used more than they declared. */
+  aboveDeclared: number;
+  /** The highest so far of those that run now: they may still use more. */
+  runningMb: number | null;
+  /** How often one was stopped as its machine ran short of memory. */
+  stoppedForMemory: number;
+}
+
+const SCHEDULED_COLUMNS = ["id", "jobId", "cores", "memoryMb", "gpus", "diskMb", "machine", "startedAt", "peakMemoryMb", "bookedMemoryMb"] as const;
+/** What the scheduler reads of a task that is pending or running. */
+export type ScheduledTask = Pick<Task, (typeof SCHEDULED_COLUMNS)[number]> & { machine: string; bookedMemoryMb: number };
 
 export const SESSION_STATES = ["open", "done", "declined", "lasting", "ended", "withdrawn"] as const;
 export type SessionStatus = (typeof SESSION_STATES)[number];
@@ -532,13 +628,15 @@ export interface MachineQueue {
   jobs: QueuedJob[];
 }
 
-/** Tasks of one job that follow each other in a machine's queue; what they declare is the most of any of them. */
+/** Tasks of one job that follow each other in a machine's queue and need the same: each of them this much. */
 export interface QueueRun extends QueuedJob {
   firstIndex: number;
   lastIndex: number;
   cores: number;
-  memoryMb: number;
+  /** What is booked for each. */
+  bookedMemoryMb: number;
   gpus: number;
+  diskMb: number;
 }
 
 /** One attempt of the policy agent at the events that waited for it, as listed. */
@@ -670,6 +768,8 @@ export interface MemoryGroup {
   tasks: number;
   /** Tasks of the group that are queued, pending or running. */
   liveTasks: number;
+  /** The most that is booked for any of them; null if none is in a machine's queue or runs. */
+  scheduledMb: number | null;
 }
 
 /**
@@ -849,15 +949,21 @@ export function capacity(m: Machine): { cores: number; memoryMb: number; gpus: n
   };
 }
 
-/** The most a task may declare to run on a machine ever: its capacity, and its free disk. */
-export const limits = (m: Machine): Resources => ({ ...capacity(m), diskMb: m.freeDiskMb ?? 0 });
+/** Memory that is kept free on a machine, for its system and for tasks that use more than is booked for them. */
+export const reservedMemoryMb = (m: Pick<Machine, "memoryMb">, params: Pick<SchedulerParams, "memoryReserve">): number => (m.memoryMb ?? 0) * params.memoryReserve;
+
+/** What tasks may hold of a machine together, and so a single one at most: its capacity but for the reserved memory, and its free disk. */
+export const limits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources => {
+  const size = capacity(m);
+  return { ...size, memoryMb: Math.min(size.memoryMb, (m.memoryMb ?? 0) - reservedMemoryMb(m, params)), diskMb: m.freeDiskMb ?? 0 };
+};
 
 /**
- * What a task may declare at most to be put in a machine's queue: the
- * machine's size, its caps included. Its free disk changes all the time, so
- * it counts only when the task is about to start (`limits`).
+ * What a task may need at most to be put in a machine's queue (`limits`). The
+ * machine's free disk changes all the time, so it counts only when the task is
+ * about to start.
  */
-export const admits = (m: Machine): Resources => ({ ...capacity(m), diskMb: Number.MAX_SAFE_INTEGER });
+export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources => ({ ...limits(m, params), diskMb: Number.MAX_SAFE_INTEGER });
 
 /**
  * Where a job's files are, on the head (under the data directory) and on
@@ -879,14 +985,8 @@ const LIVE_STATES = ["queued", "pending", "running"] as const;
 const LIVE = "('queued', 'pending', 'running')";
 /** A live task's machine once it is cancelled: where it ran, none if it never started. */
 const RAN_ON = "CASE WHEN state = 'running' THEN machine END";
-/** Finished tasks that tell something about their program's memory use. */
-const MEASURED = "state IN ('succeeded', 'failed') AND peakMemoryMb IS NOT NULL";
-/**
- * Tasks that tell what their exact command needs; as in the index
- * tasks_completed_command. Not a failed one, which may have stopped before
- * it needed much, nor one too short to be sampled (a peak of 0).
- */
-const COMPLETED = "state = 'succeeded' AND peakMemoryMb > 0";
+/** Finished tasks whose memory use was measured; one too short to be sampled has a peak of 0. */
+const MEASURED = "state IN ('succeeded', 'failed') AND peakMemoryMb > 0";
 
 /** A job (`jobs` in the query) has a task in one of these states. */
 const has = (states: string) => `EXISTS (SELECT 1 FROM tasks WHERE jobId = jobs.id AND state IN ${states})`;
@@ -1157,8 +1257,11 @@ export class Store {
   loseMachine(name: string, error: string): Task[] {
     return this.transaction(() => {
       this.updateMachine(name, { status: "unreachable", error });
-      // The tasks may still be running there; their attempts are killed when the machine comes back.
-      return this.runningTasks(name).filter((t) => this.loseTask(t, { kill: true }));
+      const lost = this.runningTasks(name);
+      this.record("queued", "machine_lost", "t.machine = ? AND t.state = 'running'", [name]);
+      // They may still be running there; their attempts are killed when the machine comes back.
+      for (const t of lost) this.requeue(t, true);
+      return lost;
     });
   }
 
@@ -1178,7 +1281,7 @@ export class Store {
    */
   deleteMachine(name: string): QueueChange[] {
     return this.transaction(() => {
-      const back = this.dequeue({ machine: name });
+      const back = this.takeBack("machine = ?", [name], "machine_removed");
       this.run("DELETE FROM machines WHERE name = ?", name);
       this.run("DELETE FROM pending_kills WHERE machine = ?", name);
       this.run("DELETE FROM queue_ends WHERE machine = ?", name);
@@ -1240,6 +1343,7 @@ export class Store {
     );
     tasks.forEach((t, i) =>
       insert.run(jobId, firstIndex + i, t.command, JSON.stringify(t.env), t.cores, t.memoryMb, t.gpus, t.diskMb, t.estimateMinutes ?? null, t.fingerprint, commandKey(t.command, t.env)));
+    this.record("queued", "submitted", "t.jobId = ? AND t.state = 'queued' AND t.idx >= ?", [jobId, firstIndex]);
   }
 
   /**
@@ -1421,7 +1525,7 @@ export class Store {
    * its worker. An open job takes no more tasks. Returns how many tasks were
    * cancelled where: on a machine, or (null) in the global queue.
    */
-  cancelJob(id: number): { machine: string | null; tasks: number }[] {
+  cancelJob(id: number, by?: ByAgent): { machine: string | null; tasks: number }[] {
     return this.transaction(() => {
       const job = this.getJob(id);
       if (!job) return [];
@@ -1434,6 +1538,7 @@ export class Store {
          GROUP BY 1 ORDER BY 1 NULLS FIRST`,
         id,
       );
+      this.record("cancelled", "cancelled", `t.jobId = ? AND t.state IN ${LIVE}`, [id], { by });
       // A task cancelled in a machine's queue never ran there.
       this.run(`UPDATE tasks SET state = 'cancelled', finishedAt = ?, queuePos = NULL, machine = ${RAN_ON} WHERE ${where}`, now, id);
       return cancelled;
@@ -1451,9 +1556,58 @@ export class Store {
       const t = this.getTask(id);
       if (!t || !(LIVE_STATES as readonly string[]).includes(t.state)) return undefined;
       if (t.state === "running") this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
+      this.record("cancelled", "cancelled", "t.id = ?", [id]);
       this.run(`UPDATE tasks SET state = 'cancelled', finishedAt = ?, queuePos = NULL, machine = ${RAN_ON} WHERE id = ?`, Date.now(), id);
       return t;
     });
+  }
+
+  /**
+   * Adds a row to the history of each task that `where` (over tasks `t`)
+   * names. A change that takes a task from a machine records it before it is
+   * made, while the task still has its machine, its booking and its start; one
+   * that puts it there, after.
+   */
+  private record(state: TaskState, reason: TaskEventReason, where: string, args: SQLInputValue[], more: { by?: ByAgent; memoryMb?: number | null; exitCode?: number } = {}): void {
+    // Of the machine only what tells how full it was when the task began or ceased to run there.
+    const there = (what: string) => `CASE WHEN t.state = 'running' THEN ${what} END`;
+    const now = Date.now();
+    this.run(
+      `INSERT INTO task_events (taskId, jobId, attempt, at, state, reason, machine, runId, agentReason, bookedMemoryMb, memoryMb, peakMemoryMb, freeMemoryMb, runningTasks, ranMs, exitCode)
+       SELECT t.id, t.jobId, t.attempt, ?, ?, ?, t.machine, ?, ?, t.bookedMemoryMb, ?, ${there("t.peakMemoryMb")},
+         ${there("(SELECT freeMemoryMb FROM machines WHERE name = t.machine)")},
+         ${there("(SELECT count(*) FROM tasks WHERE machine = t.machine AND state = 'running')")},
+         ${there("? - t.startedAt")}, ?
+       FROM tasks t WHERE ${where} ORDER BY t.id`,
+      now, state, reason, more.by?.runId ?? null, more.by?.reason ?? null, more.memoryMb ?? null, now, more.exitCode ?? null, ...args,
+    );
+  }
+
+  /** What happened to a task, oldest first; with `latest` only the last so many. Empty, or without its beginning, if it is from before this was recorded. */
+  taskHistory(taskId: number, latest = -1): TaskEvent[] {
+    return this.all<TaskEvent>("SELECT * FROM task_events WHERE taskId = ? ORDER BY id DESC LIMIT ?", taskId, latest).reverse();
+  }
+
+  countTaskEvents(taskId: number): number {
+    return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE taskId = ?", taskId)!.n;
+  }
+
+  /**
+   * Tasks in the global queue that had to leave a machine: stopped, lost, not
+   * started, or too large for it. At most `limit` of them after the first
+   * `skip`, those that memory was the reason for first, then the latest; and
+   * how many there are in all (0 also if none is left after those skipped).
+   */
+  tasksSentBack(limit: number, skip = 0): { total: number; tasks: Task[] } {
+    const rows = this.all<Row & { total: number }>(
+      `SELECT t.*, s.total FROM (
+         SELECT e.taskId, max(e.id) AS last, max(e.reason IN ('low_memory', 'too_large')) AS memory, count(*) OVER () AS total
+         FROM task_events e JOIN tasks q ON q.id = e.taskId WHERE e.${SENT_BACK} AND q.state = 'queued'
+         GROUP BY e.taskId ORDER BY memory DESC, last DESC LIMIT ? OFFSET ?
+       ) s JOIN tasks t ON t.id = s.taskId ORDER BY s.memory DESC, s.last DESC`,
+      limit, skip,
+    );
+    return { total: rows[0]?.total ?? 0, tasks: rows.map(({ total: _, ...r }) => this.toTask(r)) };
   }
 
   getTask(id: number): Task | undefined {
@@ -1530,8 +1684,7 @@ export class Store {
    */
   tasksToSchedule(state: "running" | "pending"): ScheduledTask[] {
     return this.all<ScheduledTask>(
-      `SELECT ${SCHEDULED_COLUMNS.map((c) => `t.${c}`).join(", ")}, j.user FROM tasks t JOIN jobs j ON j.id = t.jobId
-       WHERE t.state = ? ORDER BY ${state === "running" ? "t.id" : "t.machine, t.queuePos"}`,
+      `SELECT ${SCHEDULED_COLUMNS.join(", ")} FROM tasks WHERE state = ? ORDER BY ${state === "running" ? "id" : "machine, queuePos"}`,
       state,
     );
   }
@@ -1540,28 +1693,31 @@ export class Store {
 
   /**
    * Puts up to `count` queued tasks of a job, in submission order and within
-   * the given range of indices, at the end of a machine's queue: those that
-   * declare no more than `fit` allows, the others stay queued. Returns how
-   * many were put there.
+   * the given range of indices, at the end of a machine's queue, and books
+   * `memoryMb` there for each of them, or what the task declares if that is
+   * not given. Only those that need no more than `fit` allows, by their
+   * booking; the others stay queued. Returns how many were put there.
    */
-  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; fit: Resources }): number {
+  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources; by?: ByAgent }): number {
     return this.transaction(() => {
       const now = Date.now();
       const waited = this.get("SELECT 1 FROM tasks WHERE jobId = ? AND state = 'pending'", e.jobId) !== undefined;
       const { last } = this.queueEnds(e.machine);
       const tasks = this.run(
-        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3
+        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?12, memoryMb)
          FROM (SELECT id, row_number() OVER (ORDER BY idx) AS n FROM tasks
                WHERE jobId = ?4 AND state = 'queued' AND idx BETWEEN ?5 AND ?6
-                 AND cores <= ?7 AND memoryMb <= ?8 AND gpus <= ?9 AND diskMb <= ?10
+                 AND cores <= ?7 AND coalesce(?12, memoryMb) <= ?8 AND gpus <= ?9 AND diskMb <= ?10
                ORDER BY idx LIMIT ?11) AS s
          WHERE tasks.id = s.id`,
         e.machine, last, now, e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER,
-        e.fit.cores, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb, e.count,
+        e.fit.cores, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb, e.count, e.memoryMb ?? null,
       ).changes;
-      if (tasks > 0) this.advanceQueueEnd(e.machine, "last", tasks);
+      if (tasks === 0) return 0;
+      this.record("pending", "enqueued", "t.machine = ? AND t.state = 'pending' AND t.queuePos > ?", [e.machine, last], { by: e.by });
+      this.advanceQueueEnd(e.machine, "last", tasks);
       // A job's wait in the machines' queues begins with its first pending task.
-      if (tasks > 0 && !waited) this.run("UPDATE jobs SET waitingSince = ? WHERE id = ?", now, e.jobId);
+      if (!waited) this.run("UPDATE jobs SET waitingSince = ? WHERE id = ?", now, e.jobId);
       return tasks;
     });
   }
@@ -1577,6 +1733,34 @@ export class Store {
        GROUP BY fingerprint ORDER BY succeeded DESC, fingerprint LIMIT ?`,
       jobId, limit,
     );
+  }
+
+  /** What a job's tasks were seen to use, of all together or `byProgram` (fingerprint), the programs with the most measured tasks first. */
+  taskPeaks(jobId: number): TaskPeaks;
+  taskPeaks(jobId: number, byProgram: { limit: number }): ({ program: string } & TaskPeaks)[];
+  taskPeaks(jobId: number, byProgram?: { limit: number }): TaskPeaks | ({ program: string } & TaskPeaks)[] {
+    // Read from the index tasks_job_state alone, which has a program's tasks of one state together.
+    const program = byProgram ? "fingerprint" : "''";
+    const rows = this.all<{ program: string } & TaskPeaks>(
+      `WITH finished AS (
+         SELECT program, max(n) AS measured, avg(mb) FILTER (WHERE place IN ((n + 1) / 2, n / 2 + 1)) AS medianMb, max(mb) AS highestMb, count(*) FILTER (WHERE mb > memoryMb) AS aboveDeclared
+         FROM (SELECT ${program} AS program, peakMemoryMb AS mb, memoryMb, row_number() OVER (PARTITION BY ${program} ORDER BY peakMemoryMb) AS place, count(*) OVER (PARTITION BY ${program}) AS n
+               FROM tasks WHERE jobId = ?1 AND ${MEASURED})
+         GROUP BY program
+       ), live AS (
+         SELECT ${program} AS program, max(peakMemoryMb) AS runningMb FROM tasks WHERE jobId = ?1 AND state = 'running' AND peakMemoryMb > 0 GROUP BY 1
+       ), stopped AS (
+         SELECT ${program} AS program, count(*) AS n FROM task_events e JOIN tasks t ON t.id = e.taskId WHERE e.jobId = ?1 AND e.reason = 'low_memory' GROUP BY 1
+       )
+       SELECT p.program, coalesce(f.measured, 0) AS measured, f.medianMb, f.highestMb, coalesce(f.aboveDeclared, 0) AS aboveDeclared, l.runningMb, coalesce(s.n, 0) AS stoppedForMemory
+       FROM (SELECT program FROM finished UNION SELECT program FROM live UNION SELECT program FROM stopped) p
+         LEFT JOIN finished f USING (program) LEFT JOIN live l USING (program) LEFT JOIN stopped s USING (program)
+       ORDER BY measured DESC, p.program LIMIT ?2`,
+      jobId, byProgram?.limit ?? 1,
+    );
+    if (byProgram) return rows;
+    const { program: _, ...all } = rows[0] ?? { program: "", measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 };
+    return all;
   }
 
   /**
@@ -1609,7 +1793,7 @@ export class Store {
    * condition on tasks.
    */
   private expected(which: string, ...args: SQLInputValue[]): Map<number, number | null> {
-    // Each program's and command's runs are looked up through an index, as for their memory (see programMemory and commandPeaks).
+    // Each program's and command's runs are looked up through an index.
     const runs = new Map<string, number[]>();
     for (const { fingerprint, ms } of this.all<{ fingerprint: string; ms: number }>(
       `SELECT p.fingerprint, t.finishedAt - t.startedAt AS ms
@@ -1654,12 +1838,12 @@ export class Store {
     return !!this.get("SELECT 1 FROM jobs WHERE held = 0 AND EXISTS (SELECT 1 FROM tasks WHERE jobId = jobs.id AND state = 'queued') LIMIT 1");
   }
 
-  /** How many queued tasks of a job, within the range of indices, declare more than `fit` allows. */
-  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; fit: Resources }): number {
+  /** How many queued tasks of a job, within the range of indices, need more than `fit` allows, with `memoryMb` booked for each as for `enqueue`. */
+  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources }): number {
     return this.get<{ n: number }>(
       `SELECT count(*) AS n FROM tasks WHERE jobId = ? AND state = 'queued' AND idx BETWEEN ? AND ?
-         AND NOT (cores <= ? AND memoryMb <= ? AND gpus <= ? AND diskMb <= ?)`,
-      e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.fit.cores, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb,
+         AND NOT (cores <= ? AND coalesce(?, memoryMb) <= ? AND gpus <= ? AND diskMb <= ?)`,
+      e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.fit.cores, e.memoryMb ?? null, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb,
     )!.n;
   }
 
@@ -1669,22 +1853,34 @@ export class Store {
    * that many, from the end of its queue. Returns how many of each job left
    * each machine's queue.
    */
-  dequeue(d: { machine?: string; jobId?: number; count?: number }): QueueChange[] {
+  dequeue(d: { machine?: string; jobId?: number; count?: number; by?: ByAgent }): QueueChange[] {
+    const where = ["1 = 1"];
+    const args: SQLInputValue[] = [];
+    if (d.machine !== undefined) (where.push("machine = ?"), args.push(d.machine));
+    if (d.jobId !== undefined) (where.push("jobId = ?"), args.push(d.jobId));
+    let chosen = where.join(" AND ");
+    if (d.count !== undefined) {
+      chosen = `id IN (SELECT id FROM tasks WHERE state = 'pending' AND ${chosen} ORDER BY queuePos DESC LIMIT ?)`;
+      args.push(d.count);
+    }
+    return this.takeBack(chosen, args, "dequeued", d.by);
+  }
+
+  /** Takes pending tasks, by id, back to the global queue: their machine can no longer hold what they need. Returns as `dequeue` does. */
+  returnTooLarge(ids: number[]): QueueChange[] {
+    return this.takeBack("id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)], "too_large");
+  }
+
+  /** Takes the pending tasks that `which` names back to the global queue. */
+  private takeBack(which: string, args: SQLInputValue[], reason: TaskEventReason, by?: ByAgent): QueueChange[] {
     return this.transaction(() => {
-      const where = ["state = 'pending'"];
-      const args: SQLInputValue[] = [];
-      if (d.machine !== undefined) (where.push("machine = ?"), args.push(d.machine));
-      if (d.jobId !== undefined) (where.push("jobId = ?"), args.push(d.jobId));
-      let chosen = where.join(" AND ");
-      if (d.count !== undefined) {
-        chosen = `id IN (SELECT id FROM tasks WHERE ${chosen} ORDER BY queuePos DESC LIMIT ?)`;
-        args.push(d.count);
-      }
+      const chosen = `state = 'pending' AND ${which}`;
       const changes = this.all<QueueChange>(
         `SELECT machine, jobId, count(*) AS tasks FROM tasks WHERE ${chosen} GROUP BY machine, jobId ORDER BY machine, jobId`,
         ...args,
       );
-      this.run(`UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL WHERE ${chosen}`, ...args);
+      this.record("queued", reason, chosen, args, { by });
+      this.run(`UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL WHERE ${chosen}`, ...args);
       return changes;
     });
   }
@@ -1750,35 +1946,35 @@ export class Store {
 
   /**
    * A machine's queue in its order, as runs of tasks of one job whose indices
-   * follow each other without a gap: at most `limit` runs, from the first task after queue
-   * position `after` (from the start if not given). `tasks` counts the whole
-   * queue, `tasksNotShown` the tasks after the runs; `next`, if there are any,
-   * is the position to go on from. Positions stay with their tasks and are
-   * never handed out twice: a later call shows tasks added or moved to the end
-   * meanwhile, but not those moved to the front, and no longer those that
-   * left the queue.
+   * follow each other without a gap and that need the same, so that what is
+   * said of a run holds for each of its tasks: at most `limit` runs, from the
+   * first task after queue position `after` (from the start if not given).
+   * `tasks` counts the whole queue, `tasksNotShown` the tasks after the runs;
+   * `next`, if there are any, is the position to go on from. Positions stay
+   * with their tasks and are never handed out twice: a later call shows tasks
+   * added or moved to the end meanwhile, but not those moved to the front,
+   * and no longer those that left the queue.
    */
   queueOrder(machine: string, limit: number, after?: number): { tasks: number; runs: QueueRun[]; tasksNotShown: number; next: number | null } {
     const runs: QueueRun[] = [];
     let tasksNotShown = 0;
     let next: number | null = null;
-    for (const t of this.all<{ jobId: number; idx: number; cores: number; memoryMb: number; gpus: number; enqueuedAt: number; queuePos: number }>(
-      "SELECT jobId, idx, cores, memoryMb, gpus, enqueuedAt, queuePos FROM tasks WHERE machine = ? AND state = 'pending' AND queuePos > ? ORDER BY queuePos",
+    for (const t of this.all<{ jobId: number; idx: number; cores: number; bookedMemoryMb: number; gpus: number; diskMb: number; enqueuedAt: number; queuePos: number }>(
+      "SELECT jobId, idx, cores, bookedMemoryMb, gpus, diskMb, enqueuedAt, queuePos FROM tasks WHERE machine = ? AND state = 'pending' AND queuePos > ? ORDER BY queuePos",
       machine, after ?? Number.MIN_SAFE_INTEGER,
     )) {
       const run = runs.at(-1);
+      const continues = run?.jobId === t.jobId && t.idx === run.lastIndex + 1
+        && t.cores === run.cores && t.bookedMemoryMb === run.bookedMemoryMb && t.gpus === run.gpus && t.diskMb === run.diskMb;
       if (tasksNotShown) {
         tasksNotShown++;
-      } else if (run?.jobId === t.jobId && t.idx === run.lastIndex + 1) {
+      } else if (continues) {
         run.tasks++;
         run.lastIndex = t.idx;
-        run.cores = Math.max(run.cores, t.cores);
-        run.memoryMb = Math.max(run.memoryMb, t.memoryMb);
-        run.gpus = Math.max(run.gpus, t.gpus);
         run.since = Math.min(run.since, t.enqueuedAt);
         next = t.queuePos;
       } else if (runs.length < limit) {
-        runs.push({ jobId: t.jobId, tasks: 1, firstIndex: t.idx, lastIndex: t.idx, cores: t.cores, memoryMb: t.memoryMb, gpus: t.gpus, since: t.enqueuedAt });
+        runs.push({ jobId: t.jobId, tasks: 1, firstIndex: t.idx, lastIndex: t.idx, cores: t.cores, bookedMemoryMb: t.bookedMemoryMb, gpus: t.gpus, diskMb: t.diskMb, since: t.enqueuedAt });
         next = t.queuePos;
       } else {
         tasksNotShown++;
@@ -1796,8 +1992,10 @@ export class Store {
         "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL WHERE id = ? AND state = 'pending'",
         now, id,
       ).changes > 0;
-      if (started) this.run("UPDATE jobs SET waitingSince = ? WHERE id = (SELECT jobId FROM tasks WHERE id = ?)", now, id);
-      return started;
+      if (!started) return false;
+      this.record("running", "started", "t.id = ?", [id]);
+      this.run("UPDATE jobs SET waitingSince = ? WHERE id = (SELECT jobId FROM tasks WHERE id = ?)", now, id);
+      return true;
     });
   }
 
@@ -1812,32 +2010,47 @@ export class Store {
 
   /** The task exited; `stderrTail` is a text preview of the end of its stderr. */
   finishTask(id: number, exitCode: number, stderrTail: string | null = null): void {
-    this.run(
-      "UPDATE tasks SET state = ?, exitCode = ?, finishedAt = ?, stderrTail = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ? AND state = 'running'",
-      exitCode === 0 ? "succeeded" : "failed", exitCode, Date.now(), stderrTail, lastLine(stderrTail),
-      exitCode === 0 ? null : failureKey(exitCode, lastLine(stderrTail)), id,
-    );
+    this.transaction(() => {
+      const state = exitCode === 0 ? "succeeded" : "failed";
+      this.record(state, "exited", "t.id = ? AND t.state = 'running'", [id], { exitCode });
+      this.run(
+        "UPDATE tasks SET state = ?, exitCode = ?, finishedAt = ?, stderrTail = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ? AND state = 'running'",
+        state, exitCode, Date.now(), stderrTail, lastLine(stderrTail), exitCode === 0 ? null : failureKey(exitCode, lastLine(stderrTail)), id,
+      );
+    });
+  }
+
+  /** The task as it is now, if it is still running this attempt: not if it was e.g. cancelled or already lost. */
+  private stillRunning(attempt: { id: number; attempt: number }): Task | undefined {
+    const t = this.getTask(attempt.id);
+    return t?.state === "running" && t.attempt === attempt.attempt ? t : undefined;
   }
 
   /**
-   * The process or worker of a running task attempt is gone: the task is
-   * lost and goes back to the global queue, for a new attempt that the
-   * policy agent places again. With `kill`, whatever is left of this attempt
-   * is killed once its worker is reachable again. Returns false, changing
-   * nothing, if the task is no longer running this attempt, e.g. because it
-   * was cancelled or already lost.
+   * A running task attempt is over without having ended by itself: its
+   * process is gone, it could not be started, or it is stopped for the memory
+   * it uses (`memoryMb`, at this moment). The task goes back to the global
+   * queue, for a new attempt that the policy agent places again. With `kill`,
+   * whatever is left of this attempt is killed at the next poll of its worker.
+   * Returns false, changing nothing, if the task is no longer running this attempt.
    */
-  loseTask(attempt: { id: number; attempt: number }, opts: { kill: boolean }): boolean {
+  loseTask(attempt: { id: number; attempt: number }, reason: "start_failed" | "low_memory" | "process_gone", opts: { kill: boolean; memoryMb?: number }): boolean {
     return this.transaction(() => {
-      const t = this.getTask(attempt.id);
-      if (!t || t.state !== "running" || t.attempt !== attempt.attempt) return false;
-      if (opts.kill) this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
-      this.run(
-        "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL WHERE id = ?",
-        t.id,
-      );
+      const t = this.stillRunning(attempt);
+      if (!t) return false;
+      this.record("queued", reason, "t.id = ?", [t.id], { memoryMb: opts.memoryMb });
+      this.requeue(t, opts.kill);
       return true;
     });
+  }
+
+  /** Puts a running task back in the global queue; whoever calls it has recorded why. */
+  private requeue(t: Task, kill: boolean): void {
+    if (kill) this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
+    this.run(
+      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL WHERE id = ?",
+      t.id,
+    );
   }
 
   /**
@@ -1849,8 +2062,9 @@ export class Store {
    */
   putBack(attempt: { id: number; attempt: number }): boolean {
     return this.transaction(() => {
-      const t = this.getTask(attempt.id);
-      if (!t || t.state !== "running" || t.attempt !== attempt.attempt) return false;
+      const t = this.stillRunning(attempt);
+      if (!t) return false;
+      this.record("pending", "start_not_sent", "t.id = ?", [t.id]);
       this.run("UPDATE tasks SET state = 'pending', attempt = attempt + 1, placedAt = NULL, startedAt = NULL WHERE id = ?", t.id);
       return true;
     });
@@ -2082,89 +2296,16 @@ export class Store {
     ).map(this.toAgentLogEntry);
   }
 
-  // ---- memory history
-
-  /**
-   * What finished tasks tell about the memory use of those in machines'
-   * queues or running: in the same job, and over the most recent `recent` of
-   * any job.
-   */
-  memoryHistory({ runningOnly = false, groups, recent = 20 }: {
-    /** Only for running tasks: what running tasks book. */
-    runningOnly?: boolean;
-    /** Only these programs, e.g. those a page lists, and no exact commands. */
-    groups?: { jobId: number; fingerprint: string }[];
-    recent?: number;
-  } = {}): MemoryHistory {
-    // By default for every pending and running task: starting pending tasks needs them all.
-    const live = runningOnly ? "('running')" : "('pending', 'running')";
-    return {
-      programs: this.programMemory(live, groups, recent),
-      commands: groups ? { sameJob: new Map(), anyJob: new Map() } : this.commandPeaks(live, recent),
-    };
-  }
-
-  private programMemory(live: string, groups: { jobId: number; fingerprint: string }[] | undefined, recent: number): Learnt<ProgramMemory> {
-    const pairs = groups
-      ? "SELECT DISTINCT value ->> '$.jobId' AS jobId, value ->> '$.fingerprint' AS fingerprint FROM json_each(?1)"
-      : `SELECT DISTINCT jobId, fingerprint FROM tasks WHERE state IN ${live}`;
-    const given = groups ? JSON.stringify(groups) : null;
-    // Each query starts from the few programs that still have work and looks
-    // up their finished tasks through an index, rather than reading every
-    // finished task: there may be hundreds of thousands. Within a job that
-    // index is tasks_job_state, which holds all that is read here: only the
-    // program's own finished tasks are visited, however many others the job has.
-    const sameJob = new Map<string, ProgramMemory>();
-    const inJob = `FROM tasks WHERE jobId = l.jobId AND fingerprint = l.fingerprint AND ${MEASURED}`;
-    for (const r of this.all<{ jobId: number; fingerprint: string; peakMb: number | null; overrun: number }>(
-      `SELECT l.jobId, l.fingerprint, (SELECT max(peakMemoryMb) ${inJob}) AS peakMb, (SELECT max(peakMemoryMb / memoryMb) ${inJob}) AS overrun
-       FROM (${pairs}) l`,
-      ...(groups ? [given] : []),
-    )) {
-      if (r.peakMb !== null) sameJob.set(`${r.jobId}|${r.fingerprint}`, { peakMb: r.peakMb, overrun: r.overrun });
-    }
-    const anyJob = new Map<string, ProgramMemory>();
-    for (const r of this.all<{ fingerprint: string } & ProgramMemory>(
-      `SELECT l.fingerprint, max(t.peakMemoryMb) AS peakMb, max(t.peakMemoryMb / t.memoryMb) AS overrun
-       FROM (SELECT DISTINCT fingerprint FROM (${pairs})) l CROSS JOIN tasks t ON t.id IN (
-         SELECT id FROM tasks WHERE fingerprint = l.fingerprint AND ${MEASURED} ORDER BY finishedAt DESC LIMIT ?2
-       )
-       GROUP BY l.fingerprint`,
-      given, recent,
-    )) {
-      anyJob.set(r.fingerprint, { peakMb: r.peakMb, overrun: r.overrun });
-    }
-    return { sameJob, anyJob };
-  }
-
-  private commandPeaks(live: string, recent: number): Learnt<number> {
-    const sameJob = new Map<string, number>();
-    const anyJob = new Map<string, number>();
-    // In a sweep hardly any command has run before: one lookup per live task
-    // tells, and only those that have are looked at further. The index is
-    // named because SQLite would otherwise read the whole job for `inJob`.
-    // LIMIT 1 matters too: without it SQLite makes the EXISTS a join, and reads
-    // every success of a command again for each live task that runs it.
-    const completed = `tasks INDEXED BY tasks_completed_command WHERE commandKey = l.commandKey AND ${COMPLETED}`;
-    for (const r of this.all<{ jobId: number; commandKey: string; inJob: number | null; inAnyJob: number }>(
-      `SELECT l.jobId, l.commandKey,
-         (SELECT max(peakMemoryMb) FROM ${completed} AND jobId = l.jobId) AS inJob,
-         (SELECT max(peakMemoryMb) FROM (SELECT peakMemoryMb FROM ${completed} ORDER BY finishedAt DESC LIMIT ?)) AS inAnyJob
-       FROM (SELECT DISTINCT jobId, commandKey FROM tasks l WHERE state IN ${live} AND EXISTS (SELECT 1 FROM ${completed} LIMIT 1)) l`,
-      recent,
-    )) {
-      if (r.inJob !== null) sameJob.set(`${r.jobId}|${r.commandKey}`, r.inJob);
-      anyJob.set(r.commandKey, r.inAnyJob);
-    }
-    return { sameJob, anyJob };
-  }
+  // ---- memory: declared, booked and used
 
   /** Declared against observed memory, for each program and declaration in the most recent jobs. */
   memoryGroups(limit: number): MemoryGroup[] {
     return this.all<MemoryGroup>(
       `SELECT t.jobId, j.user, t.fingerprint, t.memoryMb AS declaredMb, max(t.peakMemoryMb) AS observedPeakMb, count(*) AS tasks,
          (SELECT count(*) FROM tasks l WHERE l.jobId = t.jobId AND l.fingerprint = t.fingerprint AND l.memoryMb = t.memoryMb
-            AND l.state IN ${LIVE}) AS liveTasks
+            AND l.state IN ${LIVE}) AS liveTasks,
+         (SELECT max(l.bookedMemoryMb) FROM tasks l WHERE l.jobId = t.jobId AND l.fingerprint = t.fingerprint AND l.memoryMb = t.memoryMb
+            AND l.state IN ${LIVE}) AS scheduledMb
        FROM tasks t JOIN jobs j ON j.id = t.jobId
        WHERE t.peakMemoryMb IS NOT NULL AND t.state IN ('succeeded', 'failed', 'running')
        GROUP BY t.jobId, t.fingerprint, t.memoryMb ORDER BY t.jobId DESC LIMIT ?`,
