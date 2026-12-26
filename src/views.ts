@@ -2,17 +2,18 @@
  * What the website shows of the cluster as a whole: the machines with what
  * their running tasks hold and what waits in their queues, and the cluster
  * summary. Built from the Store's
- * queries and the scheduler's rule for booked memory; route handlers only
- * pass these on.
+ * queries and the scheduler's rule for what a running task holds; route
+ * handlers only pass these on.
  */
 import { capacity, type AgentLogEntry, type FailingJob, type Machine, type MachineQueue, type MachineUse, type Store, type UserUsage, type WaitingJob } from "./db.ts";
 import { usageInput } from "./dispatcher.ts";
-import { runningUsage } from "./scheduler.ts";
+import { holds } from "./scheduler.ts";
 
 /**
  * A machine with what slaim may use of it (`capacity`), what its running
- * tasks hold: as declared, and `scheduledMemoryMb` as the scheduler books it
- * after learning the tasks' real memory use; and its queue, null if empty.
+ * tasks hold: as declared, and `scheduledMemoryMb` as the scheduler counts it,
+ * what is booked for them or what they use if that is more; and its queue,
+ * null if empty.
  */
 export type MachineView = Machine & {
   capacity: { cores: number; memoryMb: number; gpus: number };
@@ -24,17 +25,15 @@ export type MachineView = Machine & {
   queue: Omit<MachineQueue, "jobs"> | null;
 };
 
-export function machineViews(store: Store, now = Date.now()): MachineView[] {
-  const input = usageInput(store, now);
-  const booked = runningUsage(input);
+export function machineViews(store: Store): MachineView[] {
   const zero = () => ({ runningTasks: 0, usedCores: 0, usedMemoryMb: 0, scheduledMemoryMb: 0, usedGpus: 0 });
   const use = new Map<string, ReturnType<typeof zero>>();
-  for (const t of input.running) {
+  for (const t of usageInput(store).running) {
     const u = use.get(t.machine) ?? zero();
     u.runningTasks += 1;
     u.usedCores += t.declared.cores;
     u.usedMemoryMb += t.declared.memoryMb;
-    u.scheduledMemoryMb += booked.get(t.id)!.memoryMb;
+    u.scheduledMemoryMb += holds(t).memoryMb;
     u.usedGpus += t.declared.gpus;
     use.set(t.machine, u);
   }
@@ -50,8 +49,8 @@ export function machineViews(store: Store, now = Date.now()): MachineView[] {
  * not answered a poll for a while, and an unprobed one is not polled: what
  * they measured last says nothing of now (the website shows none either).
  */
-export const machineUse = (store: Store, now = Date.now()): (MachineUse & { id: number })[] =>
-  machineViews(store, now).map((m) => {
+export const machineUse = (store: Store): (MachineUse & { id: number })[] =>
+  machineViews(store).map((m) => {
     const measured = m.status !== "unreachable" && m.status !== "unprobed";
     return {
       id: m.id,
@@ -92,7 +91,7 @@ export interface ClusterSummary {
 const DAY = 86_400_000;
 
 export function clusterSummary(store: Store, now = Date.now()): ClusterSummary {
-  const machines = machineViews(store, now);
+  const machines = machineViews(store);
   const ready = machines.filter((m) => m.status === "ready");
   const sum = <T>(list: T[], of: (x: T) => number) => list.reduce((n, x) => n + of(x), 0);
   const users = store.usageByUser();

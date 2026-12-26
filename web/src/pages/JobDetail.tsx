@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { api, withQuery } from "../api/client.ts";
 import { POLL, useAction, useApiQuery, usePagedQuery } from "../api/hooks.ts";
-import type { AgentRun, AgentStatus, FailureGroup, FileEntry, Job, JobProgress, Task, TaskState, User } from "../api/types.ts";
+import type { AgentChange, AgentRun, AgentStatus, FailureGroup, FileEntry, Job, JobProgress, Task, TaskState, User } from "../api/types.ts";
 import { Failing, runPath, RunState } from "../components/agent.tsx";
 import { Notice, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { FinishedBars } from "../components/charts.tsx";
@@ -272,6 +272,12 @@ function Waiting({ job, p }: { job: Job; p: Params }) {
 }
 
 /** The policy agent's latest runs about this job; nothing while they load first, or if there are none. */
+/** Of a change that put tasks in a machine's queue: the memory that was booked for each. */
+const booking = (c: AgentChange): string => {
+  const { bookedMemoryMb } = c.detail as { bookedMemoryMb?: number };
+  return bookedMemoryMb === undefined ? "" : ` (${size(bookedMemoryMb)} booked for each)`;
+};
+
 function AgentRuns({ jobId }: { jobId: number }) {
   const runs = usePagedQuery<AgentRun>(withQuery("/api/agent/runs", { job: jobId, limit: 5 }), { poll: POLL.slow });
   if (!runs.error && !runs.data?.total) return null;
@@ -286,7 +292,7 @@ function AgentRuns({ jobId }: { jobId: number }) {
               <RunState run={r} />
             </Group>
             <div className="muted clamp">{ago(r.startedAt)}. {r.error ?? r.summary}</div>
-            {r.changes.filter((c) => (c.detail as { jobId?: number }).jobId === jobId).map((c) => <div key={c.id}>{c.action.replaceAll("_", " ")}: {c.reason}</div>)}
+            {r.changes.filter((c) => (c.detail as { jobId?: number }).jobId === jobId).map((c) => <div key={c.id}>{c.action.replaceAll("_", " ")}{booking(c)}: {c.reason}</div>)}
           </div>
         ))}
       </div>

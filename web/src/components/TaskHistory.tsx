@@ -1,0 +1,68 @@
+import { Text, Title } from "@mantine/core";
+import type { ReactNode } from "react";
+import { Link } from "wouter";
+import { POLL, useApiQuery } from "../api/hooks.ts";
+import type { Task, TaskEvent } from "../api/types.ts";
+import { duration, plural, size, when } from "../format.ts";
+import { runPath } from "./agent.tsx";
+import { QueryError } from "./bits.tsx";
+
+/** What happened, in plain words. */
+function what(e: TaskEvent): string {
+  switch (e.reason) {
+    case "submitted": return "Submitted, into the global queue";
+    case "enqueued": return `Put in the queue of ${e.machine}`;
+    case "dequeued": return `Taken back from the queue of ${e.machine}, into the global queue`;
+    case "machine_removed": return `Back in the global queue, as ${e.machine} was removed`;
+    case "too_large": return `Back in the global queue, as ${e.machine} can no longer hold it`;
+    case "started": return `Started on ${e.machine}`;
+    case "start_not_sent": return `Back in the queue of ${e.machine}, which stopped taking tasks before the start was sent`;
+    case "start_failed": return `Could not be started on ${e.machine}; back in the global queue`;
+    case "low_memory": return `Stopped, as ${e.machine} ran short of memory; back in the global queue`;
+    case "machine_lost": return `Lost, as ${e.machine} stopped answering; back in the global queue`;
+    case "process_gone": return `Lost, as its process on ${e.machine} was gone; back in the global queue`;
+    case "exited": return `Exited on ${e.machine} with code ${e.exitCode}`;
+    case "cancelled": return "Cancelled";
+  }
+}
+
+/** The figures that were recorded with it: its own, then the machine's. */
+const figures = (e: TaskEvent): string =>
+  [
+    e.ranMs !== null && `ran for ${duration(e.ranMs)}`,
+    e.memoryMb !== null && `used ${size(e.memoryMb)} at that moment`,
+    e.peakMemoryMb !== null && `used ${size(e.peakMemoryMb)} at most`,
+    e.bookedMemoryMb !== null && `${size(e.bookedMemoryMb)} booked`,
+    e.freeMemoryMb !== null && `${size(e.freeMemoryMb)} free on the machine when last measured`,
+    e.runningTasks !== null && e.runningTasks > 1 && `${plural(e.runningTasks - 1, "other task")} of slaim's there`,
+  ].filter(Boolean).join(", ");
+
+const Muted = ({ children }: { children: ReactNode }) => <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>{children}</Text>;
+
+/** All that happened to a task, oldest first: how it came to a machine, and why it left one. */
+export function TaskHistory({ task }: { task: Task }) {
+  // It is only added to when the task changes, which these tell.
+  const history = useApiQuery<TaskEvent[]>(`/api/tasks/${task.id}/history`, { poll: POLL.never, scope: [task.attempt, task.state, task.enqueuedAt ?? 0] });
+  const events = history.data;
+  return (
+    <div>
+      <Title order={5} mb={4}>History</Title>
+      <QueryError error={history.error} updatedAt={history.dataUpdatedAt} />
+      {events && events[0]?.reason !== "submitted" && (
+        <Muted>{events.length ? "What happened to it before this was not recorded." : "What happened to it was not recorded: it is from before slaim kept this."}</Muted>
+      )}
+      {!!events?.length && (
+        <ol className="history">
+          {events.map((e) => (
+            <li key={e.id}>
+              <Text size="xs" c="dimmed">{when(e.at)}</Text>
+              <Text size="sm">{what(e)}</Text>
+              {figures(e) && <Muted>{figures(e)}</Muted>}
+              {e.runId !== null && <Muted>By the policy agent, in <Link href={runPath(e.runId)}>run #{e.runId}</Link>: {e.agentReason}</Muted>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}

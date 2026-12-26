@@ -66,7 +66,6 @@ describe("task life cycle", () => {
   it("starts waiting tasks as soon as a task finishes", async () => {
     const c = testCluster();
     await c.addMachine("m1", { cores: 2 });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     const { body: j } = await c.api("alice", "POST", "/api/jobs", job(3));
     c.enqueue(j.id, "m1");
     await c.slaim.dispatcher.settled();
@@ -312,7 +311,6 @@ describe("races", () => {
   it("sends no start that waited for a connection while an admin drained the machine; it waits at its place in the queue", async () => {
     const c = testCluster();
     await c.addMachine("m1", { cores: 4 });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await c.api("alice", "POST", "/api/jobs", job(1, { resources: { cores: 2, memoryMb: 1000 } }));
     c.enqueue(1, "m1");
     await c.slaim.dispatcher.settled(); // job 1 runs: 2 cores are free
@@ -417,7 +415,7 @@ describe("races", () => {
     };
     await c.api("alice", "POST", "/api/jobs", job(1));
     c.enqueue(1, "m1"); // attempt 0 starts on m1 and hangs
-    c.slaim.store.loseTask({ id: 1, attempt: 0 }, { kill: true }); // lost meanwhile
+    c.slaim.store.loseTask({ id: 1, attempt: 0 }, "process_gone", { kill: true }); // lost meanwhile
     await c.addMachine("m2");
     c.enqueue(1, "m2"); // attempt 1 starts on m2 and hangs too
     expect(c.slaim.dispatcher.isStarting(dir("1-0"))).toBe(true);
@@ -682,50 +680,7 @@ describe("races", () => {
   });
 });
 
-describe("memory learning end to end", () => {
-  it("slow-starts an unknown command, then opens up with the observed peak", async () => {
-    const c = testCluster();
-    await c.addMachine("m1", { cores: 16, memoryMb: 16000 });
-    const { body: j } = await c.api("alice", "POST", "/api/jobs", job(10));
-    c.enqueue(j.id, "m1");
-    await c.slaim.dispatcher.settled();
-    const count = async (state: string) => (await states(c, j.id)).filter((s: string) => s === state).length;
-    expect(await count("running")).toBe(2);
-
-    // The first task peaks at 4000 MB against 1000 declared: 4800 MB are booked per task from now on.
-    c.executor.finish(dir("1-0"), 0, 4000);
-    await c.tick();
-    expect(await count("running")).toBe(3); // 3 × 4800 ≤ 16000
-    // The machine view shows both what was declared and what the scheduler books.
-    const [m1] = (await c.api("alice", "GET", "/api/machines")).body;
-    expect(m1).toMatchObject({ runningTasks: 3, usedMemoryMb: 3000, scheduledMemoryMb: 14400, capacity: { cores: 16, memoryMb: 16000, gpus: 0 } });
-
-    const memory = (await c.api("alice", "GET", "/api/memory")).body;
-    expect(memory).toEqual([
-      { jobId: j.id, user: "alice", fingerprint: "./sim --seed _", declaredMb: 1000, observedPeakMb: 4000, tasks: 1, liveTasks: 9, scheduledMb: 4800, mismatch: "over" },
-    ]);
-    // "Scheduled" is the scheduler's own figure: a higher peak seen later raises it for the tasks still to run...
-    c.executor.finish(dir("2-0"), 0, 6000);
-    await c.tick();
-    expect((await c.api("alice", "GET", "/api/memory")).body[0]).toMatchObject({ observedPeakMb: 6000, scheduledMb: 7200 });
-    // ...and once no task of the group is left to run, there is nothing scheduled.
-    await c.api("alice", "POST", `/api/jobs/${j.id}/cancel`);
-    expect((await c.api("alice", "GET", "/api/memory")).body[0]).toMatchObject({ liveTasks: 0, scheduledMb: null, mismatch: "over" });
-  });
-
-  it("shows the learned peak for a group that waits with nothing running, as the scheduler books it", async () => {
-    const c = testCluster();
-    // Room for a 1000 MB task, but not for the 4800 MB the scheduler books once it saw a 4000 MB peak.
-    await c.addMachine("m1", { cores: 1, memoryMb: 4000 });
-    const { body: j } = await c.api("alice", "POST", "/api/jobs", job(2));
-    c.enqueue(j.id, "m1");
-    await c.slaim.dispatcher.settled();
-    c.executor.finish(dir("1-0"), 0, 4000);
-    await c.tick();
-    expect(await states(c, j.id)).toEqual(["succeeded", "pending"]);
-    expect((await c.api("alice", "GET", "/api/memory")).body).toMatchObject([{ observedPeakMb: 4000, liveTasks: 1, scheduledMb: 4800 }]);
-  });
-
+describe("the memory of a command, declared and measured", () => {
   it("does not call a command over-declared when its tasks were too short to be measured", async () => {
     const c = testCluster();
     await c.addMachine("m1");
@@ -743,71 +698,6 @@ describe("memory learning end to end", () => {
     await c.tick();
     expect((await c.api("alice", "GET", "/api/memory")).body.map((g: any) => g.mismatch).sort()).toEqual([null, "under"]);
   });
-
-  it("books by arguments: a command's own peak once it has finished, also in a later job; its environment counts", async () => {
-    const c = testCluster();
-    await c.addMachine("m1", { cores: 16, memoryMb: 64000 });
-    const submit = async (tasks: unknown[]) => {
-      const { body } = await c.api("alice", "POST", "/api/jobs", { resources: { cores: 1 }, tasks });
-      c.enqueue(body.id, "m1");
-      await c.slaim.dispatcher.settled();
-      return body.id as number;
-    };
-    const large = { command: "./sim --size 10000", resources: { memoryMb: 8000 } };
-    const small = { command: "./sim --size 100", resources: { memoryMb: 500 } };
-    await submit([large, small]);
-    c.executor.finish(dir("1-0"), 0, 8000);
-    c.executor.finish(dir("2-0"), 0, 1000);
-    await c.tick();
-
-    const scheduled = async () => (await c.api("alice", "GET", "/api/machines")).body[0].scheduledMemoryMb;
-    const second = await submit([small]);
-    expect(await scheduled()).toBe(1200); // its own 1000 MB, not the large one's 8000
-    await c.api("alice", "POST", `/api/jobs/${second}/cancel`);
-    await c.tick();
-    await submit([{ ...small, env: { MODE: "other" } }]);
-    expect(await scheduled()).toBe(1200); // not measured: 500 × the worst overrun, 2, × 1.2
-    await c.api("alice", "POST", "/api/jobs/3/cancel");
-    await c.tick();
-    await submit([{ ...small, env: { MODE: "other" }, resources: { memoryMb: 2000 } }, { ...small, resources: { memoryMb: 900 } }]);
-    expect(await scheduled()).toBe(4800 + 1200);
-    // One row for each declared memory.
-    const groups = (await c.api("alice", "GET", "/api/memory")).body.filter((g: any) => g.jobId === 1);
-    expect(groups.map((g: any) => [g.declaredMb, g.observedPeakMb]).sort((a: number[], b: number[]) => a[0]! - b[0]!)).toEqual([[500, 1000], [8000, 8000]]);
-  });
-
-  it("goes by a command's own peak only if it succeeded and was measured, else by its program's", async () => {
-    const c = testCluster();
-    await c.addMachine("m1", { cores: 16, memoryMb: 64000 });
-    const run = async (size: number, exitCode: number, peakMb: number) => {
-      const { body: j } = await c.api("alice", "POST", "/api/jobs", job(1, { tasks: [{ command: `./sim --size ${size}` }] }));
-      c.enqueue(j.id, "m1");
-      await c.slaim.dispatcher.settled();
-      const booked = (await c.api("alice", "GET", "/api/machines")).body[0].scheduledMemoryMb;
-      c.executor.finish(dir(`${j.id}-0`, j.id), exitCode, peakMb);
-      await c.tick();
-      return booked;
-    };
-    await run(1, 0, 4000); // the program is known to use four times the 1000 MB declared
-    expect(await run(2, 1, 20)).toBe(4800); // crashes at once...
-    expect(await run(2, 0, 0)).toBe(4800); // ...which says nothing about the next try; too short to be measured...
-    expect(await run(2, 0, 1500)).toBe(4800); // ...and neither does that
-    expect(await run(2, 0, 1500)).toBe(1800); // now it is known
-  });
-
-  it("knows a command from an earlier job", async () => {
-    const c = testCluster();
-    await c.addMachine("m1");
-    await c.api("alice", "POST", "/api/jobs", job(1));
-    c.enqueue(1, "m1");
-    await c.slaim.dispatcher.settled();
-    c.executor.finish(dir("1-0"), 0, 500);
-    await c.tick();
-    const { body: second } = await c.api("bob", "POST", "/api/jobs", job(6));
-    c.enqueue(second.id, "m1");
-    await c.slaim.dispatcher.settled();
-    expect((await states(c, second.id)).filter((s: string) => s === "running")).toHaveLength(6);
-  });
 });
 
 describe("restart", () => {
@@ -816,7 +706,6 @@ describe("restart", () => {
     const executor = new FakeExecutor();
     const first = testCluster({ dataDir, executor });
     await first.addMachine("m1");
-    first.slaim.store.setParams({ slowStartTasks: 10 });
     await first.api("alice", "POST", "/api/jobs", job(4, { hold: true }));
     await first.api("alice", "POST", "/api/jobs/1/start");
     first.enqueue(1, "m1");
@@ -996,7 +885,6 @@ describe("machines", () => {
   it("applies caps and reports a failed probe", async () => {
     const c = testCluster();
     await c.addMachine("m1", { cores: 8 }, { capCores: 3, labels: ["small"] });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await c.api("alice", "POST", "/api/jobs", job(5));
     c.enqueue(1, "m1");
     await c.slaim.dispatcher.settled();

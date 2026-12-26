@@ -152,15 +152,13 @@ start with none:
 - JSON Lines work here too: \`{"batchId": "..."}\` on the first line, then
   one task per line.
 
-Memory is not enforced but measured, and later tasks are scheduled by what
-slaim has seen, though never below their declaration. A command that has
-succeeded before with the same arguments and environment is booked by its own
-peak, plus a margin. Any other is judged by the same program's
-other tasks: if they used more than they declared, it is taken to do so too,
-by the same factor, up to the highest peak seen. So declare more for larger
-configurations rather than one figure for all. Of a program slaim has not
-seen before it runs only a few tasks until it knows their memory use, then
-opens up. A declaration that is far too low or too high is shown on the
+Memory is not enforced but measured. What you declare is your best guess of the
+most a task uses; the policy agent decides from it, and from what similar tasks
+were seen to use, how much is booked for the task on its machine. So declare more
+for larger configurations rather than one figure for all, and say in the intent
+what makes a task larger. When a machine runs short of memory all the same, one
+running task there is stopped and queued again: it starts over, in a new
+directory. A declaration that is far too low or too high is shown on the
 dashboard.
 
 ## 3. Input files
@@ -218,7 +216,8 @@ are \`pending\`, and may take them back. Each machine starts the tasks in
 its queue in their order as they fit; a task that fits goes before one
 ahead of it that does not fit yet. Then a task is \`running\`, and at last
 \`succeeded\`, \`failed\` (non-zero exit) or \`cancelled\`. A running task
-whose machine became unreachable is queued again, for a new attempt; failed
+whose machine became unreachable, or ran short of memory, is queued again, for
+a new attempt (\`GET /api/tasks/<taskId>/history\` tells what happened); failed
 tasks are not retried (submit them again if you want).
 
 - \`GET /api/jobs/<id>\`: \`state\` (held, queued, pending, running, idle,
@@ -397,6 +396,11 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
   \`since\`, when the oldest of them was put there; \`draining\` means that it
   starts nothing more
 - \`GET /api/tasks?state=running\`: tasks across all jobs, newest first
+- \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
+  first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
+  dequeued, machine_removed, too_large, started, start_not_sent, start_failed,
+  low_memory, machine_lost, process_gone, exited, cancelled), \`machine\`,
+  \`attempt\`, and what was known then of its memory and the machine's
 - \`GET /api/agent/runs?job=<jobId>\`: the policy agent's runs that were woken
   by an event about the job or changed something about it, newest first;
   also \`?session=<id>\` and \`?user=<login>\`.
@@ -410,8 +414,8 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
   and \`memoryInUseMb\` (measured on the whole machine), each a list in the order
   of the times, with null where there is no value
 - \`GET /api/memory\`: declared and observed memory by job, program and
-  declared memory. \`scheduledMb\` is what is booked now for such a task with
-  arguments that have not succeeded before
+  declared memory. \`scheduledMb\` is the most that is booked now for one of
+  these tasks, null if none runs or is in a machine's queue
 - \`GET /api/agent/runs\`
 - \`GET /api/tokens\`, \`DELETE /api/tokens/<id>\`
 `;

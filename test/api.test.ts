@@ -97,7 +97,6 @@ describe("job submission", () => {
     await c.addMachine("m1");
     await c.api("alice", "POST", "/api/jobs", job(1));
     await c.api("bob", "POST", "/api/jobs", job(3, { name: "training" }));
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     c.enqueue(1, "m1");
     c.enqueue(2, "m1", 2);
     await c.slaim.dispatcher.settled();
@@ -295,9 +294,9 @@ describe("admin and public pages", () => {
       { user: "admin", oldValue: '""', newValue: '"use the x86 machines first"' },
     ]);
 
-    expect((await c.api("admin", "PUT", "/api/admin/params", { slowStartTasks: 5 })).body).toMatchObject({ slowStartTasks: 5, memoryMargin: 1.2 });
-    expect((await c.api("alice", "GET", "/api/params")).body.slowStartTasks).toBe(5);
-    expect((await c.api("admin", "PUT", "/api/admin/params", { memoryMargin: 0.5 })).status).toBe(400);
+    expect((await c.api("admin", "PUT", "/api/admin/params", { memoryReserve: 0.2 })).body).toMatchObject({ memoryReserve: 0.2, maxLoadFactor: 1 });
+    expect((await c.api("alice", "GET", "/api/params")).body.memoryReserve).toBe(0.2);
+    expect((await c.api("admin", "PUT", "/api/admin/params", { memoryReserve: 1 })).status).toBe(400);
     expect((await c.api("admin", "POST", "/api/admin/machines", { name: "bad name!" })).status).toBe(400);
     // ssh would take it for an option.
     expect((await c.api("admin", "POST", "/api/admin/machines", { name: "m1", host: "-Econfig.json" })).status).toBe(400);

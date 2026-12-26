@@ -108,7 +108,7 @@ for (const t of slaim.store.runningTasks()) {
   const dir = runDir(t.job, t);
   executor.workers.get(t.machine!)!.tasks.set(dir, {
     spec: { runDir: dir, command: t.command, env: {} },
-    status: { state: "running", peakMemoryMb: t.peakMemoryMb },
+    status: { state: "running", peakMemoryMb: t.peakMemoryMb, memoryMb: t.peakMemoryMb },
     files: new Map([["stdout", ""], ["stderr", ""]]),
   });
 }

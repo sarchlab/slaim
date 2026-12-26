@@ -170,6 +170,9 @@ export const STDERR_TAIL_BYTES = 500;
  * record left from before a reboot, whose pid and group now belong to
  * something else, is skipped. SIGTERM first; SIGKILL five seconds later if
  * the wrapper is still there, i.e. the task ignored SIGTERM.
+ *
+ * What the running tasks use now is the sum of the RSS of their process
+ * groups, from one look at all processes: `used` holds ` <group>:<KB> …`.
  */
 export function pollScript(workDir: string, watch: string[], kill: string[]): string {
   return `
@@ -181,12 +184,15 @@ for t in ${kill.map(sq).join(" ")}; do
     (sleep 5; owns "$t" && kill -s KILL -- "-$g" 2>/dev/null) > /dev/null 2>&1 &
   fi
 done
+used=" $(ps -A -o pgid=,rss= | awk '{ kb[$1] += $2 } END { for (g in kb) printf "%s:%d ", g, kb[g] }')"
 for t in ${watch.map(sq).join(" ")}; do
   s="$t/.slaim"
+  now=-
   if [ -f "$s/exit_code" ]; then
     st="exited $(cat "$s/exit_code")"
   elif owns "$t"; then
     st="running -"
+    case "$used" in *" $g:"*) now=\${used#*" $g:"}; now=\${now%% *} ;; esac
   elif [ -f "$s/exit_code" ]; then
     st="exited $(cat "$s/exit_code")"
   else
@@ -194,7 +200,7 @@ for t in ${watch.map(sq).join(" ")}; do
   fi
   # Like stderr below, only from a regular file: the task can reach .slaim.
   if [ -f "$s/peak_kb" ] && [ ! -L "$s/peak_kb" ]; then pk=$(cat "$s/peak_kb" 2>/dev/null); else pk=; fi
-  echo "task $t $st \${pk:--}"
+  echo "task $t $st \${pk:--} $now"
   case "$st" in
     # Only from a regular file: a task may have made its stderr a FIFO or a
     # link, and reading that could block the poll of the whole machine.
@@ -231,7 +237,7 @@ export function parsePoll(output: string): PollResult {
   const tasks = new Map<string, TaskStatus>();
   const stderr = new Map<string, string>();
   for (const line of lines) {
-    const [kind, dir, state, code, peak] = line.split(" ");
+    const [kind, dir, state, code, peak, now] = line.split(" ");
     if (kind === "stderr" && dir) {
       // Cut at an arbitrary byte, so the first character may be broken: it decodes as a replacement character.
       const text = Buffer.from(state ?? "", "hex").toString("utf8");
@@ -239,9 +245,11 @@ export function parsePoll(output: string): PollResult {
       continue;
     }
     if (kind !== "task" || !dir) continue;
-    const peakMemoryMb = peak === undefined || peak === "-" ? null : Number(peak) / 1024;
+    const mb = (kb: string | undefined) => (kb === undefined || kb === "-" ? null : Number(kb) / 1024);
+    const peakMemoryMb = mb(peak);
     if (state === "exited") tasks.set(dir, { state, exitCode: Number(code), peakMemoryMb, stderrTail: null });
-    else if (state === "running" || state === "gone") tasks.set(dir, { state, peakMemoryMb });
+    else if (state === "running") tasks.set(dir, { state, peakMemoryMb, memoryMb: mb(now) });
+    else if (state === "gone") tasks.set(dir, { state, peakMemoryMb });
   }
   for (const [dir, text] of stderr) {
     const status = tasks.get(dir);

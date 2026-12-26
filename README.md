@@ -15,8 +15,8 @@ members submit work through AI agents.
   between 8 am and 10 pm", the intents of jobs) and moves tasks in bulk into
   per-machine queues, in the order they should start. On each machine a
   deterministic dispatcher starts the tasks of its queue as they fit (a
-  resource ledger per worker, memory learning with slow start, a load
-  limit). Without the agent, and so without an API key or a ChatGPT subscription for
+  resource ledger per worker with the memory that the agent books for each
+  task, a memory reserve, a load limit). Without the agent, and so without an API key or a ChatGPT subscription for
   it, nothing leaves the global queue; what is already in machines' queues
   still starts.
 
@@ -166,8 +166,8 @@ queue and may take tasks back from. The machine starts the tasks of its queue
 in their order as they fit; a task that fits goes before one ahead of it
 that does not fit yet. The agent refuses to put there what can never run on
 the machine (another OS, architecture or labels than the job asks for, or
-more cores, memory or GPUs than the machine has; free disk changes, so a task
-that needs more than is free waits until it is). The queues have
+more cores, memory or GPUs than the machine has for tasks; free disk changes,
+so a task that needs more than is free waits until it is). The queues have
 no size limit: the agent gives each machine enough work to last until it runs
 again and some to spare, about 30 minutes by default. What is beyond that waits
 in the global queue, from where it can still go to any machine. A machine's page shows its queue: its tasks, the cores they
@@ -305,26 +305,31 @@ queue, by their share of its cores, memory or GPUs, and shows the agent the
 minutes, and how many tasks nothing is known of. These are rough figures, for
 the agent only: no task is stopped or held back for taking longer.
 
-The agent's tools: put tasks of a job in a
-machine's queue (a count, in submission order, optionally a range of
-indices), take them back, move a job's tasks to the front or the back of a
-queue, query the state, a job, a machine or a session, write notes and
-messages, schedule wake-ups (once, or every day or some weekdays at a time
-of day), and cancel a job. It never writes SQL; the tools are fast also on
-a job of 100,000 tasks, and every change is logged with its reason. Each
-entry of a put in a queue is its own transaction, with its own outcome; a
-take back or a move is one transaction. Free disk is checked when a task is
-about to start, not when it is put in a queue. It cancels a job only if a session of the job's owner, a
-message, the global note or the job's own intent calls for it, which it names. slaim
-checks that this exists, that a session is the job owner's own and still counts, that
-a message was written in a session of the owner's, and
-that in the job's session and in the one it names, no question of the
-agent's waits for a reply and there is no message that the run was not given,
-e.g. as it came while the agent was thinking: a later run is given it and decides.
-Unless the global note is the ground, the run must also have been shown all that was
-said in the job's session and in the one it names, as a later message may
-have changed it. Whether the text calls for cancelling is the model's
-judgment. Its decisions and their reasons are on the job's page.
+**How much memory a task gets** the agent decides too, when it puts the task in
+a machine's queue: above or below what the task declares, by what similar tasks
+were seen to use. The dispatcher goes by that booking, and by the free memory it
+measures.
+
+The agent's tools: put tasks of a job in a machine's queue (a count, in
+submission order, optionally a range of indices, with the memory to book for
+each), take them back, move a job's tasks to the front or the back of a queue,
+query the state, a job, a machine or a session, write notes and messages,
+schedule wake-ups (once, or every day or some weekdays at a time of day), and
+cancel a job. It never writes SQL; the tools are fast also on a job of 100,000
+tasks, and every change is logged with its reason. Each entry of a put in a
+queue is its own transaction, with its own outcome; a take back or a move is one
+transaction. Free disk is checked when a task is about to start, not when it is
+put in a queue. It cancels a job only if a session of the job's owner, a
+message, the global note or the job's own intent calls for it, which it names.
+slaim checks that this exists, that a session is the job owner's own and still
+counts, that a message was written in a session of the owner's, and that in the
+job's session and in the one it names, no question of the agent's waits for a
+reply and there is no message that the run was not given, e.g. as it came while
+the agent was thinking: a later run is given it and decides. Unless the global
+note is the ground, the run must also have been shown all that was said in the
+job's session and in the one it names, as a later message may have changed it.
+Whether the text calls for cancelling is the model's judgment. Its decisions and
+their reasons are on the job's page.
 
 The agent does not review what a job runs: whoever may log in can run any
 program on the workers, under the service account. Add only users you trust.
@@ -486,7 +491,7 @@ The Admin page, for admins only:
 | Tab | Settings |
 | --- | --- |
 | Users | Who may log in, who is an admin. Nobody can remove or demote themselves; another admin can. |
-| Scheduler | The dispatcher's hardware safety: slow start, memory margin, load factor. Admins only. |
+| Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state (5), minutes a job waits before the agent is told (60). |
 | SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` call. |
@@ -506,9 +511,12 @@ new tasks only after that. A process that ignores it is killed 5 s later, and
 may overlap with its replacement until then.
 A small wrapper records the exit code and samples the memory of the task's
 process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
-limits are not enforced; the scheduler learns from the measured peaks, of the
-same command with the same arguments if it has succeeded before, else of the same
-program (see [Memory learning](docs/requirements.md#memory-learning)).
+limits are not enforced; the measured peaks tell the policy agent what to book
+for similar tasks. A tenth of each machine's memory is kept free: if a poll finds
+less, slaim stops one task there, the one started last that uses enough, and puts
+it back in the global queue, where the agent places it anew
+(see [Memory](docs/requirements.md#memory)). A task's page on the website shows its
+history: when it was put in which queue, started, stopped or lost, and why.
 Outputs stay on the worker until someone asks for them through the API; the
 head keeps only a text preview of the end of an exited task's `stderr`, to group
 failures by their last line: up to the last 500 bytes, decoded as UTF-8, or

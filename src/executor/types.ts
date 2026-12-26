@@ -31,7 +31,8 @@ export interface TaskSpec {
 }
 
 export type TaskStatus = (
-  | { state: "running" }
+  /** `memoryMb`: what its processes use now, null if that could not be told. */
+  | { state: "running"; memoryMb: number | null }
   /** `stderrTail`: text decoded from the last bytes of the task's stderr, null if it wrote none or they could not be read. */
   | { state: "exited"; exitCode: number; stderrTail: string | null }
   /** No live process and no exit code: never started, or died with its worker. */
@@ -74,8 +75,8 @@ export interface Executor {
   startTask(target: Target, spec: TaskSpec, stillWanted?: () => boolean): Promise<boolean>;
   /**
    * One round trip per worker: kills the task attempts in `kill`, then
-   * reports the status and peak memory of those in `watch`, and the worker's
-   * load, free memory and free disk.
+   * reports the status and the memory use of those in `watch`, and the
+   * worker's load, free memory and free disk.
    */
   poll(target: Target, watch: string[], kill: string[]): Promise<PollResult>;
   /** Files in a task's directory, or null if the directory does not exist. */

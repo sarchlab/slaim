@@ -3,12 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PARAMS,
   fingerprint,
+  obstacles,
+  needs,
+  rooms,
   schedule,
-  learntMemory,
+  taskToStop,
   type MachineState,
-  type MemoryHistory,
   type PendingTask,
-  type ProgramMemory,
   type RunningTask,
   type SchedulerInput,
 } from "../src/scheduler.ts";
@@ -20,59 +21,32 @@ const machine = (name: string, over: Partial<MachineState> = {}): MachineState =
   cores: 8,
   load1: null,
   freeMemoryMb: null,
+  reservedMemoryMb: 0,
   measuredAt: null,
   ...over,
 });
 
 let nextId = 1;
-/** A task in m1's queue unless `machine` says another. */
-const pending = (over: Partial<PendingTask> & { cores?: number; memoryMb?: number; gpus?: number } = {}): PendingTask => ({
-  machine: "m1",
+type Sizes = { cores?: number; memoryMb?: number; gpus?: number };
+const sized = ({ cores = 1, memoryMb = 1000, gpus = 0 }: Sizes) => ({ declared: { cores, memoryMb, gpus, diskMb: 0 }, bookedMemoryMb: memoryMb });
+/** A task in m1's queue unless `machine` says another; booked at what it declares unless `bookedMemoryMb` says otherwise. */
+const pending = ({ cores, memoryMb, gpus, ...over }: Partial<PendingTask> & Sizes = {}): PendingTask => ({
   id: nextId++,
-  jobId: 1,
-  user: "alice",
-  fingerprint: "./sim",
-  commandKey: `key${nextId}`, // every task its own arguments
-  declared: { cores: over.cores ?? 1, memoryMb: over.memoryMb ?? 1000, gpus: over.gpus ?? 0, diskMb: 0 },
+  machine: "m1",
+  ...sized({ cores, memoryMb, gpus }),
   ...over,
 });
 
-const running = (machineName: string, over: Partial<RunningTask> & { cores?: number; memoryMb?: number } = {}): RunningTask => ({
+const running = (machine: string, { cores, memoryMb, ...over }: Partial<RunningTask> & Sizes = {}): RunningTask => ({
   id: nextId++,
-  jobId: 1,
-  user: "alice",
-  fingerprint: "./sim",
-  commandKey: `key${nextId}`, // every task its own arguments
-  declared: { cores: over.cores ?? 1, memoryMb: over.memoryMb ?? 1000, gpus: 0, diskMb: 0 },
-  machine: machineName,
+  ...sized({ cores, memoryMb }),
+  machine,
   startedAt: 0,
   peakMemoryMb: null,
   ...over,
 });
 
-type Programs = Record<string, number | ProgramMemory>;
-/**
- * What finished tasks taught: per `job|program` and program, and per
- * `job|command` and command. A program's plain number is a peak of tasks that declared 1000 MB.
- */
-const learnt = (sameJob: Programs, anyJob: Programs = {}, commands: { sameJob?: Record<string, number>; anyJob?: Record<string, number> } = {}): MemoryHistory => {
-  const programs = (p: Programs) => new Map(Object.entries(p).map(([k, v]) => [k, typeof v === "number" ? { peakMb: v, overrun: v / 1000 } : v]));
-  return {
-    programs: { sameJob: programs(sameJob), anyJob: programs(anyJob) },
-    commands: { sameJob: new Map(Object.entries(commands.sameJob ?? {})), anyJob: new Map(Object.entries(commands.anyJob ?? {})) },
-  };
-};
-
-/** Input with memory already known for "./sim" (so slow start does not interfere) unless overridden. */
-const input = (over: Partial<SchedulerInput>): SchedulerInput => ({
-  now: 1_000_000,
-  machines: [machine("m1")],
-  running: [],
-  pending: [],
-  history: learnt({}, { "./sim": 100 }),
-  params: DEFAULT_PARAMS,
-  ...over,
-});
+const input = (over: Partial<SchedulerInput>): SchedulerInput => ({ machines: [machine("m1")], running: [], pending: [], params: DEFAULT_PARAMS, ...over });
 
 const on = (placements: { machine: string }[], name: string) => placements.filter((p) => p.machine === name).length;
 
@@ -130,9 +104,9 @@ describe("ledger", () => {
 });
 
 describe("a machine's queue", () => {
-  it("starts in queue order, also across jobs", () => {
-    const first = Array.from({ length: 6 }, () => pending({ jobId: 2 }));
-    const second = Array.from({ length: 6 }, () => pending({ jobId: 1 }));
+  it("starts in queue order", () => {
+    const first = Array.from({ length: 6 }, () => pending());
+    const second = Array.from({ length: 6 }, () => pending());
     const placed = schedule(input({ pending: [...first, ...second] })).map((p) => p.taskId);
     expect(placed).toEqual([...first, ...second.slice(0, 2)].map((t) => t.id));
   });
@@ -202,145 +176,59 @@ describe("measured load and memory", () => {
   });
 });
 
-describe("memory learning", () => {
-  const unknown = learnt({});
+describe("booked memory", () => {
+  const starts = (n: number, over: Partial<SchedulerInput>, task: Parameters<typeof pending>[0]) => schedule(input({ ...over, pending: Array.from({ length: n }, () => pending(task)) })).length;
 
-  it("slow start: runs only a few tasks of a command with no history", () => {
-    const placements = schedule(input({ history: unknown, pending: Array.from({ length: 6 }, () => pending()) }));
-    expect(placements).toHaveLength(DEFAULT_PARAMS.slowStartTasks);
-    // Those already running count.
-    expect(schedule(input({ history: unknown, running: [running("m1")], pending: [pending(), pending()] }))).toHaveLength(1);
-    // The parameter is tunable.
-    const params = { ...DEFAULT_PARAMS, slowStartTasks: 4 };
-    expect(schedule(input({ history: unknown, params, pending: Array.from({ length: 6 }, () => pending()) }))).toHaveLength(4);
+  it("counts, above or below what a task declares", () => {
+    expect(starts(10, {}, { memoryMb: 1000, bookedMemoryMb: 4000 })).toBe(4);
+    expect(starts(10, {}, { memoryMb: 8000, bookedMemoryMb: 2000 })).toBe(8);
   });
 
-  it("slow start counts a program across machines", () => {
-    const machines = [machine("m1"), machine("m2")];
-    const tasks = [...Array.from({ length: 3 }, () => pending()), ...Array.from({ length: 3 }, () => pending({ machine: "m2" }))];
-    expect(schedule(input({ machines, history: unknown, pending: tasks })).map((p) => p.machine)).toEqual(["m1", "m1"]);
-    expect(schedule(input({ machines, history: unknown, running: [running("m1")], pending: tasks.slice(3) }))).toHaveLength(1);
+  it("is what a running task holds, or its peak if that is more", () => {
+    const holding = (over: Partial<RunningTask>) => starts(8, { running: [running("m1", { bookedMemoryMb: 6000, ...over })] }, { bookedMemoryMb: 5000 });
+    expect(holding({})).toBe(2); // 10000 MB are left
+    expect(holding({ peakMemoryMb: 100 })).toBe(2);
+    expect(holding({ peakMemoryMb: 7000 })).toBe(1);
+    expect(holding({ peakMemoryMb: 12_000 })).toBe(0);
   });
 
-  it("slow start applies per command group, not per job", () => {
-    const a = Array.from({ length: 3 }, () => pending({ fingerprint: "./a" }));
-    const b = Array.from({ length: 3 }, () => pending({ fingerprint: "./b" }));
-    expect(schedule(input({ history: unknown, pending: [...a, ...b] }))).toHaveLength(4);
-  });
-
-  it("slow start counts a command across jobs, and jobs share what running tasks reveal", () => {
-    // Two jobs submit the same unseen command: together they get the allowance once.
-    const a = Array.from({ length: 3 }, () => pending({ jobId: 1 }));
-    const b = Array.from({ length: 3 }, () => pending({ jobId: 2 }));
-    const placements = schedule(input({ history: unknown, pending: [...a, ...b] }));
-    expect(placements.map((p) => p.taskId)).toEqual([a[0]!.id, a[1]!.id]);
-    expect(schedule(input({ history: unknown, running: [running("m1", { jobId: 1 }), running("m1", { jobId: 1 })], pending: b }))).toHaveLength(0);
-    // A task of job 1 that has run long enough tells job 2 the command's memory use: 3000 × 1.2 = 3600 MB each.
-    const mature = running("m1", { jobId: 1, startedAt: 1_000_000 - 200_000, peakMemoryMb: 3000 });
-    expect(schedule(input({ history: unknown, running: [mature], pending: b }))).toHaveLength(3);
-    // The job's own finished tasks still count for more than other jobs' history.
-    const history = learnt({ "2|./sim": 500 }, { "./sim": 9000 });
-    expect(schedule(input({ history, pending: Array.from({ length: 10 }, () => pending({ jobId: 2 })) }))).toHaveLength(8);
-  });
-
-  it("opens up once a peak is known, booking max(declared, peak × margin)", () => {
-    // Declared 1000 MB, but tasks of this job peaked at 4000 MB: 4000 × 1.2 = 4800 MB each, so 3 fit in 16000.
-    const history = learnt({ "1|./sim": 4000 });
-    expect(schedule(input({ history, pending: Array.from({ length: 8 }, () => pending()) }))).toHaveLength(3);
-    // A peak below the declaration does not lower the booking.
-    const low = learnt({ "1|./sim": 10 });
-    expect(schedule(input({ history: low, pending: Array.from({ length: 5 }, () => pending({ memoryMb: 5000 })) }))).toHaveLength(3);
-  });
-
-  it("uses the same command's history from other jobs, but prefers the job's own", () => {
-    const other = learnt({}, { "./sim": 4000 });
-    expect(schedule(input({ history: other, pending: Array.from({ length: 8 }, () => pending({ jobId: 7 })) }))).toHaveLength(3);
-    const both = learnt({ "7|./sim": 500 }, { "./sim": 4000 });
-    expect(schedule(input({ history: both, pending: Array.from({ length: 10 }, () => pending({ jobId: 7 })) }))).toHaveLength(8);
-  });
-
-  it("rebooks running tasks at the learnt peak", () => {
-    const history = learnt({ "1|./sim": 5000 });
-    // Two run already; each now counts 6000 MB, leaving 4000 MB: nothing more fits.
-    const placements = schedule(input({ history, running: [running("m1"), running("m1")], pending: [pending()] }));
-    expect(placements).toHaveLength(0);
-  });
-
-  it("takes the peak of a task that has run long enough as known", () => {
-    const young = running("m1", { startedAt: 1_000_000 - 10_000, peakMemoryMb: 3000 });
-    const old = running("m1", { startedAt: 1_000_000 - 200_000, peakMemoryMb: 3000 });
-    const tasks = () => Array.from({ length: 8 }, () => pending());
-    // Young probes: still slow start (2 run, so 0 more).
-    expect(schedule(input({ history: unknown, running: [young, { ...young, id: 9001 }], pending: tasks() }))).toHaveLength(0);
-    // An old probe: peak 3000 × 1.2 = 3600 MB each; 16000 − 2 × 3600 leaves room for 2 more.
-    expect(schedule(input({ history: unknown, running: [old, { ...young, id: 9002 }], pending: tasks() }))).toHaveLength(2);
-    // Maturity counts from the confirmed start: a task placed long ago whose start is
-    // unconfirmed, or was confirmed only just now, is not informative yet.
-    const unconfirmed = { ...old, id: 9003, startedAt: null };
-    const lateStart = { ...old, id: 9004, startedAt: 1_000_000 - 5_000 };
-    expect(schedule(input({ history: unknown, running: [unconfirmed, lateStart], pending: tasks() }))).toHaveLength(0);
+  it("does not reach into the free memory that is to stay free", () => {
+    const m = machine("m1", { freeMemoryMb: 5000, reservedMemoryMb: 1600, measuredAt: 1 });
+    expect(starts(5, { machines: [m] }, {})).toBe(3);
+    expect(starts(5, { machines: [{ ...m, reservedMemoryMb: 0 }] }, {})).toBe(5);
   });
 });
 
-describe("memory of one program with different arguments", () => {
-  const booked = (declaredMb: number, over: Partial<SchedulerInput>, task: Partial<PendingTask> = {}) =>
-    learntMemory(input(over)).bookedMb(pending({ memoryMb: declaredMb, ...task }));
-  const mature = { startedAt: 1_000_000 - 200_000 };
+describe("what keeps a task waiting", () => {
+  const waits = (over: Partial<SchedulerInput>, task: Parameters<typeof pending>[0] = {}) => obstacles(needs(pending(task)), rooms(input(over)).get("m1")!);
 
-  it("does not book a large task's peak for a small one that declared less", () => {
-    // 8000 MB declared and used: tasks of this program keep to their declaration.
-    expect(booked(500, { history: learnt({ "1|./sim": { peakMb: 8000, overrun: 1 } }) })).toBe(600);
+  it("is named, and nothing is if it can start", () => {
+    const gpuBox = machine("m1", { capacity: { cores: 8, memoryMb: 16_000, gpus: 1, diskMb: 500 } });
+    const large = pending();
+    large.declared.diskMb = 600;
+    expect(waits({})).toEqual([]);
+    expect(waits({ running: [running("m1", { cores: 8, memoryMb: 15_500 })] })).toEqual(["cores_booked", "memory_booked"]);
+    expect(waits({ machines: [gpuBox] }, { gpus: 2 })).toEqual(["gpus_booked"]);
+    expect(waits({ machines: [machine("m1", { load1: 8 })] })).toEqual(["load"]);
+    expect(waits({ machines: [machine("m1", { freeMemoryMb: 2000, reservedMemoryMb: 1600 })] })).toEqual(["free_memory"]);
+    expect(obstacles(needs(large), rooms(input({ machines: [gpuBox] })).get("m1")!)).toEqual(["free_disk"]);
+  });
+});
+
+describe("the task to stop for memory", () => {
+  const task = (id: number, startedAt: number, memoryMb: number) => ({ id, startedAt, memoryMb });
+
+  it("is the one started last that uses enough, so that none is stopped for nothing", () => {
+    const tasks = [task(1, 100, 9000), task(2, 200, 3000), task(3, 300, 50)];
+    expect(taskToStop(tasks, 40)?.id).toBe(3);
+    expect(taskToStop(tasks, 500)?.id).toBe(2);
+    expect(taskToStop(tasks, 5000)?.id).toBe(1);
+    expect(taskToStop([task(4, 100, 800), task(5, 100, 800)], 500)?.id).toBe(5); // of those started together the later one
   });
 
-  it("books the peak where tasks that declared the same exceeded it", () => {
-    expect(booked(500, { history: learnt({ "1|./sim": { peakMb: 8000, overrun: 16 } }) })).toBe(9600);
-  });
-
-  it("does not scale a small task's overhead up to a large one", () => {
-    // 10 MB declared, 100 MB used.
-    expect(booked(8000, { history: learnt({ "1|./sim": { peakMb: 100, overrun: 10 } }) })).toBe(8000);
-  });
-
-  it("never estimates more than the program's highest peak, nor less than the declaration", () => {
-    for (const declaredMb of [1, 50, 1000, 20_000])
-      for (const peakMb of [0, 40, 3000])
-        for (const overrun of [0, 0.5, 1, 7]) {
-          const mb = booked(declaredMb, { history: learnt({ "1|./sim": { peakMb, overrun } }) });
-          expect(mb).toBeGreaterThanOrEqual(declaredMb);
-          expect(mb).toBeLessThanOrEqual(Math.max(declaredMb, peakMb * DEFAULT_PARAMS.memoryMargin));
-        }
-  });
-
-  it("books a command that has finished before by its own peak, also from another job", () => {
-    const programs = { "1|./sim": { peakMb: 8000, overrun: 16 } };
-    const task = { commandKey: "small" };
-    expect(booked(500, { history: learnt(programs, {}, { anyJob: { small: 600 } }) }, task)).toBe(720);
-    expect(booked(500, { history: learnt(programs, {}, { anyJob: { other: 600 } }) }, task)).toBe(9600);
-    // The same job's goes first; a declaration above the peak stands.
-    expect(booked(500, { history: learnt(programs, {}, { anyJob: { small: 600 }, sameJob: { "1|small": 1000 } }) }, task)).toBe(1200);
-    expect(booked(500, { history: learnt(programs, {}, { anyJob: { small: 100 } }) }, task)).toBe(500);
-  });
-
-  it("takes a running task's peak so far as a lower bound, not as its command's peak", () => {
-    const history = learnt({ "1|./sim": { peakMb: 8000, overrun: 16 } });
-    const soFar = running("m1", { ...mature, commandKey: "same", peakMemoryMb: 700, memoryMb: 500 });
-    // It may still grow like the others did.
-    expect(booked(500, { history, running: [soFar] }, { commandKey: "same" })).toBe(9600);
-    // It raises what finished tasks say, for the same command and for the program.
-    const low = learnt({ "1|./sim": { peakMb: 550, overrun: 1.1 } }, {}, { sameJob: { "1|same": 550 } });
-    expect(booked(500, { history: low, running: [soFar] }, { commandKey: "same" })).toBe(840);
-    expect(booked(500, { history: low, running: [soFar] }, { commandKey: "other" })).toBe(840);
-  });
-
-  it("still slow-starts per program: new arguments of a known program are not held back", () => {
-    const tasks = () => Array.from({ length: 6 }, () => pending());
-    expect(schedule(input({ history: learnt({}), pending: tasks() }))).toHaveLength(DEFAULT_PARAMS.slowStartTasks);
-    expect(schedule(input({ history: learnt({ "1|./sim": 10 }), pending: tasks() }))).toHaveLength(6);
-  });
-
-  it("books what each task of a job declares", () => {
-    const sizes = [6, 1, 4, 1].map((cores) => pending({ cores }));
-    const placed = schedule(input({ pending: sizes })).map((p) => sizes.findIndex((t) => t.id === p.taskId));
-    expect(placed).toEqual([0, 1, 3]); // 6 + 1 + 1 of 8 cores
+  it("is the one that uses most if none uses enough, and none if nothing is known to be used", () => {
+    expect(taskToStop([task(1, 100, 2000), task(2, 200, 3000), task(3, 300, 50)], 10_000)?.id).toBe(2);
+    expect(taskToStop([task(1, 100, 0)], 10)).toBeUndefined();
+    expect(taskToStop([], 10)).toBeUndefined();
   });
 });

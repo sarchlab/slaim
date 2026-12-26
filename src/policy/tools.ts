@@ -1,8 +1,9 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { TASK_STATES, UNFINISHED_STATES, admits, limits, userKey, type JobSummary, type Machine, type Message, type Session, type Store } from "../db.ts";
+import { TASK_STATES, UNFINISHED_STATES, admits, limits, userKey, type JobSummary, type Machine, type Message, type Session, type Store, type TaskEvent, type TaskPeaks } from "../db.ts";
+import { usageInput } from "../dispatcher.ts";
 import { WEEKDAYS, headTimeZone, isTimeOfDay, nextDue, type Repeat } from "../recurrence.ts";
-import { matches } from "../scheduler.ts";
+import { holds, matches, obstacles, rooms } from "../scheduler.ts";
 import { cancelJob, type PolicyEvent } from "./events.ts";
 import type { Redact } from "./redact.ts";
 import { minutes, work, type Work } from "./work.ts";
@@ -90,6 +91,50 @@ const minutesPerTask = (store: Store, jobId: number): number | null => {
   return ms === null ? null : minutes(ms);
 };
 
+const mb = (n: number | null): number | null => (n === null ? null : Math.round(n));
+
+/** What tasks were seen to use, as the agent is told it; without what there is none of. */
+const memoryUsed = (p: TaskPeaks) => ({
+  ...(p.measured ? { measured: p.measured, medianMb: mb(p.medianMb), highestMb: mb(p.highestMb), aboveDeclared: p.aboveDeclared } : {}),
+  ...(p.runningMb === null ? {} : { highestOfRunningMb: mb(p.runningMb) }),
+  ...(p.stoppedForMemory ? { stoppedForMemory: p.stoppedForMemory } : {}),
+});
+
+/** One entry of a task's history, without what is not known of it or does not apply. */
+const historyEntry = ({ id: _, taskId: _task, jobId: _job, at, ranMs, ...e }: TaskEvent) => ({
+  at: iso(at),
+  ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null).map(([k, v]) => [k, k.endsWith("Mb") ? Math.round(v as number) : v])),
+  ...(ranMs === null ? {} : { ranMinutes: minutes(ranMs) }),
+});
+
+/** The state shows this many of the tasks that were sent back, and of each this many entries of its history, the last ones; it counts the rest. */
+const SENT_BACK_TASKS = 20;
+const SENT_BACK_ENTRIES = 8;
+/** And of its command this much. */
+const SENT_BACK_COMMAND = 300;
+
+/** Tasks to place anew after they were stopped, lost or sent back, each with what happened to it. */
+function sentBack(store: Store) {
+  const { total, tasks } = store.tasksSentBack(SENT_BACK_TASKS);
+  if (total === 0) return {};
+  return {
+    tasksSentBack: tasks.map((t) => {
+      const history = store.taskHistory(t.id, SENT_BACK_ENTRIES);
+      const earlier = history.length < SENT_BACK_ENTRIES ? 0 : store.countTaskEvents(t.id) - history.length;
+      return {
+        taskId: t.id,
+        jobId: t.jobId,
+        index: t.idx,
+        command: t.command.length > SENT_BACK_COMMAND ? `${t.command.slice(0, SENT_BACK_COMMAND)}…` : t.command,
+        declaredMemoryMb: t.memoryMb,
+        ...(earlier ? { earlierEntriesNotShown: earlier } : {}),
+        history: history.map(historyEntry),
+      };
+    }),
+    ...(total > tasks.length ? { tasksSentBackNotListed: total - tasks.length } : {}),
+  };
+}
+
 /** A job as the agent sees it, without what was said about it. */
 const jobState = (store: Store, j: JobSummary) => ({
   id: j.id,
@@ -107,6 +152,7 @@ const jobState = (store: Store, j: JobSummary) => ({
   ...(j.pendingOn.length > SHOWN_PLACES ? { pendingOnOtherMachines: others(j.pendingOn.slice(SHOWN_PLACES)) } : {}),
   perTask: j.taskResources,
   minutesPerTask: minutesPerTask(store, j.id),
+  memoryUsed: memoryUsed(store.taskPeaks(j.id)),
   constraints: { os: j.os, arch: j.arch, labels: j.labels },
   submittedAt: iso(j.createdAt),
   /** In its session, the intent among them. */
@@ -163,9 +209,9 @@ function concernedJob(store: Store, j: JobSummary, about: Concerned) {
   return { ...jobState(store, j), name: LEFT_OUT, intent: LEFT_OUT };
 }
 
-/** What tasks of a job may use of a machine at most: its size with its caps, and its free disk of the moment. */
-const size = (m: Machine) => {
-  const l = limits(m);
+/** What tasks may use of a machine at most: its size with its caps, without the memory that is kept free, and its free disk of the moment. */
+const size = (store: Store, m: Machine) => {
+  const l = limits(m, store.getParams());
   return { cores: l.cores, memoryMb: Math.round(l.memoryMb), gpus: l.gpus, freeDiskMb: Math.round(l.diskMb) };
 };
 
@@ -192,6 +238,8 @@ export function snapshot(store: Store, about: Concerned = concernedWith()) {
   const running = store.runningTasks();
   const queues = store.queues();
   const has = work(store);
+  const bookedMb = new Map<string, number>();
+  for (const t of usageInput(store).running) bookedMb.set(t.machine, (bookedMb.get(t.machine) ?? 0) + holds(t).memoryMb);
   const jobs = new Map(store.listJobs({ state: "unfinished", limit: LISTED_JOBS }).map((j) => [j.id, j]));
   for (const id of about.jobs.keys()) {
     const job = jobs.get(id) ?? store.getJobSummary(id);
@@ -229,10 +277,12 @@ export function snapshot(store: Store, about: Concerned = concernedWith()) {
         os: m.os,
         arch: m.arch,
         labels: m.labels,
-        ...size(m),
+        ...size(store, m),
         runningTasks: here.length,
         coresInUse: here.reduce((n, t) => n + t.cores, 0),
+        bookedMemoryMb: mb(bookedMb.get(m.name) ?? 0),
         measuredLoad: m.load1,
+        measuredFreeMemoryMb: mb(m.freeMemoryMb),
         ...workState(has.get(m.name)),
         /** Its pending tasks, by job, the job first that has waited longest; query_machine shows them in their order. */
         queue: queue
@@ -246,6 +296,8 @@ export function snapshot(store: Store, about: Concerned = concernedWith()) {
           : { tasks: 0 },
       };
     }),
+    /** They wait in the global queue. */
+    ...sentBack(store),
     unfinishedJobs,
     unfinishedJobsNotListed: unfinishedJobs - [...jobs.values()].filter((j) => UNFINISHED_STATES.includes(j.state)).length,
     /** The newest of them, if there are many, and those that the events are about, finished or not. */
@@ -258,8 +310,8 @@ export function snapshot(store: Store, about: Concerned = concernedWith()) {
   };
 }
 
-/** `query_job` tells how long the tasks of this many of a job's programs took, those with the most tasks that succeeded. */
-const DURATION_PROGRAMS = 10;
+/** `query_job` tells of this many of a job's programs how long their tasks took and what memory they used, those with the most such tasks. */
+const SHOWN_PROGRAMS = 10;
 
 /** `query_machine` shows this many runs of a machine's queue, the first, and counts the tasks after them. */
 const QUEUE_RUNS = 100;
@@ -434,9 +486,9 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
    * in each machine's queue that it changed. `apply` returns those changes,
    * or a message if it can make none.
    */
-  const changeQueues = (action: string, why: string, apply: () => object[] | string) => {
+  const changeQueues = (action: string, why: string, apply: (why: string) => object[] | string) => {
     const result = store.transaction(() => {
-      const changes = apply();
+      const changes = apply(redact(why));
       if (typeof changes === "string") return fail(changes);
       for (const c of changes) store.logAgentAction(runId, action, c, redact(why));
       return { ok: true as const, changes };
@@ -466,7 +518,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       }),
     }),
     query_job: tool({
-      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took, by program, and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs).`,
+      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took and what memory its tasks used at most, both by program, and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs).`,
       inputSchema: z.object({
         jobId: z.number().int(),
         taskState: z.enum(TASK_STATES).optional(),
@@ -484,19 +536,34 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           ...(t.state === "pending" ? { enqueuedAt: iso(t.enqueuedAt!) } : {}),
           attempt: t.attempt,
           cores: t.cores,
-          memoryMb: t.memoryMb,
+          declaredMemoryMb: t.memoryMb,
+          ...(t.bookedMemoryMb === null ? {} : { bookedMemoryMb: t.bookedMemoryMb }),
+          peakMemoryMb: mb(t.peakMemoryMb),
           gpus: t.gpus,
           diskMb: t.diskMb,
           ...(t.estimateMinutes === null ? {} : { estimateMinutes: t.estimateMinutes }),
           exitCode: t.exitCode,
-          peakMemoryMb: t.peakMemoryMb,
           ...(t.startedAt === null ? {} : t.finishedAt !== null ? { durationMs: t.finishedAt - t.startedAt } : t.state === "running" ? { runningForMs: now - t.startedAt } : {}),
         }));
         /** Of its tasks that succeeded. */
-        const durations = store.taskDurations(jobId, DURATION_PROGRAMS);
+        const durations = store.taskDurations(jobId, SHOWN_PROGRAMS);
+        const memoryByProgram = store.taskPeaks(jobId, { limit: SHOWN_PROGRAMS }).map(({ program, ...p }) => ({ program, ...memoryUsed(p) }));
         const { intent: _, ...fields } = job;
-        if (about.jobs.get(jobId)) return { job: { ...fields, name: LEFT_OUT, intent: LEFT_OUT }, durations, tasks };
-        return { job: fields, ...conversation(store, job.sessionId, job.messages, [], about.queried, QUERIED_MESSAGES), durations, tasks };
+        if (about.jobs.get(jobId)) return { job: { ...fields, name: LEFT_OUT, intent: LEFT_OUT }, durations, memoryByProgram, tasks };
+        return { job: fields, ...conversation(store, job.sessionId, job.messages, [], about.queried, QUERIED_MESSAGES), durations, memoryByProgram, tasks };
+      },
+    }),
+    query_task: tool({
+      description: "One task with all that happened to it, oldest first: when it was put in which queue with how much memory booked, when it started, and when and why it left a machine, with its memory and the machine's at that moment. Tasks from before this was recorded have no history, or not its beginning.",
+      inputSchema: z.object({ taskId: z.number().int() }),
+      execute: async ({ taskId }) => {
+        const t = store.getTask(taskId);
+        if (!t) return fail(`no task ${taskId}`);
+        return {
+          taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, machine: t.machine, attempt: t.attempt,
+          cores: t.cores, declaredMemoryMb: t.memoryMb, bookedMemoryMb: t.bookedMemoryMb, peakMemoryMb: mb(t.peakMemoryMb), gpus: t.gpus, diskMb: t.diskMb,
+          history: store.taskHistory(taskId).map(historyEntry),
+        };
       },
     }),
     query_session: tool({
@@ -522,7 +589,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_machine: tool({
-      description: `One machine's queue in its order, as runs of tasks of one job that follow each other (their indices, what each declares at most, since when they wait), ${QUEUE_RUNS} runs at a time; and its running tasks by job. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
+      description: `One machine's queue in its order, as runs of tasks of one job that follow each other (their indices, what each needs at most, since when they wait, and what keeps them from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor they start with the next pass of the dispatcher, if the machine takes tasks (startsTasks). roomNow is what a task may need at most to start now. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
       inputSchema: z.object({
         machine: z.string(),
         after: z.number().int().optional().describe("Go on from an earlier answer: its next."),
@@ -532,22 +599,30 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         if (!m) return fail(`no machine ${name}`);
         const { tasks, runs, tasksNotShown, next } = store.queueOrder(name, QUEUE_RUNS, after);
         const running = Map.groupBy(store.runningTasks(name), (t) => t.jobId);
+        // As the dispatcher sees it.
+        const input = usageInput(store);
+        const room = rooms(input).get(name)!;
+        const { unbooked, measured } = room;
+        const waitsFor = (r: (typeof runs)[number]) => obstacles({ cores: r.cores, memoryMb: r.bookedMemoryMb, gpus: r.gpus, diskMb: r.diskMb }, room);
+        const least = (...of: number[]) => Math.max(0, Math.round(Math.min(...of) * 100) / 100);
         return {
           machine: name,
           status: m.draining ? "draining" : m.status,
-          ...size(m),
+          startsTasks: input.machines.find((x) => x.name === name)!.schedulable,
+          ...size(store, m),
           measuredLoad: m.load1,
-          freeMemoryMb: m.freeMemoryMb,
+          measuredFreeMemoryMb: mb(m.freeMemoryMb),
+          roomNow: { cores: least(unbooked.cores, measured.cores), memoryMb: mb(least(unbooked.memoryMb, measured.memoryMb)), gpus: least(unbooked.gpus) },
           queuedTasks: tasks,
-          queue: runs.map((r) => ({ ...r, since: iso(r.since) })),
+          queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),
-          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: tasks.reduce((n, t) => n + t.cores, 0) })),
+          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: tasks.reduce((n, t) => n + t.cores, 0), bookedMemoryMb: mb(tasks.reduce((n, t) => n + t.bookedMemoryMb!, 0)) })),
         };
       },
     }),
     enqueue: tool({
       description:
-        "Put queued tasks in machines' queues; the dispatcher starts the tasks in a machine's queue in its order as soon as they fit there, and one that fits now goes before one ahead of it that does not. Each entry takes up to count of a job's queued tasks, in submission order (within firstIndex to lastIndex, if given), to the end of the machine's queue. An entry is refused if the job's tasks could never run on the machine: another OS, architecture or labels, or more cores, memory or GPUs than it has (its caps included); then pick another machine. Tasks that only do not fit at the moment are taken and wait, also for free disk, which counts only when a task starts. Not for a job its owner holds. The answer also tells how much work each machine that got tasks now has (machines), as the state does.",
+        "Put queued tasks in machines' queues; the dispatcher starts the tasks in a machine's queue in its order as soon as they fit there, and one that fits now goes before one ahead of it that does not. Each entry takes up to count of a job's queued tasks, in submission order (within firstIndex to lastIndex, if given), to the end of the machine's queue, and books memoryMb there for each of them, or what each declares if you leave it out. The booking alone decides what starts beside what; the task is not held to it. An entry is refused if the job's tasks could never run on the machine: another OS, architecture or labels, more cores or GPUs than it has, or a booking above its memoryMb; then pick another machine. Tasks that only do not fit at the moment are taken and wait, also for free disk, which counts only when a task starts. Not for a job its owner holds. The answer also tells how much work each machine that got tasks now has (machines), as the state does.",
       inputSchema: z.object({
         entries: z
           .array(
@@ -557,6 +632,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
               count: z.number().int().min(1).describe("At most this many."),
               firstIndex: z.number().int().min(0).optional().describe("Only tasks with at least this index."),
               lastIndex: z.number().int().min(0).optional().describe("Only tasks with at most this index."),
+              memoryMb: z.number().positive().optional().describe("Memory to book for each of these tasks, above or below what it declares."),
             }),
           )
           .min(1),
@@ -566,11 +642,11 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         // One log entry per entry, so that each job's page has its own.
         const results: ({ machine: string; jobId: number } & ReturnType<typeof change>)[] = [];
         try {
-          for (const { machine: name, jobId, count, firstIndex, lastIndex } of entries) {
+          for (const { machine: name, jobId, count, firstIndex, lastIndex, memoryMb: booking } of entries) {
             results.push({
               machine: name,
               jobId,
-              ...change("enqueue", reason, () => {
+              ...change("enqueue", reason, (reason) => {
                 const m = store.getMachine(name);
                 if (!m) return `no machine ${name}`;
                 // The job's row only: its summary would count the tasks of a large job for every entry.
@@ -582,18 +658,23 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
                 if (m.status === "unprobed" || m.cores === null) return `${name} has not been probed yet: its size is not known`;
                 const wrong = mismatch(m, job);
                 if (wrong) return wrong;
-                const fit = admits(m);
-                const range = { jobId, firstIndex, lastIndex, fit };
-                const tasks = store.enqueue({ machine: name, count, ...range });
+                const fit = admits(m, store.getParams());
+                const range = { jobId, firstIndex, lastIndex, memoryMb: booking, fit };
+                const tasks = store.enqueue({ machine: name, count, ...range, by: { runId, reason } });
                 const tooLarge = tasks < count ? store.countTooLarge(range) : 0;
-                const { cores, memoryMb, gpus } = size(m);
-                const has = `${name} has ${cores} cores, ${memoryMb} MB of memory and ${gpus} GPUs`;
+                const { cores, memoryMb, gpus } = size(store, m);
+                const has = `${name} has for tasks: ${cores} cores, ${memoryMb} MB of memory and ${gpus} GPUs`;
+                const need = booking === undefined ? "need" : `with ${booking} MB booked for each need`;
                 if (tasks === 0) {
-                  if (tooLarge) return `the queued tasks of job ${jobId} need more than ${has}`;
+                  if (tooLarge) return `the queued tasks of job ${jobId} ${need} more than ${has}`;
                   const finished = unfinished(jobId);
                   return typeof finished === "string" ? finished : `job ${jobId} has no queued tasks${firstIndex ?? lastIndex ? " in that range" : ""}`;
                 }
-                return { machine: name, jobId, tasks, ...(tooLarge ? { tooLarge, why: `${tooLarge} of its queued tasks need more than ${has}: they stay queued` } : {}) };
+                return {
+                  machine: name, jobId, tasks,
+                  ...(booking === undefined ? {} : { bookedMemoryMb: booking }),
+                  ...(tooLarge ? { tooLarge, why: `${tooLarge} of its queued tasks ${need} more than ${has}: they stay queued` } : {}),
+                };
               }),
             });
           }
@@ -617,11 +698,11 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         reason,
       }),
       execute: async ({ machine, jobId, count, reason }) =>
-        changeQueues("dequeue", reason, () => {
+        changeQueues("dequeue", reason, (reason) => {
           if (machine === undefined && jobId === undefined) return "name a machine, a job or both";
           if (count !== undefined && machine === undefined) return "count needs a machine: it takes tasks from the end of its queue";
           if (machine !== undefined && !store.getMachine(machine)) return `no machine ${machine}`;
-          const changes = store.dequeue({ machine, jobId, count });
+          const changes = store.dequeue({ machine, jobId, count, by: { runId, reason } });
           return changes.length ? changes : `no pending tasks${jobId === undefined ? "" : ` of job ${jobId}`}${machine === undefined ? "" : ` in ${machine}'s queue`}`;
         }),
     }),
@@ -638,7 +719,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       description: "Cancel a job for good and kill its running tasks. Only if a standalone session of its owner's, a message in the owner's sessions, the global note or the job's own intent calls for it, which you name. Not while a question of yours in the job's session, or in the session you name, waits for a reply, nor if someone has written there what this run was not given. But for the global note, you must have been shown all that was said in the job's session, and in the session you name: call query_job or query_session first if not.",
       inputSchema: z.object({ jobId: z.number().int(), because: z.union([ground, z.object({ intent: z.literal(true) })]), reason }),
       execute: async ({ jobId, because, reason }) => {
-        const result = change("cancel_job", reason, () => {
+        const result = change("cancel_job", reason, (reason) => {
           const job = unfinished(jobId);
           if (typeof job === "string") return job;
           const refused = "intent" in because ? (job.intent.trim() ? null : `job ${jobId} has no intent`) : checkGround(because, job.user);
@@ -647,7 +728,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           const wait = unsettled(job.sessionId) ?? ("globalNote" in because ? null : unseen(job.sessionId)) ?? ("intent" in because ? null : groundUnsettled(because));
           if (wait) return wait;
           // As when its owner cancels it: the counts wake a later run, which can fill the room it leaves.
-          const cancelled = cancelJob(store, hooks.emit, jobId);
+          const cancelled = cancelJob(store, hooks.emit, jobId, { runId, reason });
           return { jobId, because, cancelled };
         });
         if (result.ok) hooks.killsWaiting();

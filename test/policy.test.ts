@@ -203,7 +203,6 @@ describe("agent", () => {
     expect(resolved.agentChanges.map((e: any) => [e.action, e.reason])).toEqual([["resolve_session", "m1 is yours for two days: nobody else's tasks go there"]]);
 
     // bob's tasks go where the agent put them: not on m1.
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await c.api("bob", "POST", "/api/jobs", job(3));
     await c.settle();
     expect(shown(model, 2)).toContain("m1 is yours for two days"); // the lasting session
@@ -238,8 +237,8 @@ describe("agent", () => {
       { id: 1, state: "queued", perTask: { min: { cores: 1, memoryMb: 500, gpus: 0 }, max: { cores: 8, memoryMb: 64000, gpus: 2 } } },
     ]);
     expect(mixed.tasks).toMatchObject([
-      { command: "./small", state: "queued", machine: null, index: 0, cores: 1, memoryMb: 500, gpus: 0, diskMb: 0 },
-      { command: "./big", cores: 8, memoryMb: 64000, gpus: 2, diskMb: 900 },
+      { command: "./small", state: "queued", machine: null, index: 0, cores: 1, declaredMemoryMb: 500, gpus: 0, diskMb: 0 },
+      { command: "./big", cores: 8, declaredMemoryMb: 64000, gpus: 2, diskMb: 900 },
     ]);
     expect(empty).toMatchObject({ job: { state: "idle", taskResources: null }, tasks: [] });
   });
@@ -255,7 +254,6 @@ describe("agent", () => {
     );
     const c = testCluster({ model });
     await c.addMachine("m1", { cores: 1 });
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await c.api("alice", "POST", "/api/jobs", { ...job(2), tasks: [{ command: "./a 1" }, { command: "./a 2" }] });
     await c.settle();
     await c.api("bob", "POST", "/api/jobs", { ...job(1), intent: "urgent, paper deadline Friday", tasks: [{ command: "./b" }] });
@@ -286,7 +284,7 @@ describe("agent", () => {
         ["dequeue", { machine: "m1", reason: "x" }],
         ["reorder", { jobId: 1, to: "front", reason: "x" }],
         ["cancel_wakeup", { wakeupId: 5, reason: "x" }],
-        ["set_scheduler_params", { slowStartTasks: 1, reason: "be careful with memory" }],
+        ["set_scheduler_params", { memoryReserve: 0, reason: "be careful with memory" }],
         ["query_machine", { machine: "nope" }],
       ),
       say("Done."),
@@ -303,7 +301,7 @@ describe("agent", () => {
     ]) expect(second).toContain(error);
     const [run] = (await c.api("admin", "GET", "/api/agent/runs")).body;
     expect(run.changes).toEqual([]);
-    expect(c.slaim.store.getParams().slowStartTasks).toBe(2);
+    expect(c.slaim.store.getParams().memoryReserve).toBe(0.1);
   });
 
   it("enqueues only tasks that can run on the machine, and says why not", async () => {
@@ -345,12 +343,11 @@ describe("agent", () => {
     submit({ held: true });
     submit({ tasks: [task({})] });
     store.cancelJob(6);
-    store.setParams({ slowStartTasks: 10 });
     await putGlobalNote(c, "fill the machines");
     await c.settle();
 
     const results = (n: number) => (model.doGenerateCalls[n]!.prompt.at(-1)!.content[0] as any).output.value.results;
-    const has = "x86 has 4 cores, 16000 MB of memory and 1 GPUs";
+    const has = "x86 has for tasks: 4 cores, 14400 MB of memory and 1 GPUs";
     expect(results(1)).toEqual([
       { machine: "arm", jobId: 1, ok: false, error: "arm is not what the job asks for: architecture x86_64 (arm has arm64)" },
       { machine: "x86", jobId: 2, ok: false, error: "x86 is not what the job asks for: label fast" },
@@ -505,7 +502,7 @@ describe("agent", () => {
     await c.slaim.policy.idle();
     const tools = (model.doGenerateCalls[0]!.tools ?? []).map((t) => t.name).sort();
     expect(tools).toEqual([
-      "cancel_job", "cancel_wakeup", "dequeue", "end_session", "enqueue", "list_jobs", "query_job", "query_machine", "query_session", "query_state",
+      "cancel_job", "cancel_wakeup", "dequeue", "end_session", "enqueue", "list_jobs", "query_job", "query_machine", "query_session", "query_state", "query_task",
       "reorder", "resolve_session", "schedule_wakeup", "send_message", "set_global_note", "set_machine_note",
     ]);
   });
@@ -513,7 +510,6 @@ describe("agent", () => {
   it("is woken by finished tasks, counted per job and machine, and records a failing run", async () => {
     const c = testCluster({ model: scripted(enqueue("m1", 1), say("Queued."), new Error("model unavailable")) });
     await c.addMachine("m1");
-    c.slaim.store.setParams({ slowStartTasks: 10 });
     await c.api("alice", "POST", "/api/jobs", job(3));
     await c.settle();
     c.executor.finish(dir("1-0"), 2);

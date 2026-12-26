@@ -1,19 +1,18 @@
 /**
  * The deterministic scheduler: a pure function from cluster state to
- * placements. Which tasks go to which machine, and in which order, the
- * policy agent decides by putting them in the machines' queues; this starts
- * the tasks in each queue that fit the machine now, and keeps the machine
- * safe. It owns no state and performs no I/O; `Dispatcher` feeds it and
+ * placements. Which tasks go to which machine, in which order, and how much
+ * memory is booked for each, the policy agent decides by putting them in the
+ * machines' queues; this starts the tasks in each queue that fit the machine
+ * now. It owns no state and performs no I/O; `Dispatcher` feeds it and
  * carries out its decisions.
  */
 
 export interface SchedulerParams {
-  /** Tasks of a command (fingerprint), over all jobs, that may run while its peak memory is unknown. */
-  slowStartTasks: number;
-  /** A running task's peak-so-far counts as known once it has run this long since its confirmed start. */
-  slowStartProbeSeconds: number;
-  /** Observed peaks are booked with this factor on top (see `learntMemory`). */
-  memoryMargin: number;
+  /**
+   * The share of a machine's memory that is kept free: no task is started
+   * into it, and a task is stopped once the free memory falls below it.
+   */
+  memoryReserve: number;
   /** A worker is full once measured load would exceed cores × this factor (plus the tolerance). */
   maxLoadFactor: number;
   /**
@@ -24,9 +23,7 @@ export interface SchedulerParams {
 }
 
 export const DEFAULT_PARAMS: SchedulerParams = {
-  slowStartTasks: 2,
-  slowStartProbeSeconds: 120,
-  memoryMargin: 1.2,
+  memoryReserve: 0.1,
   maxLoadFactor: 1,
   loadToleranceCores: 0.5,
 };
@@ -48,27 +45,24 @@ export interface MachineState {
   name: string;
   /** Ready, not draining and measured: it may start tasks from its queue. */
   schedulable: boolean;
-  /** What slaim may use: probed size limited by the admin's caps; disk is free disk. */
+  /** What slaim may use: probed size limited by the admin's caps, without the reserved memory; disk is free disk. */
   capacity: Resources;
   /** Physical core count, for judging measured load. */
   cores: number;
   /** Latest measurements, null if never measured. */
   load1: number | null;
   freeMemoryMb: number | null;
+  /** Of the free memory, what is not to be used (`memoryReserve`). */
+  reservedMemoryMb: number;
   /** When that measurement was asked for; a task started later is not in it. */
   measuredAt: number | null;
 }
 
 interface TaskBase {
   id: number;
-  jobId: number;
-  /** Compared exactly: the caller gives one user the same string everywhere. */
-  user: string;
-  /** Names the program (see `fingerprint`); tasks that differ only in argument values share it. */
-  fingerprint: string;
-  /** Names the exact command: its text and its environment. */
-  commandKey: string;
   declared: Resources;
+  /** Memory to set aside for it: the policy agent's decision, above or below what it declares. */
+  bookedMemoryMb: number;
 }
 
 export interface RunningTask extends TaskBase {
@@ -84,40 +78,11 @@ export interface PendingTask extends TaskBase {
   machine: string;
 }
 
-/** What a set of tasks of one program was seen to use. */
-export interface ProgramMemory {
-  /** The highest peak of any of them. */
-  peakMb: number;
-  /** The highest peak relative to what that same task declared: 2 is twice its declaration. */
-  overrun: number;
-}
-
-/**
- * Something learnt from finished tasks. `sameJob` is keyed by `${jobId}|${key}`
- * and goes before `anyJob`, which is keyed by the key alone and comes from
- * the most recent tasks of all jobs.
- */
-export interface Learnt<T> {
-  sameJob: Map<string, T>;
-  anyJob: Map<string, T>;
-}
-
-/**
- * Memory use of finished tasks: per program (fingerprint), and per exact
- * command (command key) its peak in runs that succeeded and were measured.
- */
-export interface MemoryHistory {
-  programs: Learnt<ProgramMemory>;
-  commands: Learnt<number>;
-}
-
 export interface SchedulerInput {
-  now: number;
   machines: MachineState[];
   running: RunningTask[];
   /** Each machine's queue in its order. */
   pending: PendingTask[];
-  history: MemoryHistory;
   params: SchedulerParams;
 }
 
@@ -125,9 +90,6 @@ export interface Placement {
   taskId: number;
   machine: string;
 }
-
-const lookUp = <T>(learnt: Learnt<T>, jobId: number, key: string): T | undefined =>
-  learnt.sameJob.get(`${jobId}|${key}`) ?? learnt.anyJob.get(key);
 
 /**
  * Reduces a command line to its executables and argument structure, so runs
@@ -157,57 +119,6 @@ function fingerprintSimple(command: string): string {
     .join(" ");
 }
 
-/**
- * What the scheduler has learnt about memory use, from finished tasks and
- * from running ones that have run long enough to be informative. Those count
- * whichever job they belong to.
- */
-export function learntMemory({ now, running, history, params }: Pick<SchedulerInput, "now" | "running" | "history" | "params">) {
-  const livePrograms = new Map<string, ProgramMemory>();
-  const liveCommands = new Map<string, number>();
-  for (const t of running) {
-    // Only a task that has verifiably run for a while says something.
-    if (t.peakMemoryMb === null || t.startedAt === null) continue;
-    if (now - t.startedAt < params.slowStartProbeSeconds * 1000) continue;
-    const seen = livePrograms.get(t.fingerprint);
-    livePrograms.set(t.fingerprint, {
-      peakMb: Math.max(seen?.peakMb ?? 0, t.peakMemoryMb),
-      overrun: Math.max(seen?.overrun ?? 0, t.peakMemoryMb / t.declared.memoryMb),
-    });
-    liveCommands.set(t.commandKey, Math.max(liveCommands.get(t.commandKey) ?? 0, t.peakMemoryMb));
-  }
-
-  /** Whether anything is known of this program's memory use, with any arguments. */
-  const knowsProgram = (t: { jobId: number; fingerprint: string }) =>
-    livePrograms.has(t.fingerprint) || lookUp(history.programs, t.jobId, t.fingerprint) !== undefined;
-
-  /**
-   * Memory to book for arguments that have not been measured, judged by the
-   * program's other tasks: no more than the highest of their peaks, and no
-   * more than this task would use if it exceeded its declaration as badly as
-   * the worst of them. The first keeps a small task's overhead from being
-   * scaled up to a large one, the second a large task's peak from being
-   * booked for a small one.
-   */
-  const estimateMb = (t: { jobId: number; fingerprint: string }, declaredMb: number) => {
-    const finished = lookUp(history.programs, t.jobId, t.fingerprint);
-    const live = livePrograms.get(t.fingerprint);
-    const peakMb = Math.max(finished?.peakMb ?? 0, live?.peakMb ?? 0);
-    const overrun = Math.max(finished?.overrun ?? 0, live?.overrun ?? 0, 1);
-    return Math.max(declaredMb, Math.min(peakMb, declaredMb * overrun) * params.memoryMargin);
-  };
-
-  /** Memory to book for a task: by its own command's peak if that has succeeded before, else the estimate. */
-  const bookedMb = (t: TaskBase) => {
-    const completed = lookUp(history.commands, t.jobId, t.commandKey);
-    // What a running task has used so far is only a lower bound: it can raise the booking, not replace the estimate.
-    const atLeast = Math.max(completed ?? 0, liveCommands.get(t.commandKey) ?? 0) * params.memoryMargin;
-    return Math.max(atLeast, completed === undefined ? estimateMb(t, t.declared.memoryMb) : t.declared.memoryMb);
-  };
-
-  return { knowsProgram, estimateMb, bookedMb };
-}
-
 /** Whether a machine is what a job asks for. */
 export function matches(m: { os: string | null; arch: string | null; labels: string[] }, c: Constraints): boolean {
   return (
@@ -217,9 +128,6 @@ export function matches(m: { os: string | null; arch: string | null; labels: str
   );
 }
 
-const fits = (need: Resources, free: Resources) =>
-  need.cores <= free.cores && need.memoryMb <= free.memoryMb && need.gpus <= free.gpus && need.diskMb <= free.diskMb;
-
 function subtract(free: Resources, used: Resources): void {
   free.cores -= used.cores;
   free.memoryMb -= used.memoryMb;
@@ -227,75 +135,122 @@ function subtract(free: Resources, used: Resources): void {
   free.diskMb -= used.diskMb;
 }
 
-/** The scheduled usage of every running task, by task id. */
-export function runningUsage(input: SchedulerInput, memory = learntMemory(input)): Map<number, Resources> {
-  return new Map(input.running.map((t) => [t.id, { ...t.declared, memoryMb: Math.max(memory.bookedMb(t), t.peakMemoryMb ?? 0) }]));
+/** What a task needs of its machine to start. */
+export const needs = (t: TaskBase): Resources => ({ ...t.declared, memoryMb: t.bookedMemoryMb });
+
+/** What a running task holds of its machine: what is booked for it, or the most memory it has used if that is more. */
+export const holds = (t: RunningTask): Resources => ({ ...t.declared, memoryMb: Math.max(t.bookedMemoryMb, t.peakMemoryMb ?? 0) });
+
+/** What is left of a machine for more tasks. */
+export interface Room {
+  /** Of what slaim may use, by what running tasks hold. */
+  unbooked: Resources;
+  /** Of the whole machine, by its last measurement: cores by its load, and free memory but for the reserve. */
+  measured: { cores: number; memoryMb: number };
 }
+
+/** Takes what a task holds from the room; from the measured one only if the measurement was made without it. */
+function occupy(room: Room, held: Resources, isMeasured: boolean): void {
+  subtract(room.unbooked, held);
+  if (isMeasured) return;
+  room.measured.cores -= held.cores;
+  room.measured.memoryMb -= held.memoryMb;
+}
+
+/** The room on each machine now, by its name. */
+export function rooms({ machines, running, params }: Pick<SchedulerInput, "machines" | "running" | "params">): Map<string, Room> {
+  const measuredAt = new Map(machines.map((m) => [m.name, m.measuredAt]));
+  const all = new Map(
+    machines.map((m) => [
+      m.name,
+      {
+        unbooked: { ...m.capacity },
+        measured: {
+          cores: m.load1 === null ? Infinity : m.cores * params.maxLoadFactor + params.loadToleranceCores - m.load1,
+          memoryMb: m.freeMemoryMb === null ? Infinity : m.freeMemoryMb - m.reservedMemoryMb,
+        },
+      },
+    ]),
+  );
+  for (const t of running) {
+    const room = all.get(t.machine);
+    if (!room) continue;
+    // A task whose process is not known to have existed when the measurement was asked for is not in it yet.
+    const at = measuredAt.get(t.machine) ?? null;
+    occupy(room, holds(t), at !== null && t.startedAt !== null && t.startedAt < at);
+  }
+  return all;
+}
+
+/**
+ * What keeps a task from starting: running tasks hold the cores, the memory
+ * or the GPUs (`cores_booked`, …), the machine's load is too high, too little
+ * of its memory is free, whoever uses it, or too little of its disk.
+ */
+export type Obstacle = "cores_booked" | "memory_booked" | "gpus_booked" | "load" | "free_memory" | "free_disk";
+
+/** What keeps a task that needs this much from starting in this room; nothing if it can start. */
+export function obstacles(need: Resources, { unbooked, measured }: Room): Obstacle[] {
+  const found: Obstacle[] = [];
+  if (need.cores > unbooked.cores) found.push("cores_booked");
+  if (need.memoryMb > unbooked.memoryMb) found.push("memory_booked");
+  if (need.gpus > unbooked.gpus) found.push("gpus_booked");
+  if (need.cores > measured.cores) found.push("load");
+  if (need.memoryMb > measured.memoryMb) found.push("free_memory");
+  if (need.diskMb > unbooked.diskMb) found.push("free_disk");
+  return found;
+}
+
+/**
+ * Whether a machine is too small for a pending task, however empty it is, e.g.
+ * as an admin has raised the reserve since the task was put there. Free disk
+ * comes and goes: it only makes a task wait.
+ */
+export const isTooLarge = (t: PendingTask, { capacity }: Pick<MachineState, "capacity">): boolean =>
+  t.declared.cores > capacity.cores || t.bookedMemoryMb > capacity.memoryMb || t.declared.gpus > capacity.gpus;
 
 /**
  * Starts the tasks in each machine's queue that fit there now, in queue
  * order: a task that does not fit waits, and later ones that fit start
  * before it (backfill). For every machine:
  *
- *   available = capacity − Σ(scheduled usage of running tasks)
+ *   available = capacity − Σ(what running tasks hold)
  *
- * and no more than its measured load and free memory leave room for. A task
- * of a program whose memory use is unknown waits while `slowStartTasks` of
- * that program run, wherever they run. Machines are served by name; the
- * order matters only for slow start.
+ * and no more than its measured load and free memory leave room for.
  */
 export function schedule(input: SchedulerInput): Placement[] {
-  const { params } = input;
-  const memory = learntMemory(input);
-
-  // Ledger, plus the headroom the worker actually has according to the last
-  // measurement. A task whose process is not known to have existed when the
-  // measurement was asked for is not in it yet, so it is subtracted from the
-  // headroom here.
-  const free = new Map<string, Resources>();
-  const headroom = new Map<string, { cores: number; memoryMb: number }>();
-  for (const m of input.machines) {
-    free.set(m.name, { ...m.capacity });
-    headroom.set(m.name, {
-      cores: m.load1 === null ? Infinity : m.cores * params.maxLoadFactor + params.loadToleranceCores - m.load1,
-      memoryMb: m.freeMemoryMb ?? Infinity,
-    });
-  }
-  // Slow start counts the running tasks of a fingerprint across all jobs and machines.
-  const fingerprintRunning = new Map<string, number>();
-  const book = (t: TaskBase, machine: MachineState | undefined, used: Resources, startedAt: number | null) => {
-    fingerprintRunning.set(t.fingerprint, (fingerprintRunning.get(t.fingerprint) ?? 0) + 1);
-    if (!machine) return;
-    subtract(free.get(machine.name)!, used);
-    if (machine.measuredAt === null || startedAt === null || startedAt >= machine.measuredAt) {
-      const h = headroom.get(machine.name)!;
-      h.cores -= used.cores;
-      h.memoryMb -= used.memoryMb;
-    }
-  };
-  const byName = new Map(input.machines.map((m) => [m.name, m]));
-  const usage = runningUsage(input, memory);
-  for (const t of input.running) book(t, byName.get(t.machine), usage.get(t.id)!, t.startedAt);
-
-  const queues = new Map<string, PendingTask[]>();
-  for (const t of input.pending) {
-    if (!queues.has(t.machine)) queues.set(t.machine, []);
-    queues.get(t.machine)!.push(t);
-  }
+  const left = rooms(input);
+  const queues = Map.groupBy(input.pending, (t) => t.machine);
   const placements: Placement[] = [];
-  for (const machine of [...input.machines].sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const machine of input.machines) {
     if (!machine.schedulable) continue;
-    const room = free.get(machine.name)!;
-    const h = headroom.get(machine.name)!;
+    const room = left.get(machine.name)!;
     for (const t of queues.get(machine.name) ?? []) {
       // Nothing more fits once the machine is full.
-      if (room.cores <= 0 || h.cores <= 0) break;
-      if (!memory.knowsProgram(t) && (fingerprintRunning.get(t.fingerprint) ?? 0) >= params.slowStartTasks) continue;
-      const need = { ...t.declared, memoryMb: memory.bookedMb(t) };
-      if (!fits(need, room) || need.cores > h.cores || need.memoryMb > h.memoryMb) continue;
-      book(t, machine, need, null);
+      if (room.unbooked.cores <= 0 || room.measured.cores <= 0) break;
+      const need = needs(t);
+      if (obstacles(need, room).length > 0) continue;
+      occupy(room, need, false);
       placements.push({ taskId: t.id, machine: machine.name });
     }
   }
   return placements;
+}
+
+/** What a stop for memory looks at of a running task: what it uses now. */
+export interface MemoryUser {
+  id: number;
+  startedAt: number;
+  memoryMb: number;
+}
+
+/**
+ * Which task to stop on a machine that is short of this much memory: going
+ * from the one started last, the first that uses enough to make up for it, as
+ * the least is lost with it. If none does, the one that uses most: the machine
+ * is measured again before another is stopped. Undefined if none uses any.
+ */
+export function taskToStop<T extends MemoryUser>(running: T[], shortageMb: number): T | undefined {
+  const lastFirst = running.filter((t) => t.memoryMb > 0).sort((a, b) => b.startedAt - a.startedAt || b.id - a.id);
+  return lastFirst.find((t) => t.memoryMb >= shortageMb) ?? lastFirst.sort((a, b) => b.memoryMb - a.memoryMb)[0];
 }

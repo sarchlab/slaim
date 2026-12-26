@@ -81,13 +81,13 @@ describe("the database's schema version", () => {
     expect(versionOf(path)).toBe(version);
   });
 
-  describe("of version 9", () => {
-    /** A database as version 9 left it (its tables are those of version 7): an open job with a finished, a running and a queued task, a run of the agent, and these rows of `params`. */
-    const version9 = (params: Record<string, unknown> = {}) => {
+  describe("of version 10", () => {
+    /** A database as version 10 left it: an open job with a finished, a running, a pending and a queued task, a run of the agent, and these rows of `params`. */
+    const version10 = (params: Record<string, unknown> = {}) => {
       const path = join(tempDir(), "slaim.db");
       const db = new DatabaseSync(path);
       db.exec("PRAGMA journal_mode = WAL");
-      db.exec(schemaOf("9cd4c62"));
+      db.exec(schemaOf("bab0b59"));
       db.exec(`
         INSERT INTO users (login, isAdmin, createdAt) VALUES ('alice', 1, 1);
         INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, createdAt) VALUES ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 1);
@@ -95,13 +95,14 @@ describe("the database's schema version", () => {
         INSERT INTO messages (sessionId, author, text, at) VALUES (1, 'alice', 'soon, please', 1);
         INSERT INTO jobs (user, name, sessionId, token, acceptsTasks, defaultResources, defaultEstimateMinutes, waitingSince, createdAt)
           VALUES ('alice', 'sweep', 1, 't', 1, '{"cores":1,"memoryMb":100}', 5, 1, 1);
-        INSERT INTO tasks (jobId, idx, command, cores, memoryMb, gpus, diskMb, estimateMinutes, fingerprint, commandKey, state, machine, peakMemoryMb, placedAt, startedAt, finishedAt) VALUES
-          (1, 0, './sim 0', 2, 100, 0, 0, 2.5, './sim _', 'a', 'succeeded', 'm1', 90, 1000, 1000, 61000),
-          (1, 1, './sim 1', 1, 100, 0, 0, NULL, './sim _', 'b', 'running', 'm1', NULL, 2000, 2000, NULL),
-          (1, 2, './sim 2', 1, 100, 0, 0, NULL, './sim _', 'c', 'queued', NULL, NULL, NULL, NULL, NULL);
+        INSERT INTO tasks (jobId, idx, command, cores, memoryMb, gpus, diskMb, estimateMinutes, fingerprint, commandKey, state, machine, queuePos, enqueuedAt, peakMemoryMb, placedAt, startedAt, finishedAt) VALUES
+          (1, 0, './sim 0', 2, 100, 0, 0, 2.5, './sim _', 'a', 'succeeded', 'm1', NULL, 500, 90, 1000, 1000, 61000),
+          (1, 1, './sim 1', 1, 200, 0, 0, NULL, './sim _', 'b', 'running', 'm1', NULL, 500, 70, 2000, 2000, NULL),
+          (1, 2, './sim 2', 1, 300, 0, 0, NULL, './sim _', 'c', 'pending', 'm1', 1, 600, NULL, NULL, NULL, NULL),
+          (1, 3, './sim 3', 1, 400, 0, 0, NULL, './sim _', 'd', 'queued', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         INSERT INTO agent_runs (startedAt, finishedAt, attempt, provider, model, instructions, prompt, summary) VALUES (1, 3, 1, 'openai', 'some-model', 'i', 'p', 'Done.');
         INSERT INTO agent_steps (runId, step, at, text, toolCalls, inputTokens, outputTokens) VALUES (1, 1, 2, 'Done.', '[]', 100, 10);
-        PRAGMA user_version = 9;
+        PRAGMA user_version = 10;
       `);
       const insert = db.prepare("INSERT INTO params (key, value) VALUES (?, ?)");
       for (const [key, value] of Object.entries(params)) insert.run(key, JSON.stringify(value));
@@ -112,13 +113,13 @@ describe("the database's schema version", () => {
       const others = {
         ssh: { user: "runner", workDir: "w", extraArgs: ["-v"] },
         monitor: { pollIntervalSeconds: 30, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
-        scheduler: { memoryMargin: 1.5 },
+        scheduler: { maxLoadFactor: 1.5 },
         globalNote: "alice goes first",
         agent: { maxSteps: 7, wakeMinutes: 15 },
         agentModels: { lastId: 2, models: [{ id: 2, provider: "chatgpt", account: "client-1" }] },
         chatgpt: { hostId: "urn:uuid:1", accounts: [{ id: "client-1", subject: "user-ada", email: "ada@example.com" }] },
       };
-      const { path, db } = version9(others);
+      const { path, db } = version10(others);
       db.close();
       const store = new Store(path);
       for (const [key, value] of Object.entries(others)) expect(store.getParam(key), key).toEqual(value);
@@ -126,13 +127,19 @@ describe("the database's schema version", () => {
       expect(store.getMachine("m1")).toMatchObject({ status: "ready", cores: 8 });
       expect(store.getJobSummary(1)).toMatchObject({
         name: "sweep", intent: "soon, please", defaultResources: { cores: 1, memoryMb: 100 }, defaultEstimateMinutes: 5,
-        taskCounts: { succeeded: 1, running: 1, queued: 1 },
+        taskCounts: { succeeded: 1, running: 1, pending: 1, queued: 1 },
       });
+      // What is on a machine gets booked what it declares, as for lack of the agent's word.
       expect(store.listTasks({ jobId: 1, limit: 10 })).toMatchObject([
-        { command: "./sim 0", state: "succeeded", peakMemoryMb: 90, finishedAt: 61000, estimateMinutes: 2.5 },
-        { command: "./sim 1", state: "running", startedAt: 2000 },
-        { command: "./sim 2", state: "queued" },
+        { command: "./sim 0", state: "succeeded", peakMemoryMb: 90, finishedAt: 61000, estimateMinutes: 2.5, bookedMemoryMb: null },
+        { command: "./sim 1", state: "running", peakMemoryMb: 70, startedAt: 2000, bookedMemoryMb: 200 },
+        { command: "./sim 2", state: "pending", enqueuedAt: 600, bookedMemoryMb: 300 },
+        { command: "./sim 3", state: "queued", bookedMemoryMb: null },
       ]);
+      // Of what happened to them before there is no history; what happens from now on is recorded.
+      expect([1, 2, 3, 4].flatMap((id) => store.taskHistory(id))).toEqual([]);
+      store.finishTask(2, 0);
+      expect(store.taskHistory(2)).toMatchObject([{ state: "succeeded", reason: "exited", bookedMemoryMb: 200, peakMemoryMb: 70 }]);
       const notKnown = { cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };
       expect(store.getAgentRun(1)).toMatchObject({ summary: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown, steps: [{ text: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown }] });
       store.close();
@@ -140,8 +147,17 @@ describe("the database's schema version", () => {
       new Store(path).close(); // and is not converted again
     });
 
+    it("forgets the parameters of the learning of memory, and keeps the others", () => {
+      const { path, db } = version10({ scheduler: { slowStartTasks: 4, slowStartProbeSeconds: 60, memoryMargin: 1.5, maxLoadFactor: 2, loadToleranceCores: 1 } });
+      db.close();
+      const store = new Store(path);
+      expect(store.getParam("scheduler")).toEqual({ maxLoadFactor: 2, loadToleranceCores: 1 });
+      expect(store.getParams()).toEqual({ memoryReserve: 0.1, maxLoadFactor: 2, loadToleranceCores: 1 });
+      store.close();
+    });
+
     it("has the same tables, columns and indexes afterwards as a new one", () => {
-      const { path, db } = version9();
+      const { path, db } = version10();
       db.close();
       const fresh = join(tempDir(), "slaim.db");
       for (const p of [path, fresh]) new Store(p).close();
@@ -157,22 +173,23 @@ describe("the database's schema version", () => {
     });
 
     it("is converted whole or not at all", () => {
-      const { path, db } = version9();
+      const { path, db } = version10();
       // In the way of the last step of the conversion.
-      db.exec("ALTER TABLE agent_steps ADD COLUMN cacheWriteTokens INTEGER");
+      db.exec("INSERT INTO params (key, value) VALUES ('scheduler', 'no JSON')");
       db.close();
-      expect(() => new Store(path)).toThrow(/duplicate column name: cacheWriteTokens/);
-      expect(versionOf(path)).toBe(9);
+      expect(() => new Store(path)).toThrow(/malformed JSON/);
+      expect(versionOf(path)).toBe(10);
       const after = new DatabaseSync(path, { readOnly: true });
       // Nothing of the steps before it stays.
-      expect(after.prepare("SELECT name FROM pragma_table_info('agent_steps') WHERE name LIKE 'cache%'").all()).toEqual([{ name: "cacheWriteTokens" }]);
+      expect(after.prepare("SELECT name FROM pragma_table_info('tasks') WHERE name = 'bookedMemoryMb'").all()).toEqual([]);
+      expect(after.prepare("SELECT name FROM sqlite_master WHERE name = 'tasks_completed_command'").all()).toHaveLength(1);
       after.close();
     });
 
     it("is converted with what is still in its write-ahead log, as after a crash", () => {
-      const { path, db } = version9();
+      const { path, db } = version10();
       const store = new Store(path);
-      expect(store.countTasks({})).toBe(3);
+      expect(store.countTasks({})).toBe(4);
       store.close();
       db.close();
     });

@@ -522,14 +522,14 @@ describe("the record of a run", () => {
       c.slaim.store.addMachine({ name: `marin-${i}`, host: `marin-${i}`, port: null, sshUser: "slaim", workDir: "slaim", labels: ["lab"], capCores: null, capMemoryMb: null, capGpus: null });
       c.slaim.store.updateMachine(`marin-${i}`, { os: "linux", arch: "arm64", cores: 256, memoryMb: 515_000.5, gpus: 0, load1: 12.34 });
       const jobId = c.slaim.store.createJob(newJob(300, { name: `sweep-${i}` }));
-      c.slaim.store.enqueue({ machine: `marin-${i}`, jobId, count: 100, fit: limits(c.slaim.store.getMachine(`marin-${i}`)!) });
+      c.slaim.store.enqueue({ machine: `marin-${i}`, jobId, count: 100, fit: limits(c.slaim.store.getMachine(`marin-${i}`)!, c.slaim.store.getParams()) });
     }
     await ask(c, "anything");
     await c.slaim.policy.idle();
     const size = JSON.stringify((await c.api("bob", "GET", "/api/agent/runs/1")).body).length;
     const prompt = c.slaim.store.getAgentRun(1)!.prompt.length;
     console.log(`a run's record with 200 machines and 200 jobs: ${size} bytes, of them ${prompt} characters of prompt; one step is a query_state`);
-    expect(size).toBeLessThan(500_000);
+    expect(size).toBeLessThan(550_000);
     expect(JSON.stringify(await runs(c)).length).toBeLessThan(1000);
   }, 60_000); // about size, not speed: a slow computer may need a while to make 200 jobs
 });

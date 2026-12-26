@@ -64,6 +64,13 @@ export class FakeExecutor implements Executor {
     t.status = { state: "exited", exitCode, peakMemoryMb, stderrTail };
   }
 
+  /** What a running task uses at the next polls; by default nothing is told. */
+  use(runDir: string, memoryMb: number): void {
+    const t = this.task(runDir);
+    if (t?.status.state !== "running") throw new Error(`${runDir} does not run`);
+    t.status = { state: "running", memoryMb, peakMemoryMb: Math.max(t.status.peakMemoryMb ?? 0, memoryMb) };
+  }
+
   trustHostKey({ host, port }: Pick<Target, "host" | "port">, hostKey: string): void {
     this.hostKeys.set(`${host}:${port ?? 22}`, hostKey);
   }
@@ -75,7 +82,7 @@ export class FakeExecutor implements Executor {
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
     if (!stillWanted()) return false;
-    this.worker(target).tasks.set(spec.runDir, { spec, status: { state: "running", peakMemoryMb: null }, files: new Map() });
+    this.worker(target).tasks.set(spec.runDir, { spec, status: { state: "running", peakMemoryMb: null, memoryMb: null }, files: new Map() });
     return true;
   }
 

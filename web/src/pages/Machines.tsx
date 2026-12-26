@@ -187,6 +187,7 @@ export function Machines({ me }: { me: User }) {
             <p className="sub" style={{ marginTop: 18 }}>
               Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
               The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
+              A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
               A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.
             </p>
           </>
@@ -194,7 +195,7 @@ export function Machines({ me }: { me: User }) {
       </div>
 
       {(!!mismatches?.length || memoryGroups.error) && (
-        <Section title="Memory: declared and observed differ" hint="Jobs whose tasks use much more or much less memory than they declared. The scheduler goes by what it observed: “Scheduled now” is what it books for such a task whose exact arguments have not succeeded before.">
+        <Section title="Memory: declared and observed differ" hint="Jobs whose tasks use much more or much less memory than they declared. The policy agent decides how much is booked for each task: “Booked now” is the most it has booked for one of them that runs or is in a machine's queue.">
           <DataTable
             rows={mismatches}
             error={memoryGroups.error} updatedAt={memoryGroups.dataUpdatedAt}
@@ -206,7 +207,7 @@ export function Machines({ me }: { me: User }) {
               { header: "Command", ellipsis: "35%", cell: (g) => <span className="mono" title={g.fingerprint}>{g.fingerprint}</span> },
               { header: "Declared", align: "right", nowrap: true, cell: (g) => size(g.declaredMb) },
               { header: "Observed peak", align: "right", nowrap: true, cell: (g) => size(g.observedPeakMb) },
-              { header: "Scheduled now", align: "right", nowrap: true, cell: (g) => (g.scheduledMb == null ? "no tasks left" : size(g.scheduledMb)) },
+              { header: "Booked now", align: "right", nowrap: true, cell: (g) => (g.scheduledMb == null ? "none" : size(g.scheduledMb)) },
               { header: "Difference", cell: (g) => g.mismatch && <StateChip state={g.mismatch} /> },
             ]}
           />

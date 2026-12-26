@@ -86,7 +86,7 @@ export interface Machine {
   usedCores: number;
   /** Memory as the running tasks declared it. */
   usedMemoryMb: number;
-  /** Memory as the scheduler books it, after learning the tasks' real use. */
+  /** What is booked for them as the policy agent decided, or what a task uses if that is more. */
   scheduledMemoryMb: number;
   usedGpus: number;
   /** Its pending tasks, which the policy agent put there: how many, the cores they declare together, and since when the one that has waited longest waits. Null if there are none. */
@@ -178,6 +178,41 @@ export interface Task extends Resources {
   errorLine: string | null;
   /** Of a failed task: its failure group's key. */
   failureKey: string | null;
+  /** Memory set aside for it on its machine, as the policy agent decided; null while it is queued, and in tasks that finished before this was recorded. */
+  bookedMemoryMb: number | null;
+}
+
+/** Why a task's state changed. */
+export type TaskEventReason =
+  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "started" | "start_not_sent"
+  | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "exited" | "cancelled";
+
+/** One change of a task's state, with what was known then. What does not apply or was not known is null. */
+export interface TaskEvent {
+  id: number;
+  taskId: number;
+  jobId: number;
+  /** The attempt it is about: of one that ended, that one. */
+  attempt: number;
+  at: number;
+  /** The state it entered. */
+  state: TaskState;
+  reason: TaskEventReason;
+  machine: string | null;
+  /** The run in which the policy agent did it, and why, in its words. */
+  runId: number | null;
+  agentReason: string | null;
+  bookedMemoryMb: number | null;
+  /** What it used at that moment, if it was stopped for memory. */
+  memoryMb: number | null;
+  /** The most it was seen to use in this attempt. */
+  peakMemoryMb: number | null;
+  /** The machine's, as last measured: this and the next one if the task began or ceased to run. */
+  freeMemoryMb: number | null;
+  /** slaim's on that machine, itself among them. */
+  runningTasks: number | null;
+  ranMs: number | null;
+  exitCode: number | null;
 }
 
 /** The groups the job list offers as filters, with how many jobs each holds. */
@@ -311,15 +346,13 @@ export interface MemoryGroup {
   tasks: number;
   /** Tasks of the group that are queued, pending or running. */
   liveTasks: number;
-  /** What the scheduler books now for such a task whose arguments have not been measured; null if none is left to run. */
+  /** The most that is booked for any of them; null if none is in a machine's queue or runs. */
   scheduledMb: number | null;
   mismatch: "over" | "under" | null;
 }
 
 export interface SchedulerParams {
-  slowStartTasks: number;
-  slowStartProbeSeconds: number;
-  memoryMargin: number;
+  memoryReserve: number;
   maxLoadFactor: number;
   loadToleranceCores: number;
 }
@@ -416,6 +449,8 @@ export type PolicyEvent =
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
+  | { type: "tasks_stopped"; jobId: number; machine: string; tasks: number }
+  | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
   | { type: "machine_changed"; machine: string; status: string }
   | { type: "queue_empty"; machine: string }
   | { type: "job_waiting_long"; jobId: number }

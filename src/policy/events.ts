@@ -1,4 +1,4 @@
-import type { QueueChange, Store } from "../db.ts";
+import type { ByAgent, QueueChange, Store } from "../db.ts";
 import type { Redact } from "./redact.ts";
 
 /**
@@ -26,6 +26,10 @@ export type PolicyEvent =
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   // Tasks the dispatcher had begun to start on a machine that stopped taking tasks (drained or in error) before the start was sent: they wait in its queue again, at their places.
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
+  // Running tasks that were stopped as the machine ran short of memory: they are queued again.
+  | { type: "tasks_stopped"; jobId: number; machine: string; tasks: number }
+  // Pending tasks that the machine can no longer hold, e.g. as an admin raised the memory reserve: they are in the global queue again.
+  | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
   // `status` as the agent sees it: "ready", "draining", "unreachable", "error", or "removed".
   | { type: "machine_changed"; machine: string; status: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
@@ -38,7 +42,7 @@ export type PolicyEvent =
   | { type: "wakeup_due"; wakeupId: number; at: number; note: string };
 
 /** The events that count tasks. */
-export const COUNT_EVENTS = ["tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned"] as const;
+export const COUNT_EVENTS = ["tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned", "tasks_stopped", "tasks_too_large"] as const;
 export type CountEvent = Extract<PolicyEvent, { type: (typeof COUNT_EVENTS)[number] }>;
 
 export const isCount = (event: PolicyEvent): event is CountEvent => (COUNT_EVENTS as readonly string[]).includes(event.type);
@@ -67,6 +71,8 @@ export function urgency(event: PolicyEvent, queueIsEmpty: () => boolean): "now" 
     case "machine_changed":
     case "tasks_lost":
     case "tasks_returned":
+    case "tasks_stopped":
+    case "tasks_too_large":
     case "job_waiting_long":
       return "soon";
     case "tasks_queued":
@@ -95,8 +101,8 @@ export function addCounts<T extends CountEvent>(a: T, b: T): T {
 export const outlastsOff = (event: PolicyEvent): boolean =>
   [
     "global_note_changed", "session_ended", "wakeup_due", "message_posted", "machine_note_changed",
-    "job_started", "tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned", "machine_changed", "queue_empty",
-  ].includes(event.type);
+    "job_started", "machine_changed", "queue_empty",
+  ].includes(event.type) || isCount(event);
 
 /**
  * Cancels a job, for its owner or for the policy agent, and tells the agent
@@ -104,9 +110,9 @@ export const outlastsOff = (event: PolicyEvent): boolean =>
  * tasks that ended: the room they leave may want filling. Returns those
  * counts. Its running tasks are killed with the next poll of their machines.
  */
-export function cancelJob(store: Store, emit: (event: PolicyEvent) => void, jobId: number): { machine: string | null; tasks: number }[] {
+export function cancelJob(store: Store, emit: (event: PolicyEvent) => void, jobId: number, by?: ByAgent): { machine: string | null; tasks: number }[] {
   return store.transaction(() => {
-    const cancelled = store.cancelJob(jobId);
+    const cancelled = store.cancelJob(jobId, by);
     for (const { machine, tasks } of cancelled) emit({ type: "tasks_finished", jobId, machine, succeeded: 0, failed: 0, cancelled: tasks });
     return cancelled;
   });

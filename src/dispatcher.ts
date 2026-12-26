@@ -1,79 +1,60 @@
-import { limits, runDir, userKey, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { limits, reservedMemoryMb, runDir, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target } from "./executor/types.ts";
 import type { PolicyEvent } from "./policy/events.ts";
-import { schedule, type MachineState, type Resources, type SchedulerInput } from "./scheduler.ts";
+import { isTooLarge, schedule, type MachineState, type SchedulerInput, type SchedulerParams } from "./scheduler.ts";
 
 export const targetOf = (m: Pick<Machine, "host" | "port" | "sshUser" | "workDir">): Target => ({ host: m.host, port: m.port, user: m.sshUser, workDir: m.workDir });
-
-const declared = ({ cores, memoryMb, gpus, diskMb }: Resources): Resources => ({ cores, memoryMb, gpus, diskMb });
 
 /**
  * What the scheduler needs to know about a machine. A machine starts tasks
  * from its queue only when it is ready, not draining, and its load and free
  * memory have been measured.
  */
-function machineState(m: Machine): MachineState {
+function machineState(m: Machine, params: SchedulerParams): MachineState {
   return {
     name: m.name,
     schedulable: m.status === "ready" && !m.draining && m.measuredAt !== null,
-    capacity: limits(m),
+    capacity: limits(m, params),
     cores: m.cores ?? 0,
     load1: m.load1,
     freeMemoryMb: m.freeMemoryMb,
+    reservedMemoryMb: reservedMemoryMb(m, params),
     measuredAt: m.measuredAt,
   };
 }
 
-const base = (t: ScheduledTask) => ({
-  id: t.id,
-  jobId: t.jobId,
-  user: userKey(t.user),
-  fingerprint: t.fingerprint,
-  commandKey: t.commandKey,
-  declared: declared(t),
-});
+const base = ({ id, machine, bookedMemoryMb, cores, memoryMb, gpus, diskMb }: ScheduledTask) => ({ id, machine, bookedMemoryMb, declared: { cores, memoryMb, gpus, diskMb } });
 
 /**
  * The scheduler's input without the pending tasks: enough to work out what
- * the running tasks hold (`runningUsage`), and cheaper to read when many
- * tasks wait in the machines' queues.
- */
-export function usageInput(store: Store, now: number, history = store.memoryHistory({ runningOnly: true })): SchedulerInput {
-  return {
-    now,
-    machines: store.listMachines().map(machineState),
-    running: store.tasksToSchedule("running").map((t) => ({
-      ...base(t),
-      machine: t.machine!,
-      startedAt: t.startedAt,
-      peakMemoryMb: t.peakMemoryMb,
-    })),
-    pending: [],
-    history,
-    params: store.getParams(),
-  };
-}
-
-/**
- * Reads the scheduler's input from the database. A machine that still has an
+ * the running tasks hold and what room they leave, and cheaper to read when
+ * many tasks wait in the machines' queues. A machine that still has an
  * attempt to kill takes no tasks until a poll has delivered the kill: what
  * the attempt uses, e.g. a GPU, is no longer booked, but still in use. A
  * scheduling pass follows every poll.
  */
-export function schedulerInput(store: Store, now: number): SchedulerInput {
-  const input = usageInput(store, now, store.memoryHistory());
+export function usageInput(store: Store): SchedulerInput {
+  const params = store.getParams();
   const killing = new Set(store.machinesWithKills());
   return {
-    ...input,
-    machines: input.machines.map((m) => (killing.has(m.name) ? { ...m, schedulable: false } : m)),
-    pending: store.tasksToSchedule("pending").map((t) => ({ ...base(t), machine: t.machine! })),
+    machines: store.listMachines().map((m) => {
+      const state = machineState(m, params);
+      return killing.has(m.name) ? { ...state, schedulable: false } : state;
+    }),
+    running: store.tasksToSchedule("running").map((t) => ({ ...base(t), startedAt: t.startedAt, peakMemoryMb: t.peakMemoryMb })),
+    pending: [],
+    params,
   };
 }
+
+/** Reads the scheduler's input from the database. */
+export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput(store), pending: store.tasksToSchedule("pending").map(base) });
 
 /**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
  * records that and starts them on their workers. A start that fails sends
- * the task back to the global queue, and the policy agent is told.
+ * the task back to the global queue, as does a machine that has become too
+ * small for a task in its queue, and the policy agent is told.
  */
 export class Dispatcher {
   /**
@@ -105,7 +86,9 @@ export class Dispatcher {
   schedule(): void {
     if (this.paused) return;
     const machines = new Map(this.store.listMachines().map((m) => [m.name, m]));
-    for (const p of schedule(schedulerInput(this.store, Date.now()))) {
+    const input = schedulerInput(this.store);
+    this.returnTooLarge(input, machines);
+    for (const p of schedule(input)) {
       const started = this.store.transaction(() => {
         if (!this.store.startTask(p.taskId)) return false;
         // The agent is told once, as the queue runs empty: it may leave it so.
@@ -118,6 +101,17 @@ export class Dispatcher {
       const done = this.start(task, machines.get(p.machine)!).finally(() => this.starting.delete(dir));
       this.starting.set(dir, { machine: p.machine, done });
     }
+  }
+
+  /** Takes tasks back that their machine can never hold any more; the scheduler does not start them either. */
+  private returnTooLarge({ machines, pending }: SchedulerInput, registered: Map<string, Machine>): void {
+    // What a machine is that is yet to be probed again, for new SSH settings, is not known.
+    const known = new Map(machines.filter((m) => registered.get(m.name)!.status !== "unprobed").map((m) => [m.name, m]));
+    const ids = pending.filter((t) => known.has(t.machine) && isTooLarge(t, known.get(t.machine)!)).map((t) => t.id);
+    if (ids.length === 0) return;
+    this.store.transaction(() => {
+      for (const change of this.store.returnTooLarge(ids)) this.emit({ type: "tasks_too_large", ...change });
+    });
   }
 
   /**
@@ -200,7 +194,7 @@ export class Dispatcher {
       // the policy agent to place anew; if it was cancelled or lost
       // meanwhile, it is left alone.
       this.store.transaction(() => {
-        const lost = this.store.loseTask(task, { kill: true });
+        const lost = this.store.loseTask(task, "start_failed", { kill: true });
         if (lost) this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
         if (!lost) this.store.addKill(machine.name, dir);

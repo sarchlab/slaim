@@ -1,12 +1,12 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import type { Task } from "../api/types.ts";
+import type { Task, TaskEvent } from "../api/types.ts";
 import { renderApp } from "../test/render.tsx";
 import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
   id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
-  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, ...change,
+  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 
 test("the output shown is that of the task's current attempt, and is read again when the task ends", async () => {
@@ -58,4 +58,47 @@ test.each([
   renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
   expect(await screen.findByText(where)).toBeTruthy();
   if (where !== "marin-1") expect(screen.getByText(/No output for the current attempt yet/)).toBeTruthy();
+});
+
+const entry = (id: number, change: Partial<TaskEvent>): TaskEvent => ({
+  id, taskId: 7, jobId: 1, attempt: 0, at: id, state: "queued", reason: "submitted", machine: null, runId: null, agentReason: null, bookedMemoryMb: null, memoryMb: null,
+  peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null, ...change,
+});
+const withHistory = (history: TaskEvent[]) => {
+  const answers: Record<string, unknown> = { "/api/tasks/7": task({ bookedMemoryMb: 4096 }), "/api/tasks/7/history": history };
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+    String(input) in answers ? new Response(JSON.stringify(answers[String(input)])) : new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
+  renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+};
+
+test("what happened to the task is told in plain words, with the memory and the agent's run", async () => {
+  withHistory([
+    entry(1, {}),
+    entry(2, { state: "pending", reason: "enqueued", machine: "marin-1", runId: 12, agentReason: "similar tasks used 1.5 GB", bookedMemoryMb: 2048 }),
+    entry(3, { state: "running", reason: "started", machine: "marin-1", bookedMemoryMb: 2048, freeMemoryMb: 8192, runningTasks: 3 }),
+    entry(4, { reason: "low_memory", machine: "marin-1", bookedMemoryMb: 2048, memoryMb: 3072, peakMemoryMb: 3584, freeMemoryMb: 512, runningTasks: 1, ranMs: 600_000 }),
+  ]);
+  const [submitted, enqueued, started, stopped] = await screen.findAllByRole("listitem");
+  expect(submitted!.textContent).toContain("Submitted, into the global queue");
+  expect(enqueued!.textContent).toContain("Put in the queue of marin-1");
+  expect(enqueued!.textContent).toContain("2.0 GB booked");
+  expect(enqueued!.textContent).toContain("similar tasks used 1.5 GB");
+  expect(within(enqueued!).getByRole("link", { name: "run #12" }).getAttribute("href")).toBe("/agent/runs/12");
+  expect(started!.textContent).toContain("8.0 GB free on the machine when last measured, 2 other tasks of slaim's there");
+  expect(stopped!.textContent).toContain("Stopped, as marin-1 ran short of memory; back in the global queue");
+  expect(stopped!.textContent).toContain("used 3.0 GB at that moment, used 3.5 GB at most, 2.0 GB booked, 512 MB free on the machine when last measured");
+  expect(stopped!.textContent).not.toContain("other task");
+  expect(screen.queryByText(/not recorded/)).toBeNull();
+  expect(screen.getByText("Memory booked").parentElement!.textContent).toContain("4.0 GB");
+});
+
+test("a task from before its history was kept says so", async () => {
+  withHistory([entry(9, { state: "succeeded", reason: "exited", machine: "marin-1", exitCode: 0 })]);
+  expect(await screen.findByText("What happened to it before this was not recorded.")).toBeTruthy();
+  expect(screen.getByText("Exited on marin-1 with code 0")).toBeTruthy();
+});
+
+test("a task without any history says so", async () => {
+  withHistory([]);
+  expect(await screen.findByText(/it is from before slaim kept this/)).toBeTruthy();
 });

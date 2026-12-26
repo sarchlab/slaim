@@ -7,6 +7,7 @@ import { CopyBlock, Fact, QueryError, StateChip } from "../components/bits.tsx";
 import { CancelTask } from "../components/CancelTask.tsx";
 import { useIsNarrow } from "../components/DataTable.tsx";
 import { DownloadButton, FileList } from "../components/FileList.tsx";
+import { TaskHistory } from "../components/TaskHistory.tsx";
 import { resources, size, when } from "../format.ts";
 
 const PREVIEW_BYTES = 64 * 1024;
@@ -67,6 +68,7 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <Fact label="Attempt" value={task.attempt} />
         <Fact label="Exit code" value={task.exitCode ?? "none"} />
         <Fact label="Declared" value={resources(task)} />
+        {task.bookedMemoryMb !== null && <Fact label="Memory booked" value={size(task.bookedMemoryMb)} />}
         <Fact label="Peak memory" value={task.peakMemoryMb == null ? "not measured" : size(task.peakMemoryMb)} />
         <Fact label="Started" value={when(task.startedAt) || "not yet"} />
         <Fact label="Finished" value={when(task.finishedAt) || "not yet"} />
@@ -75,6 +77,7 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <Title order={5} mb={4}>Command</Title>
         <CopyBlock value={task.command} label="Copy command" />
       </div>
+      <TaskHistory task={task} />
       {task.stderrTail && (
         <div>
           <Title order={5} mb={4}>End of stderr</Title>
@@ -109,7 +112,7 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
 }
 
 /**
- * One task: its facts, its stdout and stderr, and its output files.
+ * One task: its facts, what happened to it, its stdout and stderr, and its output files.
  * An address can name a task of any job; it can be cancelled here only if it
  * is one of the job `cancelFor` (null: none).
  */

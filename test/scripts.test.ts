@@ -150,6 +150,10 @@ describe("worker scripts on this machine", () => {
     const first = (await executor.poll(here, ["8-0", "9-0"], [])).tasks;
     expect(first.get("8-0")!.state).toBe("running");
     expect(first.get("9-0")).toEqual({ state: "gone", peakMemoryMb: null });
+    // What it uses now is told as well, of all its processes together.
+    const now = await until(executor, "8-0", (s) => s.state !== "running" || (s.memoryMb ?? 0) > 35);
+    if (now.state !== "running") throw new Error("it was not seen to use its memory");
+    expect(now.memoryMb).toBeLessThan(500);
     const done = await until(executor, "8-0", (s) => s.state === "exited");
     expect(done).toMatchObject({ state: "exited", exitCode: 0 });
     expect(done.peakMemoryMb).toBeGreaterThan(35);
