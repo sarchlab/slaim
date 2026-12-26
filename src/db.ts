@@ -628,12 +628,12 @@ export interface MachineQueue {
   jobs: QueuedJob[];
 }
 
-/** Tasks of one job that follow each other in a machine's queue; what they declare is the most of any of them. */
+/** Tasks of one job that follow each other in a machine's queue and need the same: each of them this much. */
 export interface QueueRun extends QueuedJob {
   firstIndex: number;
   lastIndex: number;
   cores: number;
-  /** What is booked for each, at most. */
+  /** What is booked for each. */
   bookedMemoryMb: number;
   gpus: number;
   diskMb: number;
@@ -1945,13 +1945,14 @@ export class Store {
 
   /**
    * A machine's queue in its order, as runs of tasks of one job whose indices
-   * follow each other without a gap: at most `limit` runs, from the first task after queue
-   * position `after` (from the start if not given). `tasks` counts the whole
-   * queue, `tasksNotShown` the tasks after the runs; `next`, if there are any,
-   * is the position to go on from. Positions stay with their tasks and are
-   * never handed out twice: a later call shows tasks added or moved to the end
-   * meanwhile, but not those moved to the front, and no longer those that
-   * left the queue.
+   * follow each other without a gap and that need the same, so that what is
+   * said of a run holds for each of its tasks: at most `limit` runs, from the
+   * first task after queue position `after` (from the start if not given).
+   * `tasks` counts the whole queue, `tasksNotShown` the tasks after the runs;
+   * `next`, if there are any, is the position to go on from. Positions stay
+   * with their tasks and are never handed out twice: a later call shows tasks
+   * added or moved to the end meanwhile, but not those moved to the front,
+   * and no longer those that left the queue.
    */
   queueOrder(machine: string, limit: number, after?: number): { tasks: number; runs: QueueRun[]; tasksNotShown: number; next: number | null } {
     const runs: QueueRun[] = [];
@@ -1962,15 +1963,13 @@ export class Store {
       machine, after ?? Number.MIN_SAFE_INTEGER,
     )) {
       const run = runs.at(-1);
+      const continues = run?.jobId === t.jobId && t.idx === run.lastIndex + 1
+        && t.cores === run.cores && t.bookedMemoryMb === run.bookedMemoryMb && t.gpus === run.gpus && t.diskMb === run.diskMb;
       if (tasksNotShown) {
         tasksNotShown++;
-      } else if (run?.jobId === t.jobId && t.idx === run.lastIndex + 1) {
+      } else if (continues) {
         run.tasks++;
         run.lastIndex = t.idx;
-        run.cores = Math.max(run.cores, t.cores);
-        run.bookedMemoryMb = Math.max(run.bookedMemoryMb, t.bookedMemoryMb);
-        run.gpus = Math.max(run.gpus, t.gpus);
-        run.diskMb = Math.max(run.diskMb, t.diskMb);
         run.since = Math.min(run.since, t.enqueuedAt);
         next = t.queuePos;
       } else if (runs.length < limit) {

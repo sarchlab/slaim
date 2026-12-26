@@ -222,7 +222,10 @@ only to hardware safety.
   is only its owner's guess. The dispatcher learns nothing by itself and goes
   by the booking alone. The agent sees the measured peaks of each job, by
   program, and how many of its tasks exceeded their declaration or were
-  stopped; of each machine what is booked and what is measured free.
+  stopped; of each machine what is booked and what is measured free. Where
+  nothing tells the tasks that need much from the others, it books somewhat
+  above what most used, not the highest peak for all: a stop costs less than
+  memory that lies idle.
 - A share of each machine's memory, the **reserve** (a tenth), is kept free: no
   booking may exceed what is left of the machine without it, and no task starts
   into it by the last measurement.

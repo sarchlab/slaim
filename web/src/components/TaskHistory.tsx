@@ -41,8 +41,8 @@ const Muted = ({ children }: { children: ReactNode }) => <Text size="xs" c="dimm
 
 /** All that happened to a task, oldest first: how it came to a machine, and why it left one. */
 export function TaskHistory({ task }: { task: Task }) {
-  // It is only added to when the task changes, which these tell.
-  const history = useApiQuery<TaskEvent[]>(`/api/tasks/${task.id}/history`, { poll: POLL.never, scope: [task.attempt, task.state, task.enqueuedAt ?? 0] });
+  // Polled itself, as a task can leave its state and come back to it between two looks at the task. Its end is its last entry.
+  const history = useApiQuery<TaskEvent[]>(`/api/tasks/${task.id}/history`, { poll: task.finishedAt === null ? POLL.live : POLL.never, scope: [task.state] });
   const events = history.data;
   return (
     <div>

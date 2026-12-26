@@ -92,6 +92,22 @@ test("what happened to the task is told in plain words, with the memory and the 
   expect(screen.getByText("Memory booked").parentElement!.textContent).toContain("4.0 GB");
 });
 
+test("the history of an unfinished task is looked at again, also if the task itself seems unchanged", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const history = [entry(1, {})];
+    const answers: Record<string, unknown> = { "/api/tasks/7": task({ state: "queued", machine: null }), "/api/tasks/7/history": history };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => new Response(JSON.stringify(answers[String(input)] ?? []), { status: 200 }));
+    renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+    expect(await screen.findAllByRole("listitem")).toHaveLength(1);
+    history.push(entry(2, { state: "pending", reason: "enqueued", machine: "marin-1" }), entry(3, { reason: "dequeued", machine: "marin-1" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a task from before its history was kept says so", async () => {
   withHistory([entry(9, { state: "succeeded", reason: "exited", machine: "marin-1", exitCode: 0 })]);
   expect(await screen.findByText("What happened to it before this was not recorded.")).toBeTruthy();

@@ -209,10 +209,10 @@ function concernedJob(store: Store, j: JobSummary, about: Concerned) {
   return { ...jobState(store, j), name: LEFT_OUT, intent: LEFT_OUT };
 }
 
-/** What tasks may use of a machine at most: its size with its caps, without the memory that is kept free, and its free disk of the moment. */
+/** What tasks may use of a machine at most: its size with its caps, without the memory that is kept free, and its free disk of the moment. Rounded down, so that a task may need all that is told. */
 const size = (store: Store, m: Machine) => {
   const l = limits(m, store.getParams());
-  return { cores: l.cores, memoryMb: Math.round(l.memoryMb), gpus: l.gpus, freeDiskMb: Math.round(l.diskMb) };
+  return { cores: l.cores, memoryMb: Math.floor(l.memoryMb), gpus: l.gpus, freeDiskMb: Math.floor(l.diskMb) };
 };
 
 const wakeupState = (w: { id: number; at: number; repeat: Repeat | null; note: string; reason: string }) => ({
@@ -589,7 +589,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_machine: tool({
-      description: `One machine's queue in its order, as runs of tasks of one job that follow each other (their indices, what each needs at most, since when they wait, and what keeps them from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor they start with the next pass of the dispatcher, if the machine takes tasks (startsTasks). roomNow is what a task may need at most to start now. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
+      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
       inputSchema: z.object({
         machine: z.string(),
         after: z.number().int().optional().describe("Go on from an earlier answer: its next."),
@@ -604,7 +604,8 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const room = rooms(input).get(name)!;
         const { unbooked, measured } = room;
         const waitsFor = (r: (typeof runs)[number]) => obstacles({ cores: r.cores, memoryMb: r.bookedMemoryMb, gpus: r.gpus, diskMb: r.diskMb }, room);
-        const least = (...of: number[]) => Math.max(0, Math.round(Math.min(...of) * 100) / 100);
+        // Rounded down, to hundredths of a core.
+        const least = (...of: number[]) => Math.max(0, Math.floor(Math.min(...of) * 100) / 100);
         return {
           machine: name,
           status: m.draining ? "draining" : m.status,
@@ -612,7 +613,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           ...size(store, m),
           measuredLoad: m.load1,
           measuredFreeMemoryMb: mb(m.freeMemoryMb),
-          roomNow: { cores: least(unbooked.cores, measured.cores), memoryMb: mb(least(unbooked.memoryMb, measured.memoryMb)), gpus: least(unbooked.gpus) },
+          roomNow: { cores: least(unbooked.cores, measured.cores), memoryMb: Math.floor(least(unbooked.memoryMb, measured.memoryMb)), gpus: least(unbooked.gpus) },
           queuedTasks: tasks,
           queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),

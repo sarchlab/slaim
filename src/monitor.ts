@@ -66,8 +66,13 @@ export class Monitor {
   private stopped = false;
   /** The poll of a machine in progress, and the one that follows it if any was requested meanwhile; by machine id. */
   private polls = new Map<number, { current: Promise<void>; next: Promise<void> | null }>();
-  /** From when on a measurement shows a machine without the attempts killed there last, by machine id. */
+  /**
+   * From when on a measurement shows a machine without the attempts killed
+   * there last, by machine id. Of the others only this monitor's own time is
+   * known: one before it, until the head restarted, may have killed there last.
+   */
   private killsSettle = new Map<number, number>();
+  private readonly earlierKillsSettle = Date.now() + KILL_SETTLES_MS;
   /** The scheduling pass that is due, if any: when, and what resolves once it has run or the monitor has stopped. */
   private due: (ReturnType<typeof newPass> & { timer?: NodeJS.Timeout }) | null = null;
   /** The earliest time for the next pass. */
@@ -349,6 +354,8 @@ export class Monitor {
       if (!status || task.state !== "running" || task.attempt !== before.attempt) continue;
       if (status.state === "gone") {
         this.store.transaction(() => {
+          // First, for the task's history: its system may have killed it for the memory it used.
+          if (status.peakMemoryMb !== null) this.store.recordTaskPeak(task.id, status.peakMemoryMb);
           this.store.loseTask(task, "process_gone", { kill: false });
           this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         });
@@ -370,7 +377,7 @@ export class Monitor {
         });
       }
     }
-    if (issuedAt >= (this.killsSettle.get(machine.id) ?? 0)) this.relieve(machine, result.freeMemoryMb, running);
+    if (issuedAt >= (this.killsSettle.get(machine.id) ?? this.earlierKillsSettle)) this.relieve(machine, result.freeMemoryMb, running);
     await this.recover(machine);
   }
 

@@ -85,10 +85,11 @@ describe("the memory booked for a task", () => {
     await c.addMachine("m1");
     await c.addMachine("capped", {}, { capMemoryMb: 4000 });
     const id = await submit(c, 3, { resources: { cores: 1, memoryMb: 15_000 } });
-    const refused = { ok: false, error: expect.stringContaining("more than m1 has for tasks: 8 cores, 14746 MB of memory") };
+    const refused = { ok: false, error: expect.stringContaining("more than m1 has for tasks: 8 cores, 14745 MB of memory") };
     expect(await book(c, id)).toMatchObject(refused); // what they declare
     expect(await book(c, id, 14_746)).toMatchObject({ ...refused, error: expect.stringContaining("with 14746 MB booked for each") });
-    expect(await book(c, id, 14_745, 1)).toMatchObject({ ok: true, tasks: 1 });
+    const { memoryMb } = (snapshot(c.slaim.store) as any).machines.find((m: any) => m.name === "m1");
+    expect(await book(c, id, memoryMb, 1)).toMatchObject({ ok: true, tasks: 1, bookedMemoryMb: 14_745 }); // all that the agent is told of
     expect(await book(c, id, 4001, 1, "capped")).toMatchObject({ ok: false });
     expect(await book(c, id, 4000, 1, "capped")).toMatchObject({ ok: true, tasks: 1 });
     // An admin who wants less kept free gets more room.
@@ -179,6 +180,20 @@ describe("a machine that runs short of memory", () => {
     expect(worker.killed).toEqual([dir("3-0"), dir("2-0")]);
   });
 
+  it("has none stopped right after a restart of the head, which may have killed one just before", async () => {
+    const { c, worker } = await cluster(3000, 3000, 3000);
+    worker.freeMemoryMb = 600;
+    await poll(c); // stops one and delivers the kill
+    await c.slaim.stop();
+    const again = testCluster({ dataDir: c.dataDir, executor: c.executor });
+    pass(7);
+    await poll(again);
+    expect(places(again)).toEqual(["running m1", "running m1", "queued"]);
+    pass(1);
+    await poll(again);
+    expect(places(again)).toEqual(["running m1", "queued", "queued"]);
+  });
+
   it("waits likewise for what a cancelled task leaves", async () => {
     const { c, worker } = await cluster(3000, 3000);
     worker.freeMemoryMb = 600;
@@ -213,6 +228,18 @@ describe("a machine that runs short of memory", () => {
 });
 
 describe("a task's history", () => {
+  it("has the last peak of a task whose process vanished, as when its system killed it for its memory", async () => {
+    const c = testCluster();
+    await c.addMachine("m1");
+    await submit(c, 1);
+    await book(c, 1, 2000);
+    c.executor.use(dir("1-0"), 1500);
+    await c.tick();
+    c.executor.task(dir("1-0"))!.status = { state: "gone", peakMemoryMb: 15_000 };
+    await c.tick();
+    expect(c.slaim.store.taskHistory(1).at(-1)).toMatchObject({ reason: "process_gone", attempt: 0, bookedMemoryMb: 2000, peakMemoryMb: 15_000 });
+  });
+
   it("has each change of its state, with what was known then", async () => {
     const c = testCluster();
     await c.addMachine("m1");
@@ -303,7 +330,7 @@ describe("what the policy agent is shown of memory", () => {
     c.executor.workers.get("m1")!.freeMemoryMb = 9999.6;
     await c.tick();
     const state = snapshot(c.slaim.store) as any;
-    expect(state.machines[0]).toMatchObject({ memoryMb: 14746, bookedMemoryMb: 6500, measuredFreeMemoryMb: 10000 });
+    expect(state.machines[0]).toMatchObject({ memoryMb: 14745, bookedMemoryMb: 6500, measuredFreeMemoryMb: 10000 });
     const used = { measured: 1, medianMb: 1500, highestMb: 1500, aboveDeclared: 1, highestOfRunningMb: 3500 };
     expect(state.activeJobs[0].memoryUsed).toEqual(used);
     expect(state).not.toHaveProperty("tasksSentBack");
@@ -341,6 +368,22 @@ describe("what the policy agent is shown of memory", () => {
     const drained = await tools(c)("query_machine", { machine: "m1" });
     expect(drained.startsTasks).toBe(false);
     expect(drained.queue.map((r: any) => r.waitsFor)).toEqual([undefined, undefined]);
+  });
+
+  it("tells tasks of one job apart that need different things, and rounds the room down", async () => {
+    const c = testCluster();
+    await c.addMachine("m1", { cores: 4 });
+    const sizes = [{ cores: 1, memoryMb: 12_000 }, { cores: 4, memoryMb: 100 }, { cores: 1, memoryMb: 100 }, { cores: 1, memoryMb: 100 }];
+    await submit(c, 0, { tasks: [{ command: "./first", resources: { cores: 1.5, memoryMb: 4000 } }, ...sizes.map((resources, i) => ({ command: `./x ${i}`, resources }))] });
+    await book(c, 1, undefined, 1);
+    c.slaim.store.enqueue({ machine: "m1", jobId: 1, count: 10, fit: { cores: 9, memoryMb: 99_999, gpus: 0, diskMb: 9 } }); // no pass follows
+    const { queue, roomNow } = await tools(c)("query_machine", { machine: "m1" });
+    expect(roomNow).toEqual({ cores: 2.5, memoryMb: 10_745, gpus: 0 }); // 14745.6 - 4000
+    expect(queue.map((r: any) => [r.firstIndex, r.lastIndex, r.cores, r.bookedMemoryMb, r.waitsFor])).toEqual([
+      [1, 1, 1, 12_000, ["memory_booked", "free_memory"]],
+      [2, 2, 4, 100, ["cores_booked", "load"]],
+      [3, 4, 1, 100, undefined],
+    ]);
   });
 
   it("is the history of tasks that wait again after they left a machine, those with memory trouble first, and the others counted", async () => {

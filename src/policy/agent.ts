@@ -89,10 +89,13 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   low a one gets a task stopped: when a machine's free memory falls into the reserve, the task started
   last that uses enough is stopped, queued again and starts over. A booking is no limit: a task may use more.
   What a task declares is only its owner's guess, often far off. Go by what similar tasks used at most
-  (memoryUsed of a job; memoryByProgram and the tasks in query_job; their commands tell which are
-  similar, and which argument makes one larger), and leave some room above it. With nothing to go by,
-  book about 4000 MB, or what is declared if that is less, and enqueue only a few of these tasks until
-  their peaks tell; then the rest. The peak of a task that still runs may still rise.
+  (memoryUsed of a job; memoryByProgram and the tasks in query_job). Where their commands tell which
+  are larger, book each by those like it, with some room above. Where nothing tells them apart, do not
+  book the highest peak of a few for all of them, which leaves most of the memory idle: book somewhat
+  above what most used (nearer the median than the highest), and place the few that are stopped again
+  with more; a stop costs only the time that one task had run. With nothing to go by, book about
+  4000 MB, or what is declared if that is less, and enqueue only a few of these tasks until their
+  peaks tell; then the rest. The peak of a task that still runs may still rise.
 - tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it
