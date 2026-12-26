@@ -11,6 +11,7 @@ import { runAgent } from "./policy/agent.ts";
 import { ChatGPT } from "./policy/chatgpt.ts";
 import { PolicyEngine, SOON_MS, type AgentRunner, type Gaps } from "./policy/engine.ts";
 import { agentModel, modelName } from "./policy/model.ts";
+import { costOf, pricesOf } from "./policy/prices.ts";
 import { redactor, type Redact } from "./policy/redact.ts";
 import { Settings, type ModelSettings } from "./settings.ts";
 import { machineUse } from "./views.ts";
@@ -68,9 +69,10 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     const redact = currentRedactor();
     return settings.agentModels().map((m) => {
       const languageModel = model(m);
+      const prices = pricesOf(m);
       const run: AgentRunner = (events, signal) =>
         runAgent(store, events, {
-          model: languageModel, provider: m.provider, modelName: modelName(m), maxSteps, wakeMinutes, redact, signal,
+          model: languageModel, provider: m.provider, modelName: modelName(m), cost: (usage) => costOf(usage, prices), maxSteps, wakeMinutes, redact, signal,
           hooks: {
             emit: (e) => policy.emit(e),
             queuesChanged: () => void monitor.requestSchedule(),

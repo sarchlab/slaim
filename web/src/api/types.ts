@@ -443,6 +443,8 @@ export interface AgentRun {
   /** The part of the input that was written to the cache. */
   cacheWriteTokens: number | null;
   outputTokens: number | null;
+  /** What the tokens cost at the API's prices of then, in US dollars; null unless it is known of every step. A ChatGPT subscription is not charged for each run. */
+  costUsd: number | null;
   changes: AgentChange[];
 }
 
@@ -468,6 +470,7 @@ export interface AgentStep {
   cachedInputTokens: number | null;
   cacheWriteTokens: number | null;
   outputTokens: number | null;
+  costUsd: number | null;
 }
 
 /** `GET /api/agent/runs/:id`: everything that is on record about a run. */
@@ -525,6 +528,8 @@ export interface AgentModel {
   provider: "openai" | "anthropic" | "chatgpt";
   model?: string | undefined;
   baseURL?: string | undefined;
+  /** In US dollars per million tokens. Without them slaim goes by OpenAI's list prices, if it knows them. */
+  prices?: { input: number; cachedInput?: number | undefined; cacheWrite?: number | undefined; output: number } | undefined;
   /** The ID of its ChatGPT account, if it is on a subscription. */
   account?: string | undefined;
   /** The API key is write-only: the server says only how it ends. Null for a ChatGPT subscription, which has none; the others always have one. */

@@ -2,6 +2,7 @@ import { generateText, isStepCount, type ContentPart, type LanguageModel, type T
 import { UNFINISHED_STATES, type AgentEvent, type AgentLogEntry, type AgentToolCall, type Store } from "../db.ts";
 import { isCount, type PolicyEvent } from "./events.ts";
 import { modelError } from "./model.ts";
+import type { Usage } from "./prices.ts";
 import type { Redact } from "./redact.ts";
 import { LEFT_OUT, agentTools, concernedWith, noteKey, stepEnded, localTime, sessionState, snapshot, type AgentHooks, type Concerned } from "./tools.ts";
 
@@ -276,6 +277,8 @@ export interface AgentOptions {
   /** For the record. */
   provider: string;
   modelName: string;
+  /** What a step costs; null if that cannot be told. */
+  cost: (usage: Usage) => number | null;
   maxSteps: number;
   /** How often tasks that finish wake it, for the prompt: see the setting. */
   wakeMinutes: number;
@@ -293,7 +296,7 @@ export interface AgentOptions {
  * Returns whether it succeeded; only then are the events handled.
  */
 export async function runAgent(store: Store, events: AgentEvent[], options: AgentOptions): Promise<boolean> {
-  const { model, provider, modelName, maxSteps, wakeMinutes, redact, signal, hooks } = options;
+  const { model, provider, modelName, cost, maxSteps, wakeMinutes, redact, signal, hooks } = options;
   const about = concerned(store, events);
   // The model gets what is recorded: a key someone pasted into a session must not reach another provider.
   const given = { instructions: redact(INSTRUCTIONS), prompt: redact(prompt(store, events, about, wakeMinutes)) };
@@ -320,15 +323,19 @@ export async function runAgent(store: Store, events: AgentEvent[], options: Agen
           stepEnded(about);
           if (signal.aborted) return;
           try {
+            const used: Usage = {
+              inputTokens: usage.inputTokens ?? null,
+              cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? null,
+              cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
+              outputTokens: usage.outputTokens ?? null,
+            };
             store.addAgentStep(runId, {
               step: ++steps,
               reasoning: redact(reasoningText || null),
               text: redact(text),
               toolCalls: toolCalls(content, tools, redact),
-              inputTokens: usage.inputTokens ?? null,
-              cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? null,
-              cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
-              outputTokens: usage.outputTokens ?? null,
+              ...used,
+              costUsd: cost(used),
             });
           } catch (e) {
             unrecorded = e; // the SDK ignores what a callback throws

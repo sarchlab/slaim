@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Store } from "./db.ts";
+import type { Prices } from "./policy/prices.ts";
 
 /**
  * The settings admins edit in the Admin console. They live in the database
@@ -24,6 +25,9 @@ export const workDirSchema = z
 const API_KEY = /^[!#-&(-[\]-~]{8,}$/;
 
 const modelName = z.string({ error: ({ input }) => (input === undefined ? "a model is required for this provider" : undefined) }).min(1);
+const price = z.number().nonnegative();
+/** What the provider charges, in US dollars per million tokens. Without it slaim goes by OpenAI's list prices, as far as it knows them (see policy/prices.ts). */
+const prices = z.strictObject({ input: price, cachedInput: price.optional(), cacheWrite: price.optional(), output: price }).optional();
 /** What only a provider that is paid with a key has. */
 const keyed = {
   /** Another server that speaks the provider's API, e.g. an OpenAI-compatible one. */
@@ -36,10 +40,10 @@ const keyed = {
 /** Where a model for the policy agent is and how to reach it. */
 const modelSchema = z.discriminatedUnion("provider", [
   /** `model` defaults to gpt-6.2-sol. */
-  z.strictObject({ provider: z.literal("openai"), model: modelName.optional(), ...keyed }),
-  z.strictObject({ provider: z.literal("anthropic"), model: modelName, ...keyed }),
+  z.strictObject({ provider: z.literal("openai"), model: modelName.optional(), prices, ...keyed }),
+  z.strictObject({ provider: z.literal("anthropic"), model: modelName, prices, ...keyed }),
   /** OpenAI's API, paid from the subscription of a ChatGPT account that somebody signed in to: `account` is its ID (see policy/chatgpt.ts). Its tokens go to OpenAI only. */
-  z.strictObject({ provider: z.literal("chatgpt"), model: modelName.optional(), account: z.string() }),
+  z.strictObject({ provider: z.literal("chatgpt"), model: modelName.optional(), prices, account: z.string() }),
 ]);
 export type ModelSettings = z.infer<typeof modelSchema>;
 /** One of the policy agent's models. The `id` is not used again, so that a page from before a change never means another model. */
@@ -90,6 +94,7 @@ export interface AgentModelView {
   provider: AgentModel["provider"];
   model?: string | undefined;
   baseURL?: string | undefined;
+  prices?: Prices | undefined;
   /** The ID of its ChatGPT account, if it is on a subscription. */
   account?: string | undefined;
   /** Null for a ChatGPT subscription, which has no key; the others always have one. */

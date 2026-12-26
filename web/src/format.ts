@@ -44,6 +44,9 @@ export const count = (n: number): string => Math.round(n).toLocaleString("en-US"
 /** An amount of cores, which may be a fraction: "0.25", "1,234.5". Counts of tasks or machines use `count`. */
 export const cores = (n: number): string => (Math.round(n * 100) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 });
 
+/** What something costs: "$0.052", and with cents only from a dollar on. */
+export const usd = (n: number): string => (n > 0 && n < 0.001 ? "<$0.001" : `$${n.toFixed(n < 1 ? 3 : 2)}`);
+
 /** A length of time, roughly: 45 s, 12 min, 3 h, 2 d; "3.5 h" below ten hours. */
 export function duration(ms: number): string {
   const s = ms / 1000;

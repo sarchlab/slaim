@@ -1,4 +1,4 @@
-import { ActionIcon, Box, Button, Group, NativeSelect, PasswordInput, SimpleGrid, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Box, Button, Group, Input, NativeSelect, PasswordInput, SimpleGrid, Stack, Text, TextInput } from "@mantine/core";
 import { IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,6 +17,11 @@ const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 
 const STOPS =
   "The policy agent stops: a run in progress is stopped, and it starts no more. The global queue stands still, so new tasks wait there, while tasks already in machines' queues still start. Sessions and intents get no answer until it has a model again.";
+
+/** The fields for a model's prices, in US dollars per million tokens. */
+const PRICES = { input: "Input", cachedInput: "Cached input", cacheWrite: "Written to the cache", output: "Output" };
+type PriceName = keyof typeof PRICES;
+const PRICE_NAMES = Object.keys(PRICES) as PriceName[];
 
 /** A change of the list. The server answers with the settings as they are then, which show at once. */
 function useChange<TArgs = void>(run: (args: TArgs) => Promise<Settings>, success: string, changes: string[]) {
@@ -147,6 +152,7 @@ function Entry({ model, place, account, signIn, alsoAt, changes, removing, onNot
         <Box miw={0} style={{ overflowWrap: "anywhere" }}>
           <Text fw={600}>{place}. {name}</Text>
           {model.apiKeyHint !== null && <Text size="sm" c="dimmed">API key {model.apiKeyHint}{model.baseURL && `, at ${model.baseURL}`}</Text>}
+          {model.prices && <Text size="sm" c="dimmed">Per million tokens: {PRICE_NAMES.filter((p) => model.prices![p] !== undefined).map((p) => `${PRICES[p].toLowerCase()} $${model.prices![p]}`).join(", ")}</Text>}
         </Box>
         <Group gap={6} wrap="nowrap">
           <ActionIcon variant="default" size="lg" aria-label={`Move model ${place} up`} disabled={!onUp || moving} onClick={() => onUp?.()}><IconArrowUp size={18} /></ActionIcon>
@@ -204,6 +210,7 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
     baseURL: saved?.baseURL ?? "",
     apiKey: "",
   });
+  const [prices, setPrices] = useState(() => Object.fromEntries(PRICE_NAMES.map((p) => [p, String(saved?.prices?.[p] ?? "")])) as Record<PriceName, string>);
   const set = (change: Partial<typeof form>) => setForm((current) => ({ ...current, ...change }));
   const save = useChange(
     (body: object) => (saved ? api<Settings>("PUT", `${MODELS}/${saved.id}`, body) : api<Settings>("POST", MODELS, body)),
@@ -211,10 +218,12 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
     changes,
   );
   const subscription = form.provider === "chatgpt";
+  // Text that is no number is for the server to refuse.
+  const given = PRICE_NAMES.filter((p) => prices[p].trim()).map((p) => [p, Number(prices[p])]);
   // What is left out is not set; a key that is left out stays.
   const submit = () =>
     save.mutate(
-      { provider: form.provider, model: form.model.trim() || undefined, ...(subscription ? {} : { baseURL: form.baseURL.trim() || undefined, apiKey: form.apiKey || undefined }) },
+      { provider: form.provider, model: form.model.trim() || undefined, prices: given.length ? Object.fromEntries(given) : undefined, ...(subscription ? {} : { baseURL: form.baseURL.trim() || undefined, apiKey: form.apiKey || undefined }) },
       { onSuccess: onClose },
     );
   const hint = saved?.apiKeyHint;
@@ -265,6 +274,21 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
             </>
           )}
         </SimpleGrid>
+        {!signsIn && (
+          <Input.Wrapper
+            component="fieldset"
+            labelElement="div"
+            label="Prices"
+            description={`In US dollars per million tokens, to show what each run costs. Leave them empty for OpenAI's list prices, which slaim knows for ${DEFAULT_OPENAI_MODEL}.`}
+            w="100%" p={0} m={0} style={{ border: 0, minWidth: 0 }}
+          >
+            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" mt={6}>
+              {PRICE_NAMES.map((p) => (
+                <TextInput key={p} label={PRICES[p]} inputMode="decimal" value={prices[p]} onChange={(e) => { const { value } = e.currentTarget; setPrices((now) => ({ ...now, [p]: value })); }} />
+              ))}
+            </SimpleGrid>
+          </Input.Wrapper>
+        )}
         {signsIn && <AddSubscription accounts={signsIn.signedOut} signIn={signsIn.signIn} changes={changes} onSignedIn={onClose} />}
         <Group gap="xs">
           {!signsIn && <Button type="submit" loading={save.isPending}>{saved ? "Save" : "Add"}</Button>}

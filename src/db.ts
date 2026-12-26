@@ -20,11 +20,12 @@ export const SCHEMA_VERSION = 10;
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
  * The steps of the policy agent did not say how much of their input came from
- * the provider's cache. It is not known of those that are there.
+ * the provider's cache, nor what they cost. It is not known of those that are there.
  */
 const FROM_BEFORE = `
 ALTER TABLE agent_steps ADD COLUMN cachedInputTokens INTEGER;
 ALTER TABLE agent_steps ADD COLUMN cacheWriteTokens INTEGER;
+ALTER TABLE agent_steps ADD COLUMN costUsd REAL;
 `;
 
 /**
@@ -210,6 +211,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, eac
   cachedInputTokens INTEGER,                -- read from the provider's cache
   cacheWriteTokens INTEGER,                 -- written to it
   outputTokens INTEGER,
+  costUsd REAL,                             -- at the prices of that moment; null if it cannot be told
   PRIMARY KEY (runId, step)
 );
 CREATE TABLE IF NOT EXISTS agent_events (   -- what wakes the agent
@@ -558,6 +560,8 @@ export interface AgentRun {
   /** The part of the input that was written to the cache. */
   cacheWriteTokens: number | null;
   outputTokens: number | null;
+  /** What the tokens cost at the API's prices of then, in US dollars; null unless it is known of every step. A ChatGPT subscription is not charged for each run. */
+  costUsd: number | null;
   changes: AgentLogEntry[];
 }
 
@@ -583,6 +587,7 @@ export interface AgentStep {
   cachedInputTokens: number | null;
   cacheWriteTokens: number | null;
   outputTokens: number | null;
+  costUsd: number | null;
 }
 
 /** Everything that is on record about a run. */
@@ -2499,9 +2504,9 @@ export class Store {
 
   addAgentStep(runId: number, step: Omit<AgentStep, "at">): void {
     this.run(
-      "INSERT INTO agent_steps (runId, step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO agent_steps (runId, step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, costUsd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       runId, step.step, Date.now(), step.reasoning, step.text, JSON.stringify(step.toolCalls),
-      step.inputTokens, step.cachedInputTokens, step.cacheWriteTokens, step.outputTokens,
+      step.inputTokens, step.cachedInputTokens, step.cacheWriteTokens, step.outputTokens, step.costUsd,
     );
   }
 
@@ -2588,7 +2593,8 @@ export class Store {
     (SELECT sum(inputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS inputTokens,
     (SELECT sum(cachedInputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cachedInputTokens,
     (SELECT sum(cacheWriteTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cacheWriteTokens,
-    (SELECT sum(outputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS outputTokens`;
+    (SELECT sum(outputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS outputTokens,
+    (SELECT iif(count(*) = count(costUsd), sum(costUsd), NULL) FROM agent_steps WHERE runId = agent_runs.id) AS costUsd`;
 
   private toAgentRun = (r: Row): AgentRun => ({
     ...(r as unknown as Omit<AgentRun, "events" | "changes">),
@@ -2602,7 +2608,7 @@ export class Store {
   getAgentRun(id: number): AgentRunDetail | undefined {
     const r = this.get<Row>(`SELECT ${Store.RUN_COLUMNS}, instructions, prompt FROM agent_runs WHERE id = ?`, id);
     if (!r) return undefined;
-    const steps = this.all<Row>("SELECT step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens FROM agent_steps WHERE runId = ? ORDER BY step", id);
+    const steps = this.all<Row>("SELECT step, at, reasoning, text, toolCalls, inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, costUsd FROM agent_steps WHERE runId = ? ORDER BY step", id);
     return {
       ...(this.toAgentRun(r) as Omit<AgentRunDetail, "steps">),
       steps: steps.map((s) => ({ ...(s as unknown as AgentStep), toolCalls: JSON.parse(s.toolCalls as string) })),

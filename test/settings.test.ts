@@ -165,6 +165,22 @@ describe("the policy agent's models", () => {
     expect(c.slaim.settings.agentModels()).toEqual(before);
   });
 
+  it("may have prices, which are replaced like every other field", async () => {
+    const c = testCluster();
+    await addModel(c, openai);
+    addPlan(c);
+    const prices = { input: 3, cachedInput: 0, output: 12.5 };
+    for (const [id, model] of [[1, { provider: "openai" }], [2, plan]] as const) {
+      const saved = await c.api("admin", "PUT", `${MODELS}/${id}`, { ...model, prices });
+      expect(saved.body.agentModels[id - 1]).toMatchObject({ id, prices });
+      for (const wrong of [{ input: 3 }, { ...prices, input: -1 }, { ...prices, input: null }, { ...prices, input: "3" }, { ...prices, other: 1 }]) {
+        expect((await c.api("admin", "PUT", `${MODELS}/${id}`, { ...model, prices: wrong })).status, JSON.stringify(wrong)).toBe(400);
+      }
+      expect((await list(c))[id - 1].prices).toEqual(prices);
+      expect((await c.api("admin", "PUT", `${MODELS}/${id}`, model)).body.agentModels[id - 1]).not.toHaveProperty("prices");
+    }
+  });
+
   it("lose nothing when two admins change the list at once", async () => {
     const c = testCluster();
     c.slaim.store.upsertUser("carol", true);

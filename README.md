@@ -210,6 +210,12 @@ below). With "OpenAI-compatible API" it is `gpt-6.2-sol` by default; choose
 "Anthropic API" and a model there, or point either of them at a compatible
 server with a base URL. "Test connection" makes one small call to the model.
 
+The Policy agent page shows what each run cost, at the prices of the time it
+ran. For `gpt-6.2-sol` at OpenAI slaim knows the list prices; for any other model,
+and for a server at a base URL, enter them with the model, in US dollars per
+million tokens. Without prices no cost is shown. A run on a ChatGPT subscription shows
+what the API would have charged: the subscription is not charged for each run.
+
 You can add several models and put them in order. The agent tries them **from
 the top down**: when a run fails with one, the next model takes over at once;
 if all fail, it starts again at the top after a pause (see "When runs fail"
@@ -410,7 +416,7 @@ agent off is then the way out, as it is if its model is gone for good.
 Every attempt is on record: the events, the exact instructions and prompt,
 each step with its tool calls and their results, the model's reasoning if
 the provider returns it, token use (of the input, how much came from the
-provider's cache), the changes, and the summary or the
+provider's cache) and its cost, the changes, and the summary or the
 error. The definitions of the tools the model was offered are not in it. All
 users can read the record on the Policy agent page. A job's page links to
 the runs that were woken by an event about the job or changed something
@@ -467,7 +473,7 @@ The data directory holds:
 This version of slaim keeps its database in schema version 10. It converts a
 `slaim.db` of version 9, the one before, when it starts: in place, all of it or
 nothing. Version 10 records how much of the policy agent's input came from the
-provider's cache, which is not known of earlier runs. Everything else stays as it
+provider's cache and what its runs cost, which is not known of earlier runs. Everything else stays as it
 was. The slaim that wrote it cannot open the file any more after that, so copy
 the data directory first, with the head stopped, if you may want to go back. A
 database of any other version is refused and left as it is: start with a new
@@ -481,7 +487,7 @@ The Admin page, for admins only:
 | --- | --- |
 | Users | Who may log in, who is an admin. Nobody can remove or demote themselves; another admin can. |
 | Scheduler | The dispatcher's hardware safety: slow start, memory margin, load factor. Admins only. |
-| Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
+| Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state (5), minutes a job waits before the agent is told (60). |
 | SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` call. |
 | Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |

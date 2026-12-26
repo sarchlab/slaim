@@ -353,7 +353,7 @@ only to hardware safety.
   top. Every run after a success starts at the top. Each attempt learns what
   failed ones before it had changed.
 - **Audit**: of every attempt, what the agent was given (events, exact
-  instructions and prompt), each step (text, tool calls, results, tokens) and
+  instructions and prompt), each step (text, tool calls, results, tokens, cost) and
   what it changed is kept without limit and readable by every user. A run
   blanks out the agent's API keys and ChatGPT tokens, those configured when it started and those
   configured at the moment something is recorded or sent, also in the notes
@@ -365,7 +365,7 @@ only to hardware safety.
   (an intent, a message, a note, a command) can be read by every user.
 - **Models**: a list that admins keep in the admin console: they add models,
   change them, put them in order and remove them. A model has a provider, a
-  name (OpenAI's `gpt-6.2-sol` by default), optionally a base URL, and an API
+  name (OpenAI's `gpt-6.2-sol` by default), optionally a base URL and prices, and an API
   key. The key is write-only (only its last four characters are shown, if it
   has at least 12) and is never read from the environment; a change of the
   provider or base URL needs it again, and it goes only with its model.

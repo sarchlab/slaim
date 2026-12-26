@@ -135,6 +135,24 @@ test("models are added at the end, and the key that was typed never comes back",
   ]);
 });
 
+test("a model's prices are entered with it, shown, and taken away again", async () => {
+  const writes = await agentPage([CLAUDE]);
+  await click("Edit model 1");
+  const edit = async () => within(await screen.findByRole("form", { name: "Model 1" }));
+  await userEvent.type((await edit()).getByLabelText("Input"), "3");
+  await userEvent.type((await edit()).getByLabelText("Cached input"), "0.3");
+  await userEvent.type((await edit()).getByLabelText("Output"), "15");
+  await userEvent.click((await edit()).getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Per million tokens: input $3, cached input $0.3, output $15")).toBeTruthy();
+
+  await click("Edit model 1");
+  for (const name of ["Input", "Cached input", "Output"]) await userEvent.clear((await edit()).getByLabelText(name));
+  await userEvent.click((await edit()).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByText(/Per million tokens/)).toBeNull());
+  const { provider, model, baseURL } = CLAUDE;
+  expect(writes.map((w) => w.body)).toEqual([{ provider, model, baseURL, prices: { input: 3, cachedInput: 0.3, output: 15 } }, { provider, model, baseURL }]);
+});
+
 test("a refused model stays in its form, with the server's reason", async () => {
   await agentPage([], [], () => ({ [`POST ${MODELS}`]: () => json({ error: "an API key is needed" }, 400) }));
   await click("Add model");

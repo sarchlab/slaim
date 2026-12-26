@@ -6,7 +6,7 @@ import type { AgentChange, AgentModel, AgentRunDetail, AgentStep, AgentToolCall,
 import { EventName, PROVIDERS, RunState } from "../components/agent.tsx";
 import { CopyBlock, Fact, Notice, Page, QueryError, Section } from "../components/bits.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { bytes, count, duration, when } from "../format.ts";
+import { bytes, count, duration, usd, when } from "../format.ts";
 
 const pretty = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 const words = (name: string): string => name.replaceAll("_", " ");
@@ -45,7 +45,7 @@ const ToolCall = ({ call }: { call: AgentToolCall }) => (
 const Step = ({ step }: { step: AgentStep }) => (
   <div>
     <Stack gap="xs">
-      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in{step.cachedInputTokens !== null && ` (${count(step.cachedInputTokens)} cached)`}, {tokens(step.outputTokens)} out</span></Text>
+      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in{step.cachedInputTokens !== null && ` (${count(step.cachedInputTokens)} cached)`}, {tokens(step.outputTokens)} out{step.costUsd !== null && `, ${usd(step.costUsd)}`}</span></Text>
       {step.reasoning && <Long name="reasoning" text={step.reasoning} open={false} />}
       {step.text && <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{step.text}</Text>}
       {step.toolCalls.map((call, i) => <ToolCall key={i} call={call} />)}
@@ -78,6 +78,7 @@ export function AgentRunPage({ id }: { id: string }) {
             <Fact label="Tokens in, cached" value={tokens(r.cachedInputTokens)} />
             <Fact label="Tokens in, not cached" value={notCached(r)} />
             <Fact label="Tokens out" value={tokens(r.outputTokens)} />
+            <Fact label={r.provider === "chatgpt" ? "Cost at the API's prices" : "Cost"} value={r.costUsd === null ? "not known" : usd(r.costUsd)} />
           </SimpleGrid>
 
           <Section title="Woken by">

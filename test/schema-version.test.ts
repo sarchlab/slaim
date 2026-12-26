@@ -133,7 +133,7 @@ describe("the database's schema version", () => {
         { command: "./sim 1", state: "running", startedAt: 2000 },
         { command: "./sim 2", state: "queued" },
       ]);
-      const notKnown = { cachedInputTokens: null, cacheWriteTokens: null };
+      const notKnown = { cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };
       expect(store.getAgentRun(1)).toMatchObject({ summary: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown, steps: [{ text: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown }] });
       store.close();
       expect(versionOf(path)).toBe(SCHEMA_VERSION);
@@ -164,6 +164,7 @@ describe("the database's schema version", () => {
       expect(() => new Store(path)).toThrow(/duplicate column name: cacheWriteTokens/);
       expect(versionOf(path)).toBe(9);
       const after = new DatabaseSync(path, { readOnly: true });
+      // Nothing of the steps before it stays.
       expect(after.prepare("SELECT name FROM pragma_table_info('agent_steps') WHERE name LIKE 'cache%'").all()).toEqual([{ name: "cacheWriteTokens" }]);
       after.close();
     });

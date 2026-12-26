@@ -10,13 +10,22 @@ import { AwaitsReply } from "../components/Conversation.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { Pager, useLastPageAtMost } from "../components/marks.tsx";
 import { Withdraw } from "../components/Withdraw.tsx";
-import { count, jobTitle, when } from "../format.ts";
+import { count, jobTitle, usd, when } from "../format.ts";
 import { pageOf, useQueryParams } from "../useQueryParams.ts";
 
 const RUNS = "/api/agent/runs";
 const SESSIONS = "/api/sessions";
 
 const PAGE_SIZE = 20;
+
+/** All of a run's input, and how much of that came from the provider's cache. */
+const TokensIn = ({ run: { inputTokens: all, cachedInputTokens: cached } }: { run: AgentRun }) =>
+  all !== null && (
+    <>
+      {count(all)}
+      {all > 0 && cached !== null && <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>{Math.floor((cached / all) * 100)}% cached</Text>}
+    </>
+  );
 
 /** The agent's runs, newest first; those about one job or session if the address says so (`?job=7`). */
 function Runs() {
@@ -28,7 +37,7 @@ function Runs() {
   const goTo = (p: number) => set({ page: p > 1 ? String(p) : null });
   useLastPageAtMost(page, PAGE_SIZE, runs, goTo);
   return (
-    <Section title="Runs" hint="Every attempt of the agent. Open one to see what it was given, each of its steps, and what it changed.">
+    <Section title="Runs" hint="Every attempt of the agent. Open one to see what it was given, each of its steps, and what it changed. The cost is that of its tokens at the API's prices; a ChatGPT subscription is not charged for each run.">
       {(job || session) && (
         <Group gap={6} className="sub">
           <span>About {[job && `job #${job}`, session && `session #${session}`].filter(Boolean).join(" and ")}</span>
@@ -46,6 +55,8 @@ function Runs() {
           { header: "State", nowrap: true, cell: (r) => <RunState run={r} /> },
           { header: "Outcome", cell: (r) => (r.error ?? r.summary) && <span className="clamp">{r.error ?? r.summary}</span> },
           { header: "Changes", align: "right", cell: (r) => count(r.changes.length) },
+          { header: "Tokens in", align: "right", cell: (r) => <TokensIn run={r} /> },
+          { header: "Cost", align: "right", cell: (r) => r.costUsd !== null && usd(r.costUsd) },
           { header: "Started", nowrap: true, cell: (r) => when(r.startedAt) },
         ]}
         footer={runs.data && <Pager page={page} pageSize={PAGE_SIZE} total={runs.data.total} loading={runs.isPlaceholderData} onChange={goTo} />}
