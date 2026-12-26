@@ -12,6 +12,12 @@ const pretty = (value: unknown): string => (typeof value === "string" ? value : 
 const words = (name: string): string => name.replaceAll("_", " ");
 const tokens = (n: number | null): string => (n === null ? "not told" : count(n));
 
+/** The input that did not come from the provider's cache, and how much of it was put there for the next time. */
+function notCached({ inputTokens, cachedInputTokens, cacheWriteTokens }: AgentRunDetail): string {
+  if (inputTokens === null || cachedInputTokens === null) return tokens(null);
+  return count(inputTokens - cachedInputTokens) + (cacheWriteTokens ? ` (${count(cacheWriteTokens)} written to the cache)` : "");
+}
+
 /** Text of any length: shown if it is short, else behind a button that says how long it is. */
 function Long({ name, text, open: initially = text.length <= 400 }: { name: string; text: string; open?: boolean }) {
   const [open, setOpen] = useState(initially);
@@ -39,7 +45,7 @@ const ToolCall = ({ call }: { call: AgentToolCall }) => (
 const Step = ({ step }: { step: AgentStep }) => (
   <div>
     <Stack gap="xs">
-      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in, {tokens(step.outputTokens)} out</span></Text>
+      <Text size="sm"><b>Step {step.step}</b> <span className="muted">{when(step.at)}, {tokens(step.inputTokens)} tokens in{step.cachedInputTokens !== null && ` (${count(step.cachedInputTokens)} cached)`}, {tokens(step.outputTokens)} out</span></Text>
       {step.reasoning && <Long name="reasoning" text={step.reasoning} open={false} />}
       {step.text && <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{step.text}</Text>}
       {step.toolCalls.map((call, i) => <ToolCall key={i} call={call} />)}
@@ -69,6 +75,8 @@ export function AgentRunPage({ id }: { id: string }) {
             <Fact label="Attempt" value={r.attempt} />
             <Fact label="Model" value={`${r.model} (${PROVIDERS[r.provider as AgentModel["provider"]] ?? r.provider})`} />
             <Fact label="Tokens in" value={tokens(r.inputTokens)} />
+            <Fact label="Tokens in, cached" value={tokens(r.cachedInputTokens)} />
+            <Fact label="Tokens in, not cached" value={notCached(r)} />
             <Fact label="Tokens out" value={tokens(r.outputTokens)} />
           </SimpleGrid>
 

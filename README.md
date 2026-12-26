@@ -409,7 +409,8 @@ agent off is then the way out, as it is if its model is gone for good.
 
 Every attempt is on record: the events, the exact instructions and prompt,
 each step with its tool calls and their results, the model's reasoning if
-the provider returns it, token use, the changes, and the summary or the
+the provider returns it, token use (of the input, how much came from the
+provider's cache), the changes, and the summary or the
 error. The definitions of the tools the model was offered are not in it. All
 users can read the record on the Policy agent page. A job's page links to
 the runs that were woken by an event about the job or changed something
@@ -463,12 +464,11 @@ The data directory holds:
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress. |
 
-This version of slaim keeps its database in schema version 9. It converts a
-`slaim.db` of version 8, the one before, when it starts: in place, all of it or
-nothing. In version 9 each ChatGPT subscription has a sign-in of its own, in place
-of one for all. Whoever is signed in stays so, and the models on the subscription
-go on with that account. If nobody is signed in, those models were passed over;
-they are taken out of the list. Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
+This version of slaim keeps its database in schema version 10. It converts a
+`slaim.db` of version 9, the one before, when it starts: in place, all of it or
+nothing. Version 10 records how much of the policy agent's input came from the
+provider's cache, which is not known of earlier runs. Everything else stays as it
+was. The slaim that wrote it cannot open the file any more after that, so copy
 the data directory first, with the head stopped, if you may want to go back. A
 database of any other version is refused and left as it is: start with a new
 data directory.

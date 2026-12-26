@@ -436,8 +436,12 @@ export interface AgentRun {
   events: PolicyEvent[];
   summary: string | null;
   error: string | null;
-  /** Of all its steps; null if the provider told none. */
+  /** Of all its steps, as are the next three; null if the provider told none. */
   inputTokens: number | null;
+  /** The part of the input that was read from the provider's cache; null also for steps from before this was recorded. */
+  cachedInputTokens: number | null;
+  /** The part of the input that was written to the cache. */
+  cacheWriteTokens: number | null;
   outputTokens: number | null;
   changes: AgentChange[];
 }
@@ -459,7 +463,10 @@ export interface AgentStep {
   reasoning: string | null;
   text: string;
   toolCalls: AgentToolCall[];
+  /** As for the whole run. */
   inputTokens: number | null;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
   outputTokens: number | null;
 }
 

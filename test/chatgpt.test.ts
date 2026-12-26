@@ -865,7 +865,7 @@ describe("a run that is paid from the subscription", () => {
     expect(run).toMatchObject({ error: null, summary: "Done.", provider: "chatgpt", model: "gpt-6.2-sol" });
     const detail = (await c.api("bob", "GET", `/api/agent/runs/${run.id}`)).body;
     expect(detail.steps).toMatchObject([
-      { reasoning: "Let me look.", text: "", toolCalls: [{ tool: "query_state" }, { tool: "query_job" }], inputTokens: 100, outputTokens: 10 },
+      { reasoning: "Let me look.", text: "", toolCalls: [{ tool: "query_state" }, { tool: "query_job" }], inputTokens: 100, cachedInputTokens: 40, cacheWriteTokens: null, outputTokens: 10 },
       { reasoning: "It fits.", text: "I put it on m1.", toolCalls: [{ tool: "enqueue" }] },
       { reasoning: null, text: "Done.", toolCalls: [] },
     ]);

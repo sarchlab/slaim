@@ -326,6 +326,8 @@ export async function runAgent(store: Store, events: AgentEvent[], options: Agen
               text: redact(text),
               toolCalls: toolCalls(content, tools, redact),
               inputTokens: usage.inputTokens ?? null,
+              cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? null,
+              cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
               outputTokens: usage.outputTokens ?? null,
             });
           } catch (e) {

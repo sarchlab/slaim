@@ -335,8 +335,8 @@ describe("the record of a run", () => {
     await c.slaim.policy.idle();
 
     const [listed] = await runs(c);
-    expect(Object.keys(listed).sort()).toEqual(["attempt", "changes", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
-    expect(listed).toMatchObject({ attempt: 1, provider: "openai", model: "some-model", inputTokens: 200, outputTokens: 20 });
+    expect(Object.keys(listed).sort()).toEqual(["attempt", "cacheWriteTokens", "cachedInputTokens", "changes", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
+    expect(listed).toMatchObject({ attempt: 1, provider: "openai", model: "some-model", inputTokens: 200, cachedInputTokens: 60, cacheWriteTokens: 50, outputTokens: 20 });
 
     const run = (await c.api("bob", "GET", "/api/agent/runs/1")).body;
     expect(run).toMatchObject(listed);
@@ -345,7 +345,7 @@ describe("the record of a run", () => {
     expect(run.prompt).toBe((user!.content as { text: string }[])[0]!.text);
     expect(run.steps).toMatchObject([
       {
-        step: 1, text: "", inputTokens: 100, outputTokens: 10, at: expect.any(Number),
+        step: 1, text: "", inputTokens: 100, cachedInputTokens: 30, cacheWriteTokens: 25, outputTokens: 10, at: expect.any(Number),
         toolCalls: [
           { tool: "query_job", input: { jobId: 1 }, output: { job: { id: 1, sessionId: 1 }, conversation: [{ id: 1, from: "alice", text: "urgent" }], tasks: [{ command: "./sim --seed 0" }] } },
           { tool: "enqueue", input: { entries: [{ machine: "m1", jobId: 1, count: 1 }] }, output: { ok: true, results: [{ machine: "m1", jobId: 1, ok: true, tasks: 1 }] } },
