@@ -386,11 +386,15 @@ export class Monitor {
    * memory, before it slows down or its system picks a process to kill. The
    * task is queued again, and the machine is polled at once to kill it. Only
    * one, and none while another attempt is still to be killed there: what that
-   * frees is measured first.
+   * frees is measured first. None either while a task runs there that this poll
+   * did not see, as its start was still on its way: it is among those started
+   * last, and the next poll tells what it uses. That is soon: nothing starts
+   * on a machine this short of memory, and a start that hangs is given up.
    */
   private relieve(machine: Machine, freeMemoryMb: number, running: (Task & MemoryUser)[]): void {
     const shortageMb = reservedMemoryMb(machine, this.store.getParams()) - freeMemoryMb;
     if (shortageMb <= 0 || this.store.pendingKills(machine.name).length > 0) return;
+    if (this.store.runningTasks(machine.name).length > running.length) return;
     const task = taskToStop(running, shortageMb);
     if (!task) return;
     const stopped = this.store.transaction(() => {

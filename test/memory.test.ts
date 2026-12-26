@@ -194,6 +194,30 @@ describe("a machine that runs short of memory", () => {
     expect(places(again)).toEqual(["running m1", "queued", "queued"]);
   });
 
+  it("has none stopped in place of a later one whose start is still on its way", async () => {
+    const { c, worker } = await cluster(3000, 3000);
+    await submit(c, 1);
+    const start = c.executor.startTask.bind(c.executor);
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    // It runs there already, but the head has no answer yet.
+    c.executor.startTask = async (...args) => {
+      const started = await start(...args);
+      await held;
+      return started;
+    };
+    c.enqueue(2, "m1");
+    await vi.waitFor(() => expect(c.executor.task(dir("3-0", 2))).toBeTruthy());
+    c.executor.use(dir("3-0", 2), 4000);
+    worker.freeMemoryMb = 600;
+    await c.slaim.monitor.requestTick();
+    expect([places(c), places(c, 2)]).toEqual([["running m1", "running m1"], ["running m1"]]);
+    answer();
+    await c.slaim.dispatcher.settled();
+    await poll(c);
+    expect([places(c), places(c, 2)]).toEqual([["running m1", "running m1"], ["queued"]]);
+  });
+
   it("waits likewise for what a cancelled task leaves", async () => {
     const { c, worker } = await cluster(3000, 3000);
     worker.freeMemoryMb = 600;
