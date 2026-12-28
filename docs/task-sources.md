@@ -458,12 +458,15 @@ sources". Enter a name, the base address and the token. slaim calls `renew` with
 at once and adds the source only if the answer is right; if not, it says why. From then
 on the page shows:
 
-- when your service last answered, and how many of its runs wait and run;
+- when your service last answered, and how many of its runs wait, run, or have ended and
+  are not reported yet;
 - for each of the three calls, why the last one failed, if it did. **Check now** tries
   again without waiting for a pause to end;
 - **Pause**: slaim takes nothing new, and finishes and reports what it has;
-- **Remove**: slaim cancels what it has and begins no more calls to you. The leases of
-  those runs end.
+- **Remove**: slaim cancels what it has not finished, and begins no more calls to you:
+  what has ended and is not reported yet is never reported. The leases of all those
+  runs end. If you want the results, pause first, and remove the source once no run
+  waits, runs or is still to be reported.
 
 The runs are in a job of that user in slaim, which names the source. What is wrong
 with a single run you find in the report that you get for it: keep its `error`.

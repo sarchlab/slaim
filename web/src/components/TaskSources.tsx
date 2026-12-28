@@ -100,7 +100,7 @@ function Source({ source }: { source: TaskSource }) {
             onClick={() =>
               confirmDestructive({
                 title: `Remove “${name}”?`,
-                message: "What slaim has from it and has not finished is cancelled. The service is not told: slaim does not talk to it again, so it finds out when it hears no more of those runs. To let them finish first, pause it.",
+                message: "What slaim has from it and has not finished is cancelled, and what has ended and is not reported yet is never reported. The service is not told: slaim does not talk to it again, so it finds out when it hears no more of those runs. If it is to get the results, pause it first, and remove it once no run waits, runs or is still to be reported.",
                 confirmLabel: "Remove",
                 onConfirm: () => remove.mutate(),
               })

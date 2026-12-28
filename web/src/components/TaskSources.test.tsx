@@ -85,7 +85,7 @@ test("a source is paused, renamed without its token, and removed after a warning
 
   await userEvent.click(await button("Remove Pool"));
   const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText("What slaim has from it and has not finished is cancelled.", { exact: false })).toBeTruthy();
+  expect(dialog.getByText(/not finished is cancelled, and what has ended and is not reported yet is never reported\..* pause it first, and remove it once no run waits/)).toBeTruthy();
   await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
   expect(await screen.findByText("“Pool” removed")).toBeTruthy();
   expect(writes).toEqual([

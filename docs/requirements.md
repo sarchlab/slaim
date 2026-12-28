@@ -637,7 +637,9 @@ fetches it. The service implements three calls, which
 - slaim asks for **as many runs as it can use**: what fits on the machines now, or as
   many tasks as ended in the last half hour if that is more, less all that waits
   already; but always so many that ten of a source wait, or the agent would not know
-  of them. It asks for none while the source is paused, or the agent is off or fails.
+  of them. Sources that are asked at the same moment are each asked for that much, and
+  what is too much then waits. It asks for none while the source is paused, or the agent
+  is off or fails.
 - The job's **files** are fetched by the head, checked by their SHA-256 and put among
   the job's uploads. They cannot change within a job, nor can anybody upload to it. A run that is not as it should
   be, or whose files cannot be had, is refused, and the source is told why.
