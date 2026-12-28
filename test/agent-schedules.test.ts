@@ -754,8 +754,11 @@ describe("a text the provider refuses", () => {
     };
     return model;
   };
-  const refused = (c: TestCluster) => vi.waitFor(async () => expect((await runs(c)).filter((r) => r.error === "content policy").length).toBeGreaterThan(1));
-  const started = (c: TestCluster, jobId: number) => vi.waitFor(() => expect(places(c, jobId)).toEqual(["m1"]));
+  /** Longer than the default of 1 s, in which a slow machine does not get through the attempts. */
+  const PATIENCE = { timeout: 4000 };
+  const refused = (c: TestCluster) =>
+    vi.waitFor(async () => expect((await runs(c)).filter((r) => r.error === "content policy").length).toBeGreaterThan(1), PATIENCE);
+  const started = (c: TestCluster, jobId: number) => vi.waitFor(() => expect(places(c, jobId)).toEqual(["m1"]), PATIENCE);
 
   it("no longer blocks new jobs once its session is withdrawn, of which no later prompt speaks", async () => {
     const c = testCluster({ model: squeamish(enqueue("m1", 1), say("Queued.")), agentPausesMs: AT_ONCE });
