@@ -592,6 +592,26 @@ describe("tasks on a partition", () => {
     await passed;
     expect(await access()).toMatchObject([{ error: null }, { error: notSeen }]);
   });
+
+  it("say so also after a check that their owner asked for before", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const error = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].error;
+    const { go, spy } = holdChecks(c, "batch");
+    const asked = c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    await pass(c, MINUTE);
+    const notSeen = await error();
+    expect(notSeen).toContain("the compute nodes do not see the work directory");
+    go();
+    expect((await asked).body.clusters[0].partitions[0].error).toBe(notSeen);
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    expect(await error()).toBeNull();
+  });
 });
 
 describe("a cluster whose login node does not answer", () => {

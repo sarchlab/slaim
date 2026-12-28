@@ -151,6 +151,7 @@ export class Partitions {
    */
   private async check(user: string, partitions: Machine[], stillDue = (_: Machine) => true): Promise<void> {
     let refused: string | null = null;
+    const before = new Map(partitions.map((m) => [m.id, this.access(m, user)]));
     for (const m of partitions) {
       const account = this.store.getSlurmAccount(user, addressKey(m));
       if (!account) return;
@@ -159,6 +160,9 @@ export class Partitions {
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
       if (keyIsRefused(m, account, error)) refused = error;
       if (!this.store.isRegistered(m) || !stillDue(m)) continue;
+      // What a task has found out since, no check can see.
+      const now = this.access(m, user);
+      if (now?.error === DIRECTORY_NOT_SEEN(m) && !isDeepStrictEqual(now, before.get(m.id))) continue;
       this.store.transaction(() => {
         const worked = this.store.hasSlurmAccess(m, user);
         this.store.setSlurmAccess(m, user, error);
