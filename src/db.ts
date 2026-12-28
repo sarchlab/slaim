@@ -2295,6 +2295,15 @@ export class Store {
     });
   }
 
+  /** A task goes to Slurm now: that its input files had to be delivered first, or it had to wait for a connection, is no part of the time that it waits there. */
+  recordHandOver(id: number): void {
+    this.transaction(() => {
+      const now = Date.now();
+      this.run("UPDATE tasks SET placedAt = ? WHERE id = ?", now, id);
+      this.run("UPDATE task_events SET at = ?1 WHERE taskId = ?2 AND reason = 'handed_to_slurm' AND attempt = (SELECT attempt FROM tasks WHERE id = ?2)", now, id);
+    });
+  }
+
   /** The worker confirmed that the task's process exists. */
   confirmTaskStart(id: number, at = Date.now()): void {
     this.run("UPDATE tasks SET startedAt = ?, queuePos = NULL WHERE id = ? AND state = 'running' AND startedAt IS NULL", at, id);
@@ -2319,11 +2328,11 @@ export class Store {
 
   /** Slurm's latest starts on a partition after `since`, the last one first. */
   slurmStarts(machine: string, since: number, limit: number): SlurmStart[] {
-    // Those handed over together have the same time of that. Not all starts of a busy week are looked through.
+    // Those that were handed over within the same five minutes, and started within the same five, count as one. Not all starts of a busy week are looked through.
     return this.all<SlurmStart>(
-      `SELECT min(e.at) AS at, e.jobId, count(*) AS tasks, t.cores, e.askedMinutes, e.expectedWaitMs, min(e.waitedMs) AS waitedMs
+      `SELECT min(e.at) AS at, e.jobId, count(*) AS tasks, t.cores, e.askedMinutes, min(e.expectedWaitMs) AS expectedWaitMs, min(e.waitedMs) AS waitedMs
        FROM (SELECT * FROM task_events WHERE machine = ? AND waitedMs IS NOT NULL AND at > ? ORDER BY at DESC LIMIT 1000) e JOIN tasks t ON t.id = e.taskId
-       GROUP BY e.jobId, e.at - e.waitedMs, e.at / 300000, t.cores, e.askedMinutes, e.expectedWaitMs ORDER BY at DESC LIMIT ?`,
+       GROUP BY e.jobId, (e.at - e.waitedMs) / 300000, e.at / 300000, t.cores, e.askedMinutes ORDER BY at DESC LIMIT ?`,
       machine, since, limit,
     );
   }

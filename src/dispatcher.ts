@@ -286,7 +286,11 @@ export class Dispatcher {
           memoryMb: task.bookedMemoryMb!,
           ...(slurm && { minutes: slurm.askedMinutes }),
         },
-        () => !this.paused && current() && takes() && hasRoom(),
+        () => {
+          const goes = !this.paused && current() && takes() && hasRoom();
+          if (goes && machine.slurm) this.store.recordHandOver(task.id);
+          return goes;
+        },
       );
       if (!sent) return putBack();
     } catch (e) {

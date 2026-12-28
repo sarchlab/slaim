@@ -843,6 +843,32 @@ describe("tasks on a partition", () => {
     expect(await task(c, 1)).toMatchObject({ state: "running", machine: "m1", attempt: 1 });
   });
 
+  it("wait in Slurm from when they are sent there, not while their input files are on the way", async () => {
+    const now = Date.now();
+    const c = await withPartition();
+    await connect(c, "alice");
+    const events: string[] = [];
+    c.slaim.policy.emit = (e) => void events.push(e.type);
+    await c.api("alice", "POST", "/api/jobs", job(1, { hold: true, inputs: { data: "data" } }));
+    await c.api("alice", "PUT", "/api/jobs/1/inputs/data", "much of it");
+    await c.api("alice", "POST", "/api/jobs/1/start");
+    let arrive!: () => void;
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    c.login.transfer = () => arrived;
+    c.enqueue(1, "cluster");
+    await vi.waitFor(() => expect(c.login.transfers).toBe(1));
+    vi.setSystemTime(now + 50 * MINUTE);
+    arrive();
+    await c.slaim.dispatcher.settled();
+    await pass(c, 20 * MINUTE);
+    expect(events).not.toContain("job_waiting_long");
+    c.executor.run(dir("1-0"), "node7", 21 * MINUTE); // by the next poll
+    await pass(c, MINUTE);
+    const [handedOver, started] = (await c.api("alice", "GET", "/api/tasks/1/history")).body.slice(-2);
+    expect(handedOver).toMatchObject({ reason: "handed_to_slurm", at: now + 50 * MINUTE });
+    expect(started).toMatchObject({ reason: "started", at: now + 50 * MINUTE, waitedMs: 0 });
+  });
+
   it("make their job one that waits long if they wait long in Slurm, once in each such time", async () => {
     const c = await withPartition({}, {}, { monitor: { longWaitMinutes: 60 } });
     await connect(c, "alice");
@@ -1177,6 +1203,12 @@ describe("the policy agent", () => {
     const starts = () => snapshot(c.slaim.store).machines[0]!.slurm!.latestStarts;
     expect(snapshot(c.slaim.store).machines[0]!.slurm).not.toHaveProperty("latestStarts");
     let last = 0;
+    // It begins with the five minutes that count as one time. Each task is begun with, and sent, a moment after the one before.
+    vi.setSystemTime(Math.ceil(Date.now() / (5 * MINUTE)) * 5 * MINUTE);
+    const [begin, send] = [c.slaim.store.startTask.bind(c.slaim.store), c.executor.startTask.bind(c.executor)];
+    const moment = () => vi.setSystemTime(Date.now() + 100);
+    vi.spyOn(c.slaim.store, "startTask").mockImplementation((...args) => (moment(), begin(...args)));
+    vi.spyOn(c.executor, "startTask").mockImplementation((...args) => (moment(), send(...args)));
     /** A job of so many tasks is handed over, and Slurm starts them after so many minutes. */
     const go = async (minutes: number[], more = {}) => {
       const { id } = (await c.api("alice", "POST", "/api/jobs", job(minutes.length, more))).body;
@@ -1193,9 +1225,9 @@ describe("the policy agent", () => {
     const first = await go([2, 2, 2, 20], { resources: { cores: 2.5, memoryMb: 100 }, estimateMinutes: 30 });
     size.hourStartsAt = Date.now() + 95 * MINUTE;
     await pass(c, 5 * MINUTE); // it is probed again
-    const second = await go([1], { estimateMinutes: 30 });
+    const second = await go([1, 1], { estimateMinutes: 30 });
     expect(starts()).toMatchObject([
-      { jobId: second, tasks: 1, cores: 1, askedMinutes: 90, waitedMinutes: 1, expectedWaitMinutes: 90 },
+      { jobId: second, tasks: 2, cores: 1, askedMinutes: 90, waitedMinutes: 1, expectedWaitMinutes: 90 },
       { jobId: first, tasks: 1, cores: 2.5, askedMinutes: 90, waitedMinutes: 20 },
       { jobId: first, tasks: 3, cores: 2.5, askedMinutes: 90, waitedMinutes: 2 },
     ]);
