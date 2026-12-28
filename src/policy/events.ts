@@ -38,6 +38,7 @@ export type PolicyEvent =
   | { type: "machine_changed"; machine: string; status: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
   | { type: "queue_empty"; machine: string }
+  // None of its pending tasks has started for a long time, or one of its tasks has waited in Slurm for so long.
   | { type: "job_waiting_long"; jobId: number }
   | { type: "session_ended"; sessionId: number; user: string }
   // `user` is whose session it is; `jobId` that of its job, if it is a job's. The text is in the session.

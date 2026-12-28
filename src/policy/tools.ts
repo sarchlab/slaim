@@ -729,21 +729,25 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
     }),
     dequeue: tool({
       description:
-        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on.",
+        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on, but with waitingInSlurm also those come back that were handed to Slurm and wait there, after the pending ones and the last handed over first. What Slurm has started is seen about a minute later: a task that it started since the last look is stopped and starts over.",
       inputSchema: z.object({
         machine: z.string().optional(),
         jobId: z.number().int().optional(),
         count: z.number().int().min(1).optional(),
+        waitingInSlurm: z.boolean().optional().describe("Take back what waits in Slurm as well."),
         reason,
       }),
-      execute: async ({ machine, jobId, count, reason }) =>
-        changeQueues("dequeue", reason, (reason) => {
+      execute: async ({ machine, jobId, count, waitingInSlurm, reason }) => {
+        const result = changeQueues("dequeue", reason, (reason) => {
           if (machine === undefined && jobId === undefined) return "name a machine, a job or both";
           if (count !== undefined && machine === undefined) return "count needs a machine: it takes tasks from the end of its queue";
           if (machine !== undefined && !store.getMachine(machine)) return `no machine ${machine}`;
-          const changes = store.dequeue({ machine, jobId, count, by: { runId, reason } });
-          return changes.length ? changes : `no pending tasks${jobId === undefined ? "" : ` of job ${jobId}`}${machine === undefined ? "" : ` in ${machine}'s queue`}`;
-        }),
+          const changes = store.dequeue({ machine, jobId, count, waitingInSlurm, by: { runId, reason } });
+          return changes.length ? changes : `no pending tasks${jobId === undefined ? "" : ` of job ${jobId}`}${machine === undefined ? "" : ` in ${machine}'s queue`}${waitingInSlurm ? ", and none that wait in Slurm" : ""}`;
+        });
+        if (result.ok && waitingInSlurm) hooks.killsWaiting();
+        return result;
+      },
     }),
     reorder: tool({
       description: "Move a job's pending tasks to the front or the end of a machine's queue, or of every queue they are in, keeping their order.",

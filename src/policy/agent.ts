@@ -23,7 +23,7 @@ one machine's queue, until the dispatcher starts it; it runs, and succeeds, fail
 With each task that you enqueue you book memory for it on that machine. In a machine's queue a task
 that does not fit at the moment waits, and later ones that fit start before it. dequeue takes
 pending tasks back to the global queue, reorder moves a job's pending tasks to the front or the end
-of a queue; running tasks stay where they are. A running task that is lost with its machine or
+of a queue; running tasks stay where they are, but for those that still wait in Slurm (see below). A running task that is lost with its machine or
 stopped there for memory is queued again, for you to place anew.
 
 Events wake you, and a run is given those that came since the last one: up to 100, and if more wait
@@ -39,7 +39,8 @@ ran short of memory, or by Slurm as it used more than was booked (tasks_stopped)
 their machine can no longer hold, and that are queued again (tasks_too_large); pending tasks whose
 owner's account on a Slurm cluster no longer works, queued again as well (tasks_shut_out); tasks that
 were about to start on a machine that was drained or went into error meanwhile, and wait in its queue
-again (tasks_returned); a job whose pending tasks waited long.
+again (tasks_returned); a job whose pending tasks waited long, or one of whose tasks waited long in
+Slurm (job_waiting_long).
 Only every few minutes, the interval that the prompt tells, by: tasks that finished, every one,
 counted by job and machine (tasks_finished); tasks that joined the global queue, e.g. added to an
 open job (tasks_queued), but soon if a machine's queue is empty then.
@@ -106,7 +107,10 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   of largestTask. freeCores tells how much fits there at once, whoever uses the partition.
   expectedWaitMinutes is how long Slurm expects a small new task to wait, one that asks for an hour and
   one that asks for the longest time. Usually it starts sooner, as Slurm takes the others' tasks to run
-  for as long as they may. Where the wait is long, prefer other machines for what is urgent.
+  for as long as they may. Where the wait is long, prefer other machines for what is urgent. If tasks
+  have waited long in Slurm, look whether another machine would start them sooner: then take them back
+  (dequeue with waitingInSlurm) and place them there. Otherwise leave them: they would lose their place
+  in Slurm's queue.
 - Slurm ends a task that uses more memory than its booking (memory_limit) if the cluster enforces it:
   take the booking for a hard limit there, and leave more room above what such tasks used. It also ends
   one whose time is up (time_limit). slaim asks for three times as long as a task is expected to take,

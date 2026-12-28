@@ -272,6 +272,9 @@ must be reached in the same way.
   partition's longest run time. The less a task asks for, the sooner Slurm may
   find a gap for it. If nothing tells how long it takes, or once an attempt of it
   has run into its limit, the longest time is asked for.
+- A task that waits in Slurm can still be taken back: the policy agent is told of
+  a job whose tasks have waited there for long (Admin > Monitor), and may put them
+  on a machine that starts them sooner.
 - Slurm ends a task that runs into the time limit and, if the cluster enforces
   memory, one that uses more than was booked. It goes back to the global queue
   with that reason in its history; for memory also if its command ended with 0,

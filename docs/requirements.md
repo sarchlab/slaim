@@ -203,7 +203,8 @@ only to hardware safety.
   machine, a count in submission order, optionally within a range of indices,
   and the memory to book for each of them; several entries at once),
   **dequeue** (back to the global queue: of a machine, a job or both,
-  optionally a count from the end of a queue), and **reorder** (a job's
+  optionally a count from the end of a queue, and only if asked for also what
+  waits in Slurm), and **reorder** (a job's
   pending tasks to the front or the back of one queue or all). Fast at 100,000
   tasks, and each change is logged with its reason. Each entry of an enqueue
   is its own transaction, with its own outcome and log entry (the call's
@@ -382,7 +383,8 @@ only to hardware safety.
     owner's account on a Slurm cluster stopped working, such an account that
     works now if its user has queued tasks, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
-    error, removed), long-waiting jobs, and tasks added to an open job while
+    error, removed), long-waiting jobs (also those with a task that has waited
+    long in Slurm), and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
   - Not before 10 minutes after the last run began (a setting): tasks that
     ended (succeeded, failed or cancelled), other tasks added to an open job.
@@ -538,6 +540,10 @@ accounts there are personal.
   no answer, Slurm may have the task, now or later: it counts as running until
   slaim can ask. An attempt that is cancelled or given up while its submission
   may still be on its way is marked first, and does not run when it gets there.
+- **Taking back** what waits in Slurm is for the agent to decide, e.g. if another
+  machine is free sooner. The task goes back to the global queue, and its job is
+  taken out of Slurm. If Slurm has started it in the last minute, it is stopped and
+  starts over.
 - **Limits are hard** there: Slurm ends a task that runs into the time limit and,
   if the cluster enforces memory, one that uses more than booked. It goes back to
   the global queue with that reason in its history; for memory also if its

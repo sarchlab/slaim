@@ -224,6 +224,13 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(slaim.store.pendingKills("batch")).toEqual([]);
   });
 
+  /** Somebody uses the cluster without slaim, for so many minutes. */
+  const other = (cores: number, minutes: number) => onHead(`sbatch --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'`);
+  const noOther = async () => {
+    await onHead("scancel --name=other");
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader --name=other; sinfo --noheader --partition=batch --format=%t")).toBe("idle"), { timeout: 20_000, interval: 500 });
+  };
+
   it("tells how many cores are free, and when Slurm would start a new task, in whatever zone the cluster is", async () => {
     const probed = async (machine: string) => {
       const { status, slurm: { size: { freeCores, hourStartsAt, longestStartsAt } } } = (await api("admin", "POST", `/api/admin/machines/${machine}/probe`)).body;
@@ -232,8 +239,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     };
     await addPartition("whole", "whole", "export TZ=XYZ-9");
     expect([await probed("batch"), await probed("whole")]).toEqual([{ freeCores: 4, minutes: [0, 0] }, { freeCores: 4, minutes: [0, 0] }]);
-    // Somebody uses the cluster without slaim, first a part of the node and then all of it.
-    const other = (cores: number, minutes: number) => onHead(`sbatch --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'`);
+    // First a part of the node is in use, and then all of it.
     await other(3, 20);
     await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("mix 3/1/0/4"), 10_000);
     expect(await probed("batch")).toEqual({ freeCores: 1, minutes: [0, 0] });
@@ -241,8 +247,21 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await other(1, 10);
     await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("alloc 4/0/0/4"), 10_000);
     expect(await probed("batch")).toEqual({ freeCores: 0, minutes: [10, 10] });
-    await onHead("scancel --name=other");
-    await vi.waitFor(async () => expect(await onHead("squeue --noheader --states=all --name=other --format=%T | grep -v CANCELLED || true")).toBe(""), { timeout: 20_000, interval: 500 });
+    await noOther();
+  });
+
+  it("takes back a task that waits in Slurm, which has nothing of it afterwards", async () => {
+    await other(4, 20);
+    const taskId = await start("alice", "batch", "echo ran >> ~/taken");
+    const slurms = () => onHead("squeue --noheader --user=alice --format=%T");
+    await vi.waitFor(async () => expect(await slurms()).toBe("PENDING"), 10_000);
+    expect((await api("alice", "GET", `/api/tasks/${taskId}`)).body).toMatchObject({ state: "running", waitsInSlurm: true });
+    expect(slaim.store.dequeue({ machine: "batch", waitingInSlurm: true })).toMatchObject([{ tasks: 1 }]);
+    await vi.waitFor(async () => expect(await slurms()).toBe(""), { timeout: 20_000, interval: 200 });
+    await noOther();
+    await vi.waitFor(() => expect(slaim.store.pendingKills("batch")).toEqual([]), 10_000);
+    expect((await api("alice", "GET", `/api/tasks/${taskId}`)).body).toMatchObject({ state: "queued", attempt: 1 });
+    expect(await onHead("ls /home/alice/taken 2>&1 || true")).toContain("No such file");
   });
 
   it("finds a task in a hidden partition, whatever the account has Slurm's commands show, and runs it once", async () => {

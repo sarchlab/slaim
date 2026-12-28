@@ -2053,20 +2053,31 @@ export class Store {
   /**
    * Takes pending tasks out of machines' queues, back to the global queue: of
    * one machine or all, of one job or all; with `count` (and a machine) only
-   * that many, from the end of its queue. Returns how many of each job left
-   * each machine's queue.
+   * that many, from the end of its queue. With `waitingInSlurm` also tasks
+   * that were handed to Slurm and are not known to have started, after the
+   * pending ones and the last handed over first; what Slurm has of them is
+   * killed. Returns how many of each job each machine gave back.
    */
-  dequeue(d: { machine?: string; jobId?: number; count?: number; by?: ByAgent }): QueueChange[] {
+  dequeue(d: { machine?: string; jobId?: number; count?: number; waitingInSlurm?: boolean; by?: ByAgent }): QueueChange[] {
     const where = ["1 = 1"];
     const args: SQLInputValue[] = [];
     if (d.machine !== undefined) (where.push("machine = ?"), args.push(d.machine));
     if (d.jobId !== undefined) (where.push("jobId = ?"), args.push(d.jobId));
-    let chosen = where.join(" AND ");
-    if (d.count !== undefined) {
-      chosen = `id IN (SELECT id FROM tasks WHERE state = 'pending' AND ${chosen} ORDER BY queuePos DESC LIMIT ?)`;
-      args.push(d.count);
-    }
-    return this.takeBack(chosen, args, "dequeued", d.by);
+    const named = where.join(" AND ");
+    const last = `id IN (SELECT id FROM tasks WHERE state = 'pending' AND ${named} ORDER BY queuePos DESC LIMIT ?)`;
+    return this.transaction(() => {
+      const changes = d.count === undefined ? this.takeBack(named, args, "dequeued", d.by) : this.takeBack(last, [...args, d.count], "dequeued", d.by);
+      if (!d.waitingInSlurm) return changes;
+      const left = d.count === undefined ? -1 : d.count - changes.reduce((n, c) => n + c.tasks, 0); // -1: all
+      for (const t of this.all<Row>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${WAITS_IN_SLURM} AND ${named} ORDER BY placedAt DESC, id DESC LIMIT ?`, ...args, left).map(this.toTask)) {
+        this.record("queued", "dequeued", "t.id = ?", [t.id], { by: d.by });
+        this.requeue(t, true);
+        const change = changes.find((c) => c.machine === t.machine && c.jobId === t.jobId);
+        if (change) change.tasks++;
+        else changes.push({ machine: t.machine!, jobId: t.jobId, tasks: 1 });
+      }
+      return changes;
+    });
   }
 
   /** Takes pending tasks, by id, back to the global queue: their machine can no longer hold what they need. Returns as `dequeue` does. */
@@ -2333,15 +2344,17 @@ export class Store {
   }
 
   /**
-   * Jobs that have had pending tasks for `waitMs` with none started, and
-   * which were not reported within that time. Marks them as reported.
+   * Jobs that have had pending tasks for `waitMs` with none started, or that
+   * have a task which has waited in Slurm for so long, and which were not
+   * reported within that time. Marks them as reported.
    */
   takeLongWaitingJobs(waitMs: number): number[] {
     const cutoff = Date.now() - waitMs;
     const ids = this.all<{ id: number }>(
       `SELECT j.id FROM jobs j
-       WHERE j.cancelled = 0 AND j.waitingSince < ?1 AND coalesce(j.longWaitNotifiedAt, 0) < ?1
-         AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'pending')`,
+       WHERE j.cancelled = 0 AND coalesce(j.longWaitNotifiedAt, 0) < ?1
+         AND (j.waitingSince < ?1 AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'pending')
+           OR j.id IN (SELECT jobId FROM tasks WHERE ${WAITS_IN_SLURM} AND placedAt < ?1))`,
       cutoff,
     ).map((r) => r.id);
     for (const id of ids) this.run("UPDATE jobs SET longWaitNotifiedAt = ? WHERE id = ?", Date.now(), id);
