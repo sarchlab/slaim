@@ -33,6 +33,9 @@ type SessionKind = keyof typeof MAX_SESSIONS;
 /** `newHostKey`: a file with the only host key to accept on a connection made for this command alone. */
 type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: string };
 
+/** ssh failed, not what it was to run: that may have been done all the same, or be done yet. */
+class NoAnswer extends Error {}
+
 interface ScriptResult {
   code: number;
   stdout: string;
@@ -244,7 +247,7 @@ export class SshExecutor implements Executor {
       child.on("error", reject);
       child.on("close", (code) => {
         clearTimeout(timer);
-        if (code === null) reject(new Error(`ssh to ${target.host} timed out`));
+        if (code === null) reject(new NoAnswer(`ssh to ${target.host} timed out`));
         else resolve({ code, stdout, stderr });
       });
     });
@@ -253,9 +256,9 @@ export class SshExecutor implements Executor {
   private async ok(target: Connection, r: ScriptResult): Promise<string> {
     if (r.code === 0) return r.stdout;
     const said = r.stderr.trim();
-    // 255: that of ssh itself.
-    if (r.code === 255 && target.jumpHost && !isRefused(target, said)) await this.requireWay(target, target.jumpHost);
-    throw new Error(`command on ${target.host} failed (exit ${r.code}): ${said}`);
+    const answered = r.code !== slurm.NO_ANSWER || isRefused(target, said);
+    if (!answered && target.jumpHost) await this.requireWay(target, target.jumpHost);
+    throw new (answered ? Error : NoAnswer)(`command on ${target.host} failed (exit ${r.code}): ${said}`);
   }
 
   /**
@@ -267,7 +270,7 @@ export class SshExecutor implements Executor {
   private async requireWay(target: Login, jumpHost: Login): Promise<void> {
     const [command, ...args] = this.argv(jumpHost, ["-W", `[${target.host}]:${target.port ?? 22}`], null);
     const { code, stderr } = await this.outcome(jumpHost, spawn(command!, args, { stdio: ["ignore", "pipe", "pipe"] }));
-    if (code !== 0) throw new Error(`the head does not get through the jump host ${jumpHost.host} to ${target.host}, which is no fault of the account there: ${stderr.trim()}`);
+    if (code !== 0) throw new NoAnswer(`the head does not get through the jump host ${jumpHost.host} to ${target.host}, which is no fault of the account there: ${stderr.trim()}`);
   }
 
   private async runOk(target: Connection, script: string): Promise<string> {
@@ -328,9 +331,14 @@ export class SshExecutor implements Executor {
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
     const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
-    const r = await this.run(target, script, stillWanted);
-    if (r === null) return false;
-    await this.ok(target, r);
+    try {
+      const r = await this.run(target, script, stillWanted);
+      if (r === null) return false;
+      await this.ok(target, r);
+    } catch (e) {
+      if (!target.slurm || !(e instanceof NoAnswer)) throw e;
+      console.error(`${target.host}: whether Slurm has ${spec.runDir} is for the polls to find out: ${e.message}`);
+    }
     return true;
   }
 
@@ -382,7 +390,7 @@ export class SshExecutor implements Executor {
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {
-    if (target.slurm) return slurm.parsePoll(await this.runOk(target, slurm.pollScript(target.workDir, target.slurm, watch, kill)), this.options.slurmGraceSeconds ?? 120);
+    if (target.slurm) return slurm.parsePoll(await this.runOk(target, slurm.pollScript(target.workDir, target.slurm, watch, kill, this.options.slurmGraceSeconds ?? 120)));
     return scripts.parsePoll(await this.runOk(target, scripts.pollScript(target.workDir, watch, kill)));
   }
 

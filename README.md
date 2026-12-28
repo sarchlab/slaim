@@ -273,8 +273,10 @@ must be reached in the same way.
 - The head asks Slurm about once a minute, for each user with tasks there, and
   every few minutes what the partition is like (Admin > Monitor).
 - If the login node cannot be reached, what was handed to Slurm goes on and
-  counts as running. It is not run again. If the cluster is gone for good, cancel
-  its tasks, then remove the partition and confirm that slaim gives up on ending them.
+  counts as running. It is not run again. The same holds for a task whose
+  submission got no answer, until slaim can ask Slurm whether it has it. If the
+  cluster is gone for good, cancel its tasks, then remove the partition and
+  confirm that slaim gives up on ending them.
 - As on any machine, all users of slaim can read the files in a task's directory.
   That includes what the task links to: a symbolic link to a directory elsewhere
   in the account opens that directory to them.

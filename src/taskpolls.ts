@@ -71,7 +71,7 @@ export class TaskPolls {
     // registered under its name), or its account or work directory was
     // changed: the answer is about a machine we no longer have.
     if (!applies()) return null;
-    this.store.clearKills(machine.name, kills);
+    this.store.clearKills(machine.name, kills.filter((dir) => !result.undelivered?.includes(dir)));
     const { load1, freeMemoryMb, freeDiskMb } = result;
     // A partition is not measured.
     if (load1 !== null) this.store.updateMachine(machine.name, { load1, freeMemoryMb, freeDiskMb, measuredAt: issuedAt });

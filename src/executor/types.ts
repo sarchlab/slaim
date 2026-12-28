@@ -110,6 +110,8 @@ export type GoneReason = "time_limit" | "memory_limit" | "directory_not_seen";
 export interface PollResult {
   /** Without those of which nothing can be said yet. */
   tasks: Map<string, TaskStatus>;
+  /** Only of a partition: those attempts that are still to be killed, as a submission on its way could not be stopped. */
+  undelivered?: string[];
   /** These are null for a partition. */
   load1: number | null;
   freeMemoryMb: number | null;
@@ -154,6 +156,10 @@ export interface Executor {
    * to Slurm, which starts it when it can. The start may have to wait
    * for its turn; `stillWanted` is asked right before the command is sent,
    * and if it says no, nothing is sent and the result is false.
+   *
+   * On a partition it rejects only if Slurm certainly has no job of it. If the
+   * answer is lost, Slurm may run the task all the same, so that it must not
+   * be started anywhere else: polls tell what has become of it.
    */
   startTask(target: Target, spec: TaskSpec, stillWanted?: () => boolean): Promise<boolean>;
   /**

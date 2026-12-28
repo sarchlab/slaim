@@ -1,6 +1,9 @@
 import { FREE_DISK, LEFT_BEHIND, fields, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
 import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
+/** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
+export const NO_ANSWER = 255;
+
 /**
  * The scripts with which slaim runs tasks on a partition of a Slurm cluster,
  * and parsers for their output. They run on the login node, under the account
@@ -13,10 +16,15 @@ import { PartitionError, type GoneReason, type PollResult, type ProbeResult, typ
  *   .slaim/batch.sh  what Slurm runs on the compute node
  *   .slaim/node      the name of that node, written there first of all
  *   .slaim/killed    made when the attempt is not to run any more
- *   .slaim/ended     made when a poll first found the job over, but no exit code
+ *   .slaim/ended     made when a poll first found the job over, or none: what Slurm said of it
  *
  * An attempt's job is found again by its name, `<workDir>/<runDir>`, so that
  * no job number has to be kept, and one whose submission broke off is found too.
+ *
+ * A submission can still be on its way when nobody waits for it any more: the
+ * connection broke, or Slurm was slow. So an attempt is not taken for lost, or
+ * for killed, because Slurm has no job of it now: `killed` must have been there
+ * before Slurm was asked. What gets there later finds it, and does not run.
  */
 
 /**
@@ -50,14 +58,15 @@ function sbatch({ partition, account, maxMinutes, sbatchArgs }: SlurmTarget, { c
 const BATCH = `
 #!/bin/sh
 cd "$1" || exit 1
-[ ! -e .slaim/killed ] || exit 0
 echo "\${SLURMD_NODENAME:-$(hostname)}" > .slaim/node
+[ ! -e .slaim/killed ] || exit 0
 ps -o pgid= -p $$ | tr -d ' ' > .slaim/pgid
 exec /bin/sh .slaim/wrapper.sh
 `.trim();
 
-export const startScript = (workDir: string, slurm: SlurmTarget, spec: TaskSpec): string =>
-  [
+export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec): string {
+  const name = sq(`${workDir}/${spec.runDir}`);
+  return [
     setUp(slurm),
     "set -eu",
     // For its owner only: it holds the job's token, and strangers may have accounts there.
@@ -66,8 +75,14 @@ export const startScript = (workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     heredoc(".slaim/batch.sh", BATCH),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
-    `${sbatch(slurm, spec)} --job-name=${sq(`${workDir}/${spec.runDir}`)} .slaim/batch.sh "$PWD" > /dev/null`,
+    `${sbatch(slurm, spec)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
+    // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet.
+    `job=$(squeue --noheader --states=all --user="$(id -un)" --name=${name}) || exit ${NO_ANSWER}`,
+    `[ -z "$job" ] || exit 0`,
+    "touch .slaim/killed",
+    "exit 1",
   ].join("\n");
+}
 
 /** Fails, with what Slurm says, if it would not take a small task. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
@@ -83,17 +98,29 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * among them. If Slurm does not answer, the script fails: that must not pass
  * for no jobs.
  *
- * A kill leaves a mark in the attempt's directory before it goes to Slurm: a
- * submission that is still on its way finds it when it gets there.
+ * Shared storage may show a file only some time after another node has
+ * written it. So a job that is over and has no exit code is not given up
+ * before `graceSeconds` have passed since a poll first found it so.
  *
- * It prints, for each task, what `statusOf` goes by.
+ * It prints, for each task, what `statusOf` goes by; and which kills are not
+ * done, as neither Slurm has a job to cancel nor the attempt could be marked,
+ * e.g. because the account may store nothing more.
  */
-export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[]): string {
+export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
   return `
 ${setUp(slurm)}
 ${LEFT_BEHIND}
 mkdir -p ${taskRoot(workDir)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
+folder() { mkdir -p -m 700 "$1/.slaim"; }
+mark() { folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
+# Whether it is long enough ago that a poll first found the attempt's job over.
+late() { [ -e "$1/.slaim/ended" ] && [ $(($(date +%s) - $(date -r "$1/.slaim/ended" +%s))) -ge ${graceSeconds} ]; }
+# All marks before Slurm is asked: a submission that gets there after them does not run, and one before them is listed.
+for t in ${kill.map(sq).join(" ")}; do mark "$t"; done
+for t in ${watch.map(sq).join(" ")}; do
+  if late "$t"; then mark "$t"; fi
+done
 jobs=$(squeue --noheader --states=all --user="$me" --format='%j|%T|%M') || exit 1
 nl='
 '
@@ -111,25 +138,34 @@ over() {
   case "$state" in -|${OVER.join("|")}) true ;; *) false ;; esac
 }
 for t in ${kill.map(sq).join(" ")}; do
-  mkdir -p "$t/.slaim" && touch "$t/.slaim/killed"
   look "$t"
   over || scancel --user="$me" --name="$root/$t" || exit 1
+  [ "$state" != - ] || [ -e "$t/.slaim/killed" ] || echo "unmarked $t"
 done
 for t in ${watch.map(sq).join(" ")}; do
-  s="$t/.slaim" code= node= pk= age=
+  s="$t/.slaim" code= node= pk= lost= was= took=
   look "$t"
   if [ -f "$s/exit_code" ]; then code=$(cat "$s/exit_code"); fi
   if [ -f "$s/node" ]; then node=$(cat "$s/node"); fi
   pk=$(peak "$t")
-  if [ -z "$code" ] && over; then
-    # Where not even this file can be, there is no exit code to come.
-    if [ -e "$s/ended" ] || touch "$s/ended" 2>/dev/null; then
-      age=$(($(date +%s) - $(date -r "$s/ended" +%s)))
-    else
-      age=forever
+  if over; then
+    if [ -e "$s/ended" ]; then IFS='|' read -r was took < "$s/ended"; fi
+    if [ "$state" = - ] && [ -n "$was" ]; then
+      # Slurm forgets a job some time after its end, which may be before the exit code shows.
+      state=$was ran=$took
+    elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
+      { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
     fi
+    # Where not even that can be written down, there is no exit code to come. One that Slurm never had, as far as
+    # anybody knows, may be on its way: it is lost only once it is marked.
+    if [ ! -e "$s/ended" ] || late "$t"; then
+      if [ "$state$node" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
+    fi
+  elif [ -e "$s/ended" ] || [ -e "$s/killed" ]; then
+    # It was on its way, and has got there.
+    rm -f "$s/ended" "$s/killed"
   fi
-  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${age:--}"
+  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
   if [ -n "$code" ]; then stderr "$t"; fi
 done
 echo done
@@ -142,14 +178,8 @@ function seconds(time: string): number | null {
   return s === undefined ? null : ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes ?? 0)) * 60 + Number(s);
 }
 
-/**
- * What has become of a task attempt; null as long as that cannot be said.
- *
- * Shared storage may show a file only some time after another node has
- * written it. So a job that is over and has no exit code is not given up
- * before `graceSeconds` have passed since a poll first found it so.
- */
-function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, age = "-"]: string[], stderrTail: string | null, graceSeconds: number): TaskStatus | null {
+/** What has become of a task attempt; null as long as that cannot be said. */
+function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[], stderrTail: string | null): TaskStatus | null {
   const ranSeconds = seconds(ran);
   const neverRan = ranSeconds === 0 && node === "-";
   const what = { peakMemoryMb: mb(peak), node: node === "-" ? null : node, ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000 };
@@ -164,17 +194,18 @@ function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, age =
   const endedByItself = state === "COMPLETED" || state === "FAILED";
   if (state !== "-" && !endedByItself) return gone();
   if (exitCode !== null) return { state: "exited", exitCode, stderrTail, ...what };
-  if (age !== "forever" && Number(age) < graceSeconds) return null;
+  if (lost === "-") return null;
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
-export function parsePoll(output: string, graceSeconds: number): PollResult {
+export function parsePoll(output: string): PollResult {
   const { tasks: lines, stderr } = pollLines(output);
   const statuses = lines.flatMap((line) => {
-    const status = statusOf(line, stderr.get(line[0]!) ?? null, graceSeconds);
+    const status = statusOf(line, stderr.get(line[0]!) ?? null);
     return status ? [[line[0]!, status] as const] : [];
   });
-  return { tasks: new Map(statuses), load1: null, freeMemoryMb: null, freeDiskMb: null };
+  const undelivered = output.split("\n").flatMap((line) => (line.startsWith("unmarked ") ? [line.slice("unmarked ".length)] : []));
+  return { tasks: new Map(statuses), undelivered, load1: null, freeMemoryMb: null, freeDiskMb: null };
 }
 
 const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];

@@ -358,6 +358,29 @@ describe("tasks on a partition", () => {
     expect(c.login.killed).toEqual([dir("2-0")]);
   });
 
+  it("keep a kill of which nobody can be sure yet, and are not asked about any more often for it", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const poll = c.executor.poll.bind(c.executor);
+    const full = vi.spyOn(c.executor, "poll").mockImplementation(async (target, watch, kill) => ({ ...(await poll(target, watch, kill)), undelivered: kill }));
+    await c.api("alice", "POST", "/api/tasks/1/cancel");
+    await c.slaim.monitor.settled();
+    expect(full).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) await pass(c, 10_000);
+    expect(full).toHaveBeenCalledTimes(1);
+    c.executor.finish(dir("2-0"), 0);
+    await pass(c, 10_000);
+    expect(full).toHaveBeenCalledTimes(2);
+    expect(await task(c, 2)).toMatchObject({ state: "succeeded" });
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([dir("1-0")]);
+    full.mockRestore();
+    await pass(c, MINUTE);
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+  });
+
   it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {
     const c = await withPartition();
     await connect(c, "alice");

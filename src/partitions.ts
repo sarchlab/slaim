@@ -26,9 +26,9 @@ const keyIsRefused = ({ host }: Machine, { username: user }: SlurmAccount, error
  * on without its login node, so no task is lost by that.
  */
 export class Partitions {
-  /** When a user's tasks on a partition were last asked about, and how often in a row without an answer; by `keyOf`. */
-  private polled = new Map<string, { at: number; failures: number }>();
-  /** The same of what the partition is, by machine id. */
+  /** When a user's tasks on a partition were last asked about, how often in a row without an answer, and which kills are left from then; by `keyOf`. */
+  private polled = new Map<string, { at: number; failures: number; undelivered: string[] }>();
+  /** The first two of what the partition is, by machine id. */
   private probed = new Map<number, { at: number; failures: number }>();
   /** The accounts that are being checked, by user and address. */
   private checking = new Set<string>();
@@ -83,7 +83,7 @@ export class Partitions {
 
   /**
    * Asks about a user's tasks on a partition, if there are any and it is time
-   * to, or at once if some are to be killed. Whether there was an answer.
+   * to, or at once if there are new ones to kill. Whether there was an answer.
    */
   private async pollTasks(machine: Machine, user: string): Promise<boolean> {
     const business = this.taskPolls.business(machine, userKey(user));
@@ -91,14 +91,14 @@ export class Partitions {
     const access = this.access(machine, user);
     if (!access || keyIsRefused(machine, access, access.error)) return false;
     const key = keyOf(machine, user);
-    const { at, failures } = this.polled.get(key) ?? { at: 0, failures: 0 };
+    const { at, failures, undelivered } = this.polled.get(key) ?? { at: 0, failures: 0, undelivered: [] };
     const now = Date.now();
-    if (now - at < this.pollMs() && (business.kills.length === 0 || failures > 0)) return false;
-    this.polled.set(key, { at: now, failures });
+    if (now - at < this.pollMs() && (failures > 0 || business.kills.every((dir) => undelivered.includes(dir)))) return false;
+    this.polled.set(key, { at: now, failures, undelivered });
     const answer = await this.taskPolls.send(machine, this.target(machine, user), business, () => this.store.isRegistered(machine));
     if (!answer) return false;
     const failed = "error" in answer;
-    this.polled.set(key, { at: now, failures: failed ? failures + 1 : 0 });
+    this.polled.set(key, { at: now, failures: failed ? failures + 1 : 0, undelivered: failed ? undelivered : (answer.result.undelivered ?? []) });
     // Their tasks go on there; only no more of them start.
     if (failed && failures + 1 >= this.options().unreachableAfterPolls && access.error === null) this.store.setSlurmAccess(machine, user, answer.error.message);
     return !failed;

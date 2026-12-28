@@ -235,6 +235,16 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(await onHead("cat /home/alice/runs")).toBe("ran");
   });
 
+  it("runs a task once if the connection breaks when Slurm has just taken it", async () => {
+    // Which happens to the first task here. slaim checks an account with `sbatch` as well.
+    const breaks = 'sbatch() { command sbatch "$@" || return; case "$*" in *--test-only*) ;; *) [ -e ~/broke ] || { touch ~/broke; pkill -9 -u alice sshd; } ;; esac; }';
+    expect(await addPartition("shaky", "batch", breaks)).toMatchObject({ status: "ready" });
+    const taskId = await start("alice", "shaky", "echo ran >> ~/once; sleep 3");
+    expect(await waitFor(taskId, finished)).toMatchObject({ state: "succeeded", attempt: 0, machine: "shaky", node: "head" });
+    expect(await onHead("ls /home/alice/broke; cat /home/alice/once")).toBe("/home/alice/broke\nran");
+    expect(await access("alice", "shaky")).toMatchObject({ works: true, error: null });
+  });
+
   it("tells the user if the compute nodes do not see the work directory", async () => {
     expect(await addPartition("elsewhere", "elsewhere")).toMatchObject({ status: "ready", slurm: { size: { maxMinutes: null } } });
     const taskId = await start("alice", "elsewhere", "true");

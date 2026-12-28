@@ -525,6 +525,11 @@ accounts there are personal.
   core limit holds for all users' tasks together, those that wait in Slurm
   included. Such a task counts as running, and is shown as waiting in Slurm
   until it starts; then its node is known.
+- **No task runs twice** because of a connection that breaks. A start has failed
+  only if Slurm refused the task or the account did not take the key. If there is
+  no answer, Slurm may have the task, now or later: it counts as running until
+  slaim can ask. An attempt that is cancelled or given up while its submission
+  may still be on its way is marked first, and does not run when it gets there.
 - **Limits are hard** there: a task that uses more memory than booked, or runs
   into the time limit, is ended by Slurm and goes back to the global queue with
   that reason in its history.
@@ -541,7 +546,7 @@ accounts there are personal.
   no failure.
 - A finished job leaves its exit code in a file, which may be seen late on
   storage that nodes share: a task counts as lost only about two minutes after
-  Slurm stopped running it.
+  slaim first found that Slurm does not run it any more, or has no job of it.
 - That compute nodes do not see the work directory is found by the first task and
   told to its owner. No check can tell when that is mended, so the user's tasks
   stay away from the partition until they ask for one. The login node and the
