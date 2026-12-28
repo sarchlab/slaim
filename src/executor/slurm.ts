@@ -57,8 +57,12 @@ trap - EXIT`}
 unset $(env | awk -F= '/${MISLEADING}/ { print $1 }')
 `.trim();
 
-/** An `sbatch` command as far as every job has it, for one that asks for `time`: in minutes, or as the shell is to write it. The admin's arguments come last, so that they win. */
-function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">, time: number | string | null | undefined): string {
+/**
+ * An `sbatch` command as far as every job has it, for one that asks for
+ * `time`: in minutes, or as the shell is to write it. The admin's arguments
+ * come last, so that they win, also over what else there is for this one (`more`).
+ */
+function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">, time: number | string | null | undefined, more = ""): string {
   return [
     "sbatch",
     `--partition=${sq(partition)}`,
@@ -70,6 +74,7 @@ function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memory
     memoryMb !== undefined && `--mem=${Math.ceil(memoryMb)}M`,
     // Where a lost task runs next is for the policy agent to say.
     "--no-requeue --output=/dev/null",
+    more,
     sbatchArgs,
   ].filter(Boolean).join(" ");
 }
@@ -305,9 +310,11 @@ one=$(${nodes} --responding --format=%N | first)
 [ -n "$one" ] || one=$(${nodes} --format=%N | first)
 [ -z "$one" ] || scontrol --all show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
 # Where a node goes to one job or one user as a whole, others cannot have what is left of it.
-scontrol --all show partition ${sq(slurm.partition)} | tr ' ' '\\n' | awk '/^(OverSubscribe=EXCLUSIVE|ExclusiveUser=YES)$/ { print "whole_nodes yes" }'
+whole=$(scontrol --all show partition ${sq(slurm.partition)} | tr ' ' '\\n' | awk '/^(OverSubscribe=EXCLUSIVE|ExclusiveUser=YES)$/ { print "whole_nodes yes"; exit }')
+echo "$whole"
+# There --test-only may still name such a node of another user, unless it is asked for a node with nothing on it.
 # sbatch says a time without its zone, so what the clock shows here is needed too. It may as well say none.
-starts() { ${sbatch(slurm, SMALL, '"$2"')} --test-only --wrap=true 2>&1 | awk -v key="$1" '/ to start at / { sub(/.* to start at /, ""); print key, $1 }'; }
+starts() { ${sbatch(slurm, SMALL, '"$2"', "${whole:+--exclusive}")} --test-only --wrap=true 2>&1 | awk -v key="$1" '/ to start at / { sub(/.* to start at /, ""); print key, $1 }'; }
 starts hour_starts 60
 starts longest_starts "$(echo "$nodes" | awk 'NF > 3 { print ($4 == "infinite" ? 0 : $4); exit }')"
 echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
@@ -340,8 +347,9 @@ export function parseProbe(output: string, partition: string, now = Date.now()):
   if (!os || !arch) throw new PartitionError(`Slurm does not say what OS and architecture the nodes of partition ${partition} have`);
   const sum = (of: (g: (typeof groups)[number]) => number) => groups.reduce((n, g) => n + of(g), 0);
   const limit = seconds(groups[0]!.limit);
-  // Any other state, or one with a mark, keeps new jobs out, but `idle~`: switched off until somebody needs it.
-  const free = f.has("whole_nodes") ? ["idle", "idle~"] : ["idle", "idle~", "mix"];
+  // Any other state, or one with a mark, keeps new jobs out, but `idle~`: switched off until somebody needs it. `plnd`,
+  // an idle node, and `mix-` wait for a larger job, but take one that ends before that starts.
+  const free = ["idle", "idle~", "plnd", ...(f.has("whole_nodes") ? [] : ["mix", "mix-"])];
   const freeCores = sum((g) => (free.includes(g.state) ? g.n * g.idleCores : 0));
   const [hourStartsAt, longestStartsAt] = ["hour_starts", "longest_starts"].map((key) => headTime(f.get(key), f.get("clock"), now)) as [number | null, number | null];
   return {

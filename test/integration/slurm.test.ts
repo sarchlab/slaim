@@ -224,8 +224,9 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(slaim.store.pendingKills("batch")).toEqual([]);
   });
 
-  /** Somebody uses the cluster without slaim, for so many minutes. */
-  const other = (cores: number, minutes: number) => onHead(`sbatch --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'`);
+  /** Bob uses the cluster without slaim, for so many minutes. */
+  const other = (cores: number, minutes: number, partition = "batch") =>
+    onHead(`cd / && su bob -c "sbatch --partition=${partition} --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'"`);
   const noOther = async () => {
     await onHead("scancel --name=other");
     await vi.waitFor(async () => expect(await onHead("squeue --noheader --name=other; sinfo --noheader --partition=batch --format=%t")).toBe("idle"), { timeout: 20_000, interval: 500 });
@@ -247,6 +248,13 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await other(1, 10);
     await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("alloc 4/0/0/4"), 10_000);
     expect(await probed("batch")).toEqual({ freeCores: 0, minutes: [10, 10] });
+    await noOther();
+    // Of a node that is one user's, the rest is for nobody else.
+    await addPartition("personal", "personal");
+    expect(await probed("personal")).toEqual({ freeCores: 4, minutes: [0, 0] });
+    await other(1, 30, "personal");
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=personal --format='%t %C'")).toBe("mix 1/3/0/4"), 10_000);
+    expect(await probed("personal")).toEqual({ freeCores: 0, minutes: [30, 30] });
     await noOther();
   });
 

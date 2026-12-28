@@ -289,7 +289,7 @@ must be reached in the same way.
   lost, without the reason, if there is none.
 - Load and free memory are not measured, and no memory is kept free. In their
   place slaim asks Slurm how many cores of the partition are free, on nodes that
-  take jobs now, and when it would start a new small task
+  take jobs now, if only short ones, and when it would start a new small task
   (`sbatch --test-only`). All other cores count as taken on the website. The
   time is usually too late: Slurm takes others' tasks to run for as long as they
   may. Arguments for `sbatch` that leave out nodes, e.g. `--exclude`, count for

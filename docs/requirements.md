@@ -562,17 +562,19 @@ accounts there are personal.
 - Slurm hands out resources itself: load and free memory are not measured, and no
   memory is reserved. A single task must fit on one node.
 - How full a partition is, two things tell, for the website and the agent. **Free
-  cores** are the idle ones of nodes that take jobs now; where Slurm gives whole
-  nodes to one job or user, only those of nodes with nothing on them. The website
-  shows the others, as taken, out of all: where nothing can be had, a partition looks
-  full. Idle nodes do not tell it: others share the nodes, so a small task may start at once where
-  no node is idle. And the **expected start** of a small new task, asked of Slurm
-  without submitting one: of one that asks for an hour, and of one that asks for
-  the longest time. It is usually too late, as others' tasks end before their time is
-  up, and is always shown as such ("by 14:20"). How far off it is, the agent
-  judges by the latest starts of slaim's own tasks there: about ten of the last week,
-  each with how long it waited and was expected to. slaim draws no conclusion from
-  them itself.
+  cores** are the idle ones of nodes that take jobs now, also of those that Slurm
+  holds for a larger job: they take one that ends before that starts. Where Slurm
+  gives whole nodes to one job or user, only those of nodes with nothing on them
+  count. The website shows the others, as taken, out of all: where nothing can be
+  had, a partition looks full. Idle nodes do not tell it: others share the nodes, so
+  a small task may start at once where no node is idle. And the **expected start** of
+  a small new task, asked of Slurm without submitting one: of one that asks for an
+  hour, and of one that asks for the longest time. Where whole nodes are given, a node
+  with nothing on it is asked for, as Slurm may name another user's otherwise. The
+  time is usually too late, as others' tasks end before their time is up, and is
+  always shown as such ("by 14:20"). How far off it is, the agent judges by the latest
+  starts of slaim's own tasks there: about ten of the last week, each with how long
+  it waited and was expected to. slaim draws no conclusion from them itself.
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does

@@ -105,9 +105,10 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
   (waitingInSlurm). Only tasks of the users listed can run there, and a task may need no more than one
   of largestTask.
-- freeCores tells how much fits on a partition at once, whoever uses it. expectedWaitMinutes is how long
-  Slurm expects a small new task to wait, one that asks for an hour and one that asks for the longest
-  time. Usually it starts sooner, as Slurm takes the others' tasks to run for as long as they may.
+- freeCores tells how much fits on a partition at once, whoever uses it. Some of it may be had only for
+  short tasks, on nodes that Slurm holds for a larger job. expectedWaitMinutes is how long Slurm expects
+  a small new task to wait, one that asks for an hour and one that asks for the longest time. Usually it
+  starts sooner, as Slurm takes the others' tasks to run for as long as they may.
   latestStarts tells how far off that was: tasks of slaim's that Slurm started there lately, the time
   they asked for (askedMinutes), how long they waited (waitedMinutes), and how long that was expected to
   take when they were handed over. Where the wait is long, prefer other machines for what is urgent.

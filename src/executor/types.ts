@@ -38,7 +38,7 @@ export const addressKey = ({ host, port }: Pick<Target, "host" | "port">): strin
 /** What a partition is, as Slurm tells it. */
 export interface PartitionSize {
   nodes: number;
-  /** The idle cores of nodes that take jobs now. Null if Slurm did not say, as are the next two. */
+  /** The idle cores of nodes that take jobs now, some of them perhaps only short ones, until a larger job starts there. Null if Slurm did not say, as are the next two. */
   freeCores: number | null;
   /**
    * When Slurm expected at the last probe to start a new small task that asks

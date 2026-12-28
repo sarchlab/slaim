@@ -554,12 +554,12 @@ describe("what a partition is", () => {
   });
 
   it("has free cores only on nodes that take jobs now, and where they go to one user as a whole, on those with nothing on them", () => {
-    const states = ["idle", "idle~", "mix", "alloc", "resv", "maint", "drain", "drng", "down", "plnd", "comp", "idle*", "idle#", "idle$", "idle-", "mix-", "mix*", "mix@"];
+    const states = ["idle", "idle~", "mix", "alloc", "resv", "maint", "drain", "drng", "down", "plnd", "comp", "idle*", "idle#", "idle$", "mix-", "mix*", "mix@"];
     // So that each state adds a digit of its own, which tells whether it counts.
     const lines = states.map((state, i) => `1 ${2 ** 20} 4000 ${state} infinite 0/${2 ** i}/0/${2 ** 20}`);
     const counted = (output: string) => states.filter((_, i) => parseProbe(output, "batch").partition!.freeCores! & (2 ** i));
-    expect(counted(nodes(...lines))).toEqual(["idle", "idle~", "mix"]);
-    expect(counted(`${nodes(...lines)}\nwhole_nodes yes`)).toEqual(["idle", "idle~"]);
+    expect(counted(nodes(...lines))).toEqual(["idle", "idle~", "mix", "plnd", "mix-"]);
+    expect(counted(`${nodes(...lines)}\nwhole_nodes yes`)).toEqual(["idle", "idle~", "plnd"]);
     expect(parseProbe(nodes("1 4 4000 mix infinite", "1 4 4000 idle infinite 0/4/0/4"), "batch").partition).toMatchObject({ freeCores: null });
   });
 
@@ -631,6 +631,17 @@ echo "sbatch: Job 123 to start at $at using 1 processors on nodes node7 in parti
         const asked = (time: string) =>
           `sbatch [--partition=batch] [--account=lab-1] [--time=${time}] [--nodes=1] [--ntasks=1] [--cpus-per-task=1] [--mem=2048M] [--no-requeue] [--output=/dev/null] [--qos=low] [--test-only] [--wrap=true]`;
         expect(c.calls()).toEqual([asked("60"), asked("2-00:00:00")]);
+      }
+    });
+
+    it("asks for a node with nothing on it where nodes go to one user as a whole, as Slurm may name another's otherwise", async () => {
+      for (const [scontrol, exclusive] of [["echo ExclusiveUser=YES OverSubscribe=EXCLUSIVE", true], ["echo ExclusiveUser=YES", true], ["echo ExclusiveUser=NO OverSubscribe=FORCE:4", false]] as const) {
+        const c = partition(scontrol);
+        c.command("sbatch", `echo "$*" >> "$(dirname "$0")/log"`);
+        await c.executor.probe(c.target);
+        expect(c.calls()).toHaveLength(2);
+        // Before the admin's own arguments, which are to win.
+        for (const asked of c.calls()) expect(asked).toContain(`--output=/dev/null ${exclusive ? "--exclusive " : ""}--qos=low --test-only`);
       }
     });
 
