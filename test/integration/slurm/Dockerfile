@@ -4,7 +4,7 @@
 # each other is made when munge is installed, so it is in the image.
 FROM debian:trixie-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends slurm-wlm munge openssh-server curl ca-certificates procps \
+ && apt-get install -y --no-install-recommends slurm-wlm munge openssh-server acl curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/sshd /run/munge /var/spool/slurmctld /var/spool/slurmd \
  && chown munge:munge /run/munge \

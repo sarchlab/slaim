@@ -79,6 +79,9 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await onHead(`mkdir -p -m 700 ${ssh} && echo '${publicKey}' >> ${ssh}/authorized_keys && chown -R ${username}: ${ssh}`);
   }
 
+  /** As shared storage often has it: what is made in the directory is open to others, whatever the umask. */
+  const openWhatIsMadeIn = (dir: string) => `setfacl -d -m u::rwx,g::rwx,o::rwx ${dir}`;
+
   /** Submits a job of one task, puts it in the partition's queue, and returns the task's id. */
   async function start(user: string, machine: string, command: string, extra: Record<string, unknown> = {}): Promise<number> {
     const res = await api(user, "POST", "/api/jobs", { resources: { cores: 1, memoryMb: 100 }, tasks: [{ command }], ...extra });
@@ -132,6 +135,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
   it("lets a user connect their account by putting slaim's key for them into it, and runs a job there as that account", async () => {
     // The head's own key opens the account, and is not offered.
     await onHead(`install -d -m 700 -o alice -g alice /home/alice/.ssh && echo '${ensureHeadKey(dataDir).publicKey}' > /home/alice/.ssh/authorized_keys && chown alice: /home/alice/.ssh/authorized_keys`);
+    await onHead(openWhatIsMadeIn("/home/alice"));
     const { publicKey } = await connect("alice", "alice");
     expect(publicKey).toMatch(/^ssh-ed25519 \S+ slaim:alice$/);
     expect(await access("alice")).toMatchObject({ works: false, error: expect.stringContaining("Permission denied") });
@@ -175,7 +179,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
   });
 
   it("runs each user's tasks under their own account, which keeps their files to themselves", async () => {
-    await onHead("install -d -m 755 -o bob -g bob /home/bob/slaim"); // is there already, and open
+    await onHead(`install -d -m 755 -o bob -g bob /home/bob/slaim && ${openWhatIsMadeIn("/home/bob/slaim")}`); // is there already, and open
     await connect("bob", "bob");
     await installKey("bob", "bob");
     await api("bob", "POST", `/api/slurm/${address}/check`);
