@@ -65,6 +65,8 @@ export function EventName({ event: e }: { event: PolicyEvent }) {
       return <>the account of {e.user} works on {e.machine} now</>;
     case "machine_changed":
       return <>{e.machine} {e.status === "removed" ? "removed" : `now ${e.status}`}</>;
+    case "machine_limits_changed":
+      return <>a change of the limits of {e.machine}</>;
     case "queue_empty":
       return <>the empty queue of {e.machine}</>;
     case "job_waiting_long":

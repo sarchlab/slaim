@@ -197,6 +197,24 @@ const jumpHostSchema = z.string().regex(JUMP_HOST, "not of the form [user@]host[
   return { user, host: (host ?? ipv6)!, port: port ? Number(port) : null };
 });
 
+/** How much slaim may use of a machine at most, as an admin sets it. */
+const limitSchemas = {
+  capCores: z.number().positive(),
+  capMemoryMb: z.number().positive(),
+  capGpus: z.number().int().min(0),
+};
+type Limits = { [K in keyof typeof limitSchemas]?: number | null };
+/** What else holds of the limits of a partition of a Slurm cluster. */
+const checkPartitionLimits = ({ capCores, capGpus }: Limits, ctx: z.RefinementCtx): void => {
+  const wrong = (field: keyof Limits, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
+  if (capCores == null) wrong("capCores", "is needed for a partition: how many cores slaim may take there, over all users");
+  else if (!Number.isInteger(capCores)) wrong("capCores", "is a whole number for a partition: Slurm gives out whole cores only");
+  if (capGpus != null) wrong("capGpus", "slaim does not use the GPUs of partitions");
+};
+/** All of the limits, as they are to be from now on; null: no limit. */
+const limitsSchema = z.strictObject({ capCores: limitSchemas.capCores.nullable(), capMemoryMb: limitSchemas.capMemoryMb.nullable(), capGpus: limitSchemas.capGpus.nullable() });
+const partitionLimitsSchema = limitsSchema.superRefine(checkPartitionLimits);
+
 const machineSchema = z.strictObject({
   // Names stand in addresses, where "." and ".." mean something else. Neither a name, which is the default
   // host, nor a host starts with "-": ssh would take it for an option.
@@ -206,9 +224,7 @@ const machineSchema = z.strictObject({
   sshUser: sshUserSchema.optional(),
   workDir: workDirSchema.optional(),
   labels: z.array(z.string().regex(/^[\w.-]+$/)).default([]),
-  capCores: z.number().positive().optional(),
-  capMemoryMb: z.number().positive().optional(),
-  capGpus: z.number().int().min(0).optional(),
+  ...z.object(limitSchemas).partial().shape,
   /** The machine is this partition of the Slurm cluster whose login node is at the address. */
   slurm: z
     .strictObject({
@@ -221,11 +237,8 @@ const machineSchema = z.strictObject({
     .optional(),
 }).superRefine((m, ctx) => {
   if (!m.slurm) return;
-  const wrong = (field: string, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
-  if (m.sshUser !== undefined) wrong("sshUser", "a partition has none: each user connects an account of their own");
-  if (m.capCores === undefined) wrong("capCores", "is needed for a partition: how many cores slaim may take there, over all users");
-  else if (!Number.isInteger(m.capCores)) wrong("capCores", "is a whole number for a partition: Slurm gives out whole cores only");
-  if (m.capGpus !== undefined) wrong("capGpus", "slaim does not use the GPUs of partitions");
+  if (m.sshUser !== undefined) ctx.addIssue({ code: "custom", path: ["sshUser"], message: "a partition has none: each user connects an account of their own" });
+  checkPartitionLimits(m, ctx);
 });
 
 /** What a user enters goes to ssh and to Slurm, which would take a word that starts with "-" for an option. */
@@ -1286,6 +1299,25 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       auditChanges(store, c.get("user").login, `machines.${m.name}`, { note: m.note }, { note });
       policy.emit({ type: "machine_note_changed", machine: m.name });
     });
+    return c.json(machineView(machine(c)));
+  });
+  /**
+   * How much slaim may use of the machine at most, from now on. It can be
+   * changed at any time: a lower limit stops nothing, but no task starts until
+   * those that run leave room below it.
+   */
+  app.put("/api/admin/machines/:name/limits", async (c) => {
+    const body = await json(c);
+    const m = machine(c);
+    const after = parse(m.slurm ? partitionLimitsSchema : limitsSchema, body);
+    const before = { capCores: m.capCores, capMemoryMb: m.capMemoryMb, capGpus: m.capGpus };
+    if (isDeepStrictEqual(before, after)) return c.json(machineView(m));
+    store.transaction(() => {
+      store.updateMachine(m.name, after);
+      auditChanges(store, c.get("user").login, `machines.${m.name}`, before, after);
+      policy.emit({ type: "machine_limits_changed", machine: m.name });
+    });
+    dispatcher.schedule();
     return c.json(machineView(machine(c)));
   });
   /**

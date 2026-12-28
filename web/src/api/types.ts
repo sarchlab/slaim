@@ -568,6 +568,7 @@ export type PolicyEvent =
   | { type: "tasks_shut_out"; jobId: number; machine: string; tasks: number }
   | { type: "account_works"; user: string; machine: string }
   | { type: "machine_changed"; machine: string; status: string }
+  | { type: "machine_limits_changed"; machine: string }
   | { type: "queue_empty"; machine: string }
   | { type: "job_waiting_long"; jobId: number }
   | { type: "session_ended"; sessionId: number; user: string }

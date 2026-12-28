@@ -33,14 +33,16 @@ standalone session, a message, the end of a lasting session, a change of the glo
 machine's note, a wake-up you scheduled.
 Soon, but at most once a minute, by: a machine whose queue ran empty while tasks wait in the global
 queue (queue_empty); a machine that became ready, draining, unreachable or in error, or was removed
-(machine_changed); a user with queued tasks whose account on a Slurm cluster has begun to work
-(account_works); tasks that were lost (tasks_lost); a running task that was stopped as its machine
-ran short of memory, or by Slurm as it used more than was booked (tasks_stopped); pending tasks that
-their machine can no longer hold, and that are queued again (tasks_too_large); pending tasks whose
-owner's account on a Slurm cluster no longer works, queued again as well (tasks_shut_out); tasks that
-were about to start on a machine that was drained or went into error meanwhile, and wait in its queue
-again (tasks_returned); a job whose pending tasks waited long, or one of whose tasks waited long in
-Slurm (job_waiting_long).
+(machine_changed); an admin's change of how many cores, how much memory or how many GPUs of a machine
+tasks may use (machine_limits_changed; running tasks go on, though they may hold more than that); a
+user with queued tasks whose account on a Slurm cluster has begun to work (account_works); tasks that
+were lost (tasks_lost); a running task that was stopped as its machine ran short of memory, or by
+Slurm as it used more than was booked (tasks_stopped); pending tasks that their machine can no
+longer hold, and that are queued again (tasks_too_large); pending tasks whose owner's account on a
+Slurm cluster no longer works, queued again as well (tasks_shut_out); tasks that were about to start
+on a machine that was drained or went into error meanwhile, and wait in its queue again
+(tasks_returned); a job whose pending tasks waited long, or one of whose tasks waited long in Slurm
+(job_waiting_long).
 Only every few minutes, the interval that the prompt tells, by: tasks that finished, every one,
 counted by job and machine (tasks_finished); tasks that joined the global queue, e.g. added to an
 open job (tasks_queued), but soon if a machine's queue is empty then.

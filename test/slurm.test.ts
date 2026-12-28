@@ -363,6 +363,23 @@ describe("tasks on a partition", () => {
     expect((await c.api("alice", "GET", "/api/jobs/2")).body.taskCounts).toEqual({ running: 3 });
   });
 
+  it("go on if the core limit is lowered, also those that wait in Slurm; a partition has one of whole cores, and none of GPUs", async () => {
+    const c = await withPartition({}, { capCores: 4 });
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(6));
+    c.enqueue(1, "cluster");
+    await c.slaim.dispatcher.settled();
+    const setLimits = (capCores: number | null, capGpus: number | null = null) => c.api("admin", "PUT", "/api/admin/machines/cluster/limits", { capCores, capMemoryMb: null, capGpus });
+    for (const [refused, why] of [[setLimits(null), "is needed for a partition"], [setLimits(1.5), "whole cores only"], [setLimits(4, 0), "does not use the GPUs"]] as const) {
+      expect(await refused).toMatchObject({ status: 400, body: { error: expect.stringContaining(why) } });
+    }
+    expect((await setLimits(5)).body).toMatchObject({ runningTasks: 5, capCores: 5 });
+    await c.slaim.dispatcher.settled();
+    expect((await setLimits(2)).body).toMatchObject({ runningTasks: 5, inSlurm: { waitingTasks: 5 }, queue: { tasks: 1 } });
+    await pass(c, MINUTE);
+    expect((await c.api("alice", "GET", "/api/jobs/1")).body.taskCounts).toEqual({ running: 5, pending: 1 });
+  });
+
   it("fit if one of its nodes is large enough, within the admin's limits", async () => {
     const c = await withPartition({ largestNodes: [{ cores: 32, memoryMb: 64_000 }, { cores: 8, memoryMb: 512_000 }] }, { capCores: 16, capMemoryMb: 300_000 });
     await connect(c, "alice");

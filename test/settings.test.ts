@@ -7,6 +7,7 @@ import { SshExecutor } from "../src/executor/ssh.ts";
 import type { Target } from "../src/executor/types.ts";
 import { agentModel, testModel } from "../src/policy/model.ts";
 import { redactor } from "../src/policy/redact.ts";
+import { snapshot } from "../src/policy/tools.ts";
 import { addModel, dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 
 const SETTINGS = "/api/admin/settings";
@@ -43,6 +44,7 @@ describe("admin settings", () => {
       ["POST", `${MODELS}/1/test`],
       ["GET", "/api/admin/audit"],
       ["POST", "/api/admin/machines/m1/ssh", { workDir: "elsewhere" }],
+      ["PUT", "/api/admin/machines/m1/limits", { capCores: 1, capMemoryMb: null, capGpus: null }],
     ];
     for (const [method, path, body] of calls) {
       expect((await c.api("alice", method, path, body)).status, `${method} ${path}`).toBe(403);
@@ -52,7 +54,7 @@ describe("admin settings", () => {
     expect(c.slaim.settings.get("ssh").user).toBe("slaim");
     expect(c.slaim.settings.get("agent").maxSteps).toBe(20);
     expect(c.slaim.settings.agentModels()).toEqual(before);
-    expect(c.slaim.store.getMachine("m1")!.workDir).toBe("slaim");
+    expect(c.slaim.store.getMachine("m1")!).toMatchObject({ workDir: "slaim", capCores: null });
     expect(c.slaim.store.listAudit(10)).toEqual([]);
   });
 
@@ -798,6 +800,81 @@ describe("a machine's SSH settings", () => {
     c.enqueue(1, "m1");
     await c.tick();
     expect((await c.api("alice", "GET", "/api/tasks/1")).body).toMatchObject({ state: "pending", machine: "m1" });
+  });
+});
+
+describe("a machine's limits", () => {
+  const NONE = { capCores: null, capMemoryMb: null, capGpus: null };
+  const setLimits = (c: TestCluster, limits: object, machine = "m1") => c.api("admin", "PUT", `/api/admin/machines/${machine}/limits`, limits);
+  const states = (c: TestCluster) => c.slaim.store.listTasks({ limit: 100, order: "index" }).map((t) => t.state);
+
+  it("are set and lifted at any time, on record, and the agent hears of each change, also once it is on again", async () => {
+    const c = testCluster();
+    await c.addMachine("m1", { gpus: 2 });
+    c.executor.workers.get("m1")!.reachable = false;
+    await c.tick();
+    await c.tick();
+    c.slaim.store.takeAgentEvents(100);
+    const told = () => c.slaim.store.takeAgentEvents(100).map((e) => e.event).filter((e) => e.type === "machine_limits_changed");
+
+    expect(await setLimits(c, { capCores: 2.5, capMemoryMb: 4000, capGpus: 0 })).toMatchObject({
+      status: 200, body: { status: "unreachable", capCores: 2.5, capMemoryMb: 4000, capGpus: 0, capacity: { cores: 2.5, memoryMb: 4000, gpus: 0 } },
+    });
+    expect(told()).toEqual([{ type: "machine_limits_changed", machine: "m1" }]);
+    expect((await setLimits(c, { ...NONE, capMemoryMb: 4000 })).body).toMatchObject({ ...NONE, capMemoryMb: 4000, capacity: { cores: 8, memoryMb: 4000, gpus: 2 } });
+    const log = () => c.slaim.store.listAudit(10).map((e) => [e.user, e.key, e.oldValue, e.newValue]);
+    const logged = log();
+    expect(logged).toEqual([
+      ["admin", "machines.m1.capGpus", "0", "null"],
+      ["admin", "machines.m1.capCores", "2.5", "null"],
+      ["admin", "machines.m1.capGpus", "null", "0"],
+      ["admin", "machines.m1.capMemoryMb", "null", "4000"],
+      ["admin", "machines.m1.capCores", "null", "2.5"],
+    ]);
+
+    // Neither what changes nothing nor what is refused is told or logged.
+    const emit = vi.spyOn(c.slaim.policy, "emit");
+    expect((await setLimits(c, { ...NONE, capMemoryMb: 4000 })).status).toBe(200);
+    for (const wrong of [{ capCores: 0 }, { capCores: "4" }, { capMemoryMb: -1 }, { capGpus: 1.5 }, { capDisk: 1 }]) expect((await setLimits(c, { ...NONE, ...wrong })).status, JSON.stringify(wrong)).toBe(400);
+    expect((await setLimits(c, { capCores: 4 })).status).toBe(400); // the others would be lifted unsaid
+    expect((await setLimits(c, NONE, "nope")).status).toBe(404);
+    expect(log()).toEqual(logged);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("let more tasks start at once if they are raised; if they are lowered, all that runs goes on and nothing starts until there is room again", async () => {
+    const c = testCluster();
+    await c.addMachine("m1", {}, { capCores: 1 });
+    await c.api("alice", "POST", "/api/jobs", job(6));
+    c.enqueue(1, "m1");
+    await c.slaim.dispatcher.settled();
+    expect(states(c)).toEqual(["running", ...Array(5).fill("pending")]);
+    // Without a poll of the machine.
+    expect((await setLimits(c, { ...NONE, capCores: 3 })).body.runningTasks).toBe(3);
+    await c.slaim.dispatcher.settled();
+    await setLimits(c, { ...NONE, capCores: 2 });
+
+    const seen = (await c.api("alice", "GET", "/api/machines")).body[0];
+    expect(seen).toMatchObject({ usedCores: 3, capacity: { cores: 2 }, queue: { tasks: 3 } });
+    expect((snapshot(c.slaim.store) as any).machines[0]).toMatchObject({ cores: 2, coresInUse: 3 });
+    c.executor.finish(dir("1-0"), 0);
+    await c.tick();
+    expect(states(c)).toEqual(["succeeded", "running", "running", "pending", "pending", "pending"]);
+    c.executor.finish(dir("2-0"), 0);
+    await c.tick();
+    expect(states(c)).toEqual(["succeeded", "succeeded", "running", "running", "pending", "pending"]);
+  });
+
+  it("send pending tasks back to the global queue that are too large for them", async () => {
+    const c = testCluster();
+    await c.addMachine("m1");
+    await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 5, memoryMb: 1000 } }));
+    c.enqueue(1, "m1");
+    await c.slaim.dispatcher.settled();
+    expect(states(c)).toEqual(["running", "pending"]);
+    expect((await setLimits(c, { ...NONE, capCores: 4 })).body).toMatchObject({ runningTasks: 1, queue: null });
+    expect(states(c)).toEqual(["running", "queued"]);
+    expect(c.slaim.store.takeAgentEvents(100).map((e) => e.event)).toContainEqual({ type: "tasks_too_large", jobId: 1, machine: "m1", tasks: 1 });
   });
 });
 
