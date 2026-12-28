@@ -305,7 +305,7 @@ describe("a run's life", () => {
       if (status === 204) res.end();
       // One has nothing, one is too large, and one never ends.
       else if (++reports === 1) res.end();
-      else if (reports === 2) res.end(Buffer.alloc(17 * 1024 * 1024));
+      else if (reports === 2) res.end(Buffer.alloc(5 * 1024 * 1024));
       else res.write("still thinking");
       return true;
     };
@@ -433,9 +433,12 @@ describe("a run's life", () => {
     expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { ended: 0 } });
   });
 
-  it("waits with all others while the source is away, no longer after one that was reported meanwhile", async () => {
+  it.each([
+    ["is away", (res: ServerResponse) => res.destroy()],
+    ["does not take the token", (res: ServerResponse) => res.writeHead(401).end()],
+  ])("waits with all others while the source %s, no longer after one that was reported meanwhile", async (_, answer) => {
     const { pool, c } = await six();
-    const away = (_: string, res: ServerResponse) => !!res.destroy();
+    const away = (_: string, res: ServerResponse) => !!answer(res);
     pool.instead = away;
     await look(c);
     expect(pool.asked("report")).toHaveLength(4);
@@ -621,6 +624,8 @@ describe("what slaim does not take", () => {
       [{ resources: { cores: 1, memoryMb, diskMb: -1 } }, "resources.diskMb"], [{ results: Array(101).fill("a") }, "results"], [{ results: null }, "results"],
     ] as const) expect(await refusalOf({ sim }, work(over)), JSON.stringify(over)).toContain(`→ at ${where}`);
     expect(await refusalOf({ sim }, work({ priority: 3 }))).toContain('Unrecognized key: "priority"');
+    // Of many faults the first few are told.
+    expect((await refusalOf({ sim }, work({ results: Array(99).fill("/") }))).match(/✖/g)).toHaveLength(5);
     for (const name of ["stdout", "STDERR", ".slaim/x", "a".repeat(256), "a/".repeat(500) + "a", "/a", "a//b"]) {
       expect(await refusalOf({ sim }, work({ inputs: { [name]: "work.sh" } })), name).toContain("not a name for an input file");
     }
@@ -670,6 +675,7 @@ describe("what slaim does not take", () => {
     const about = { sim: { files: { "work.sh": program } } };
     for (const [answer, error] of [
       ["", "the answer is not JSON"], [{}, "→ at runs"], [{ jobs: [], runs: [] }, "→ at jobs"], [{ runs: Array(11).fill(good) }, "it gave 11 runs, though slaim asked for at most 10"],
+      [{ runs: Array(500_000).fill({}) }, "expected array to have <=100 items → at runs"],
       [{ jobs: about, runs: [good, { job: "sim" }] }, "→ at runs[1].id"], [{ jobs: about, runs: [good, { id: "no job" }] }, "→ at runs[1].job"],
       [{ jobs: about, runs: [good, { ...good, id: "r".repeat(201) }] }, "→ at runs[1].id"],
     ] as const) {
@@ -903,8 +909,10 @@ describe("a user's sources", () => {
     expect(await refused({})).toBe(`${bad}the answer is not JSON: <html>hello`);
     pool.instead = (_, res) => !!res.end("{}");
     expect(await refused({})).toContain(`${bad}the answer is not as it should be: `);
-    pool.instead = (_, res) => !!res.end(Buffer.alloc(17 * 1024 * 1024));
-    expect(await refused({})).toBe(`${bad}the answer is larger than 16 MB`);
+    pool.instead = (_, res) => !!res.end('{"gone":["1"]}');
+    expect(await refused({})).toContain("more ids than the 0 that slaim named → at gone");
+    pool.instead = (_, res) => !!res.end(Buffer.alloc(5 * 1024 * 1024));
+    expect(await refused({})).toBe(`${bad}the answer is larger than 4 MB`);
     expect(await views(c)).toEqual([]);
     expect((await c.api(null, "GET", "/api/sources")).status).toBe(401);
   });

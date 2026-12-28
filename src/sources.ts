@@ -9,11 +9,10 @@
  * with it: whether to try again is for the source to say, with another run.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream, mkdirSync, renameSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdirSync, renameSync } from "node:fs";
+import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { addAbortSignal, type Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { filesOn } from "./accounts.ts";
@@ -62,16 +61,16 @@ const JOB_OPEN_MS = 24 * HOUR;
 const CALL_MS = 2 * MINUTE;
 const READ_MS = 2 * MINUTE;
 const FETCH_MS = HOUR;
-const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 /** The pauses before a file that could not be fetched is asked for again. */
 const FETCH_PAUSES_MS = [5 * SECOND, 30 * SECOND];
 
 const claimAnswer = z.object({
   jobs: z.record(z.string(), z.unknown()).default({}),
-  runs: z.array(z.looseObject({ id: z.string().min(1).max(200).refine((s) => s.isWellFormed(), "must be valid Unicode"), job: z.string() })),
+  // Of a list that is too long no entry is looked at: millions of wrong ones, each with an error of its own, would take all of the head's memory.
+  runs: z.array(z.looseObject({ id: z.string().min(1).max(200).refine((s) => s.isWellFormed(), "must be valid Unicode"), job: z.string() })).max(MAX_CLAIM),
 });
 type OfferedRun = z.infer<typeof claimAnswer>["runs"][number];
-const renewAnswer = z.object({ gone: z.array(z.string()) });
 
 const filePath = z.string().refine(isRelativePath, "not a plain relative path");
 /** Whether the head can keep a job's file at this path. macOS takes 1024 bytes in all, with the directories above it. */
@@ -98,9 +97,6 @@ export interface SourceView extends Omit<Source, "user" | "token"> {
 
 /** Why slaim does not take a run: the source is told. */
 class Refusal extends Error {}
-
-/** The source answered, but not with success. */
-class NotTaken extends Error {}
 
 /** When what failed, or need not be done all the time, is next to be done. What is not in here is due. */
 class Pauses {
@@ -140,6 +136,9 @@ const reasonOf = (e: unknown): string => {
 
 /** Text for people of which a part may come from a source: cut to a bearable length, and without the token, which the source may repeat. That goes first, or a part of it could stay at the cut. */
 const shown = ({ token }: Pick<Source, "token">, text: string, most: number): string => redactor([token])(text).slice(0, most);
+
+/** The first things that are wrong with what a source gave: there can be as many as it has entries. */
+const faults = ({ issues }: z.ZodError): string => z.prettifyError({ issues: issues.slice(0, 5) });
 
 /** What there is in a stream; null, and nothing more is read, if that is more than `most` bytes. */
 async function readAll(stream: Readable, most: number): Promise<Buffer | null> {
@@ -306,9 +305,9 @@ export class Sources {
 
   /**
    * Calls the source and gives its answer, whose body is still to be read, if
-   * its status is one of success or one of `also`. Throws a `NotTaken` for
-   * any other, and another error if there is no answer. A redirect is not
-   * followed: the token goes to no other address than the one it is for.
+   * its status is one of success or one of `also`. Throws, with the reason,
+   * for any other, and if there is no answer. A redirect is not followed: the
+   * token goes to no other address than the one it is for.
    */
   private async call(source: Pick<Source, "url" | "token">, call: SourceCall, body: unknown, also: number[] = []): Promise<Answer> {
     const answer = await this.outside.send(this.outside.url(`${source.url}/${call}`), {
@@ -322,13 +321,13 @@ export class Sources {
     // The text helps whoever writes the service, but the status counts, also if the text does not come to an end.
     const text = await readAll(answer.body, MAX_ANSWER_BYTES).catch(() => null);
     // Of the address only as much as cannot well have the token in it, encoded.
-    throw new NotTaken(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
+    throw new Error(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
   }
 
   /** Calls the source for an answer in JSON. */
   private async ask<T>(source: Pick<Source, "url" | "token">, call: SourceCall, body: unknown, schema: z.ZodType<T>): Promise<T> {
     const text = (await readAll((await this.call(source, call, body)).body, MAX_ANSWER_BYTES))?.toString();
-    if (text === undefined) throw new Error("the answer is larger than 16 MB");
+    if (text === undefined) throw new Error("the answer is larger than 4 MB");
     let data: unknown;
     try {
       data = JSON.parse(text);
@@ -336,7 +335,7 @@ export class Sources {
       throw new Error(`the answer is not JSON: ${shown(source, text, 300)}`);
     }
     const parsed = schema.safeParse(data);
-    if (!parsed.success) throw new Error(`the answer is not as it should be: ${z.prettifyError(parsed.error)}`);
+    if (!parsed.success) throw new Error(`the answer is not as it should be: ${faults(parsed.error)}`);
     return parsed.data;
   }
 
@@ -346,8 +345,9 @@ export class Sources {
     return answer;
   }
 
-  private renewRuns(source: Pick<Source, "url" | "token">, runs: { id: string; state: string }[]): Promise<z.infer<typeof renewAnswer>> {
-    return this.ask(source, "renew", { leaseSeconds: LEASE_SECONDS, runs }, renewAnswer);
+  private renewRuns(source: Pick<Source, "url" | "token">, runs: { id: string; state: string }[]): Promise<{ gone: string[] }> {
+    const answer = z.object({ gone: z.array(z.string()).max(runs.length, `more ids than the ${runs.length} that slaim named`) });
+    return this.ask(source, "renew", { leaseSeconds: LEASE_SECONDS, runs }, answer);
   }
 
   // ---- taking runs
@@ -509,14 +509,17 @@ export class Sources {
     for (;;) {
       try {
         const hash = createHash("sha256");
-        const body = await this.open(source, text, goOn);
-        await pipeline(body, async function* (chunks: AsyncIterable<Buffer>) {
-          for await (const chunk of chunks) {
+        // A stream to the file could make it only after it was to be removed again, if the transfer breaks off early.
+        const file = await open(staged, "w");
+        try {
+          for await (const chunk of await this.open(source, text, goOn)) {
             goOn();
             hash.update(chunk);
-            yield chunk;
+            await file.writeFile(chunk);
           }
-        }, createWriteStream(staged));
+        } finally {
+          await file.close();
+        }
         const found = hash.digest("hex");
         if (found !== sha256) throw new Refusal(`the file ${path} has the SHA-256 ${found}, not ${sha256}`);
         return staged;
@@ -589,11 +592,11 @@ export class Sources {
     const due = ended.filter((r) => this.pauses.isOver(pause(r)));
     const runs = due.values();
     let left = ended.length - due.length;
-    /** Why the source could not be reached: then there is no use in going on. What else goes wrong is about one run. */
-    let silent: unknown;
+    /** Why the source takes no reports at all now: then there is no use in going on. */
+    let closed: unknown;
     const worker = async () => {
       for (const run of runs) {
-        if (silent !== undefined || this.stopping.signal.aborted || !store.getSource(source.id)) return;
+        if (closed !== undefined || this.stopping.signal.aborted || !store.getSource(source.id)) return;
         try {
           const end = await this.endOf(run);
           // While its files were read, the source may have been removed, or have said that the run is not slaim's any more.
@@ -607,9 +610,9 @@ export class Sources {
             continue;
           }
         } catch (e) {
-          // That there was no answer can be about this run as well, e.g. if its report is too large for a proxy: then the source answers a check.
-          if (!(e instanceof NotTaken) && (!store.getSource(source.id) || (await this.check(source)) !== null)) {
-            silent = e;
+          // If the source answers a check, it is about this run alone, e.g. as its report is too large for a proxy.
+          if (!store.getSource(source.id) || (await this.check(source)) !== null) {
+            closed = e;
             return;
           }
           store.noteSourceCall(source.id, "report", this.explain(source, new Error(`run ${run.runId}: ${reasonOf(e)}`)));
@@ -619,7 +622,7 @@ export class Sources {
       }
     };
     await Promise.all(Array.from({ length: REPORTS_AT_ONCE }, worker));
-    if (silent !== undefined) throw silent;
+    if (closed !== undefined) throw closed;
     this.pauses.end(`${source.id}/report`); // the next failure is the first in a row again
     // What went wrong stands until every run's end is told, or some would cover up that others cannot be.
     if (left === 0 && (due.length > 0 || source.errors.report)) store.noteSourceCall(source.id, "report", null);
@@ -673,6 +676,6 @@ export class Sources {
 
 function parseOffer<T>(schema: z.ZodType<T>, data: unknown, what = ""): T {
   const parsed = schema.safeParse(data);
-  if (!parsed.success) throw new Refusal(`${what}${z.prettifyError(parsed.error)}`);
+  if (!parsed.success) throw new Refusal(`${what}${faults(parsed.error)}`);
   return parsed.data;
 }

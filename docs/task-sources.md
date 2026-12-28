@@ -143,7 +143,7 @@ What holds for all of them:
 - slaim does not follow redirects of these calls. The base address must be the
   final one.
 - The answers to `claim` and `renew` are JSON objects, as described below. They must
-  begin within 1 minute, be complete within 2, and have 16 MB at most. If one is not
+  begin within 1 minute, be complete within 2, and have 4 MB at most. If one is not
   like that, slaim takes nothing of it, and it counts as a call that failed.
 - For `report` only the status counts. The body may be empty.
 - If the status is not one of success, say in the body what is wrong, as plain text or
@@ -178,7 +178,7 @@ A job:
 | --- | --- |
 | `name` | What people see in slaim, at most 200 characters. |
 | `intent` | What matters for when and where the runs are done, in plain words, at most 4000 characters, e.g. "needed by 8 am, New York time". slaim's scheduling agent reads it as the user's own words. |
-| `constraints` | What machines will do: `{ "os": "linux", "arch": "x86_64", "labels": ["bigmem"] }`. `os` is `linux` or `macos`, `arch` is `x86_64` or `arm64`, and the machine must have all of the `labels`, which slaim's admins have given to machines. Leave out what does not matter. |
+| `constraints` | What machines will do: `{ "os": "linux", "arch": "x86_64", "labels": ["bigmem"] }`. `os` is `linux` or `macos`, `arch` is `x86_64` or `arm64`, and the machine must have all of the `labels` (100 at most), which slaim's admins have given to machines. Leave out what does not matter. |
 | `files` | What the runs need, by path: a plain relative one, of at most 255 bytes between slashes and 800 in all. Each has two fields, both required: `url` is where slaim gets the file, `sha256` its SHA-256 as 64 hexadecimal digits in lower case. |
 
 None of these is required: `{}` is a job. slaim makes one job of its own for a key and
@@ -213,7 +213,7 @@ A run:
 | `inputs` | The files to put in the run's directory before it starts: by the name there, the path in the job's `files`. In the path, `{os}` and `{arch}` stand for those of the machine, with the values above. Without `inputs` the directory is empty. |
 | `results` | The names of up to 100 files that you want back, as plain relative paths in the run's directory. `stdout` and `stderr` are files too: what the command printed. |
 | `env` | Environment variables, `{ "SEED": "7" }`. A name has letters, digits and `_`, and does not begin with a digit. A value is text, also if it is a number: `"7"`, not `7`. |
-| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan, and does not end the run. |
+| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan. Nothing ends a run for its time, except where slaim uses another scheduler, Slurm: there it is stopped after three times as long (an hour at least, and at most what Slurm allows), and slaim starts it again with the longest time allowed. |
 
 A name in `inputs` is a plain relative path, of at most 255 bytes between slashes and
 1000 in all. `stdout`, `stderr` and `.slaim` are taken, in any case and also as
@@ -249,12 +249,13 @@ reported.
 
 The list of runs can be empty. So slaim asks when a user adds your service, gives it
 another token or checks it, to see whether address and token are right, and after a
-report that got no answer. Answer as always: `{ "gone": [] }`.
+report that you did not take. Answer as always: `{ "gone": [] }`.
 
 The answer has one field, `gone`, which is required: a list of the ids of those runs
 that are not slaim's any more, because you have marked them as lost, because you do not
 want them any more, or because you do not know them. slaim cancels them and does not
-report them. This is also how you cancel a run.
+report them. This is also how you cancel a run. More ids than there are in the request
+are an error.
 
 If a call fails, slaim asks again after 1 minute, then 2, 4, and then every 5
 minutes. So your service can be away for half an hour before the first lease is over.
@@ -294,9 +295,9 @@ All fields are always there. `files` and `missing` together have every name in
 | `cancelled` | Somebody cancelled it in slaim, before it started or while it ran. |
 | `refused` | slaim did not take the run: see [claim](#claim-give-me-work). |
 
-If a machine is lost while it runs a command, or runs short of memory, slaim
-starts the command again elsewhere, and you hear only of the end. slaim does not
-start a command again that failed.
+If a machine is lost while it runs a command, or runs short of memory, or if Slurm
+stops the command as its time is up, slaim starts the command again, and you hear only
+of the end. slaim does not start a command again that failed.
 
 The files of one report have 4 MB at most, all together; as base64, a request can
 have nearly 6 MB. See whether your host takes that much, or name only small files.
@@ -310,8 +311,7 @@ What slaim does with your answer:
 | --- | --- |
 | 200 to 299 | Done. The body does not matter. |
 | 409 or 410 | The run is not slaim's any more, as you have marked it as lost or do not want it. slaim forgets it. The body does not matter. |
-| any other | It reports this run again after 1 minute, then 2, 4, 8, and then every 15 minutes, for as long as it takes. |
-| no answer | It calls `renew` with no runs. If you answer that, it takes the failure to be about this run, e.g. a report too large for your host, and does as in the line above. If not, it reports all runs that have ended again, after 1 minute, then 2, 4, and then every 5 minutes. |
+| any other, or no answer | It calls `renew` with no runs. If you answer that as you should, the failure is about this run, e.g. as its report is too large for your host: slaim reports it again after 1 minute, then 2, 4, 8, and then every 15 minutes, for as long as it takes, and goes on with the others. If not, e.g. as the token is wrong, all reports wait: for 1 minute, then 2, 4, and then every 5 minutes. |
 
 ## 3. What your service must do right
 

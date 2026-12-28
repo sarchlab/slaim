@@ -71,7 +71,7 @@ export const aboutJobSchema = z.strictObject({
     .strictObject({
       os: z.enum(["linux", "macos"]).optional(),
       arch: z.string().optional(),
-      labels: z.array(z.string()).default([]),
+      labels: z.array(z.string()).max(100).default([]),
     })
     .prefault({}),
 });

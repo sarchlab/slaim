@@ -126,7 +126,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
       if (run?.state !== "claimed") return { status: 409, body: { error: "this run is not yours any more" } };
       const lacks = Object.entries(missing).map(([name, why]) => `${name}: ${why}`).join("\n");
       db.prepare("UPDATE run SET state = ?, error = ?, url = ? WHERE id = ?").run(outcome, error || lacks || null, url, id);
-      // Without all of its results a task is not done, though its command went well.
+      // Without all of its results a task is not done, though its command went well. They are stored as text, which these are: other files would not survive that.
       if (outcome === "succeeded" && !lacks) {
         const result = Object.fromEntries(Object.entries(files).map(([name, base64]) => [name, Buffer.from(base64, "base64").toString()]));
         db.prepare("UPDATE task SET state = 'done', result = ? WHERE id = ?").run(JSON.stringify(result), run.task);
