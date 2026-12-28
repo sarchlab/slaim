@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { LEFT_BEHIND, NOT_FOUND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
 import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
@@ -191,6 +192,8 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * e.g. because the account may store nothing more.
  */
 export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
+  // A line that is in no job's name, whatever users call their jobs: it is another one each time.
+  const end = `end-${randomBytes(8).toString("hex")}`;
   return `
 ${setUp(slurm)}
 ${IN_UTC}
@@ -208,59 +211,62 @@ for t in ${watch.map(sq).join(" ")}; do
 done
 # Without --all it says nothing of jobs in a partition that is hidden.
 jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
-nl='
-'
-jobs="$nl$jobs$nl"
 root=${sq(workDir)}
-# The state of the attempt's job, for how long it has run, when it started or will, and why it waits, which may be any text.
+# The state of the next task's job, for how long it has run, when it started or will, and why it waits, which may be any text.
 look() {
-  name="$nl$root/$1|"
-  case "$jobs" in
-    *"$name"*)
-      row=\${jobs#*"$name"}; row=\${row%%"$nl"*}
-      state=\${row%%"|"*}; row=\${row#*"|"}
-      ran=\${row%%"|"*}; row=\${row#*"|"}
-      starts=\${row%%"|"*} why=\${row#*"|"} ;;
-    *) state=- ran=- starts= why= ;;
-  esac
+  IFS= read -r row || exit 1
+  state=\${row%%"|"*}; row=\${row#*"|"}
+  ran=\${row%%"|"*}; row=\${row#*"|"}
+  starts=\${row%%"|"*} why=\${row#*"|"}
 }
 over() {
   case "$state" in -|${OVER.join("|")}) true ;; *) false ;; esac
 }
-for t in ${kill.map(sq).join(" ")}; do
-  look "$t"
-  over || scancel --user="$me" --name="$root/$t" || exit 1
-  [ "$state" != - ] || [ -e "$t/.slaim/killed" ] || echo "unmarked $t"
-done
-for t in ${watch.map(sq).join(" ")}; do
-  s="$t/.slaim" code= node= pk= lost= was= took=
-  look "$t"
-  if [ -f "$s/exit_code" ]; then code=$(cat "$s/exit_code"); fi
-  if [ -f "$s/node" ]; then node=$(cat "$s/node"); fi
-  pk=$(peak "$t")
-  if over; then
-    if [ -e "$s/ended" ]; then IFS='|' read -r was took < "$s/ended"; fi
-    if [ "$state" = - ] && [ -n "$was" ]; then
-      # Slurm forgets a job some time after its end, which may be before the exit code shows.
-      state=$was ran=$took
-    elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
-      { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
+# In one pass over the list: with many jobs and tasks, a search of it in the shell for each task takes longer than a
+# poll may. awk reads the names of the tasks' jobs, an empty line, the list and a last line, all on stdin, as arguments
+# have a limit. It prints what the list has of each, in the order in which the loops look, but nothing before that last
+# line: a job that is not in a list that was cut off may still run. If the loops find too few lines, the script fails.
+printf '%s\\n' ${[...kill, ...watch].map((t) => sq(`${workDir}/${t}`)).join(" ")} '' "$jobs" ${end} | LC_ALL=C awk -F'|' '
+  !listed { if ($0 == "") listed = 1; else names[++n] = $0; next }
+  NF > 1 && !($1 in rows) { rows[$1] = substr($0, length($1) + 2) }
+  $0 == "${end}" { for (i = 1; i <= n; i++) print ((names[i] in rows) ? rows[names[i]] : "-|-||") }
+' | {
+  for t in ${kill.map(sq).join(" ")}; do
+    look
+    # On stdin are the lines for the other tasks, which a site's own scancel may read.
+    over || scancel --user="$me" --name="$root/$t" < /dev/null || exit 1
+    [ "$state" != - ] || [ -e "$t/.slaim/killed" ] || echo "unmarked $t"
+  done
+  for t in ${watch.map(sq).join(" ")}; do
+    s="$t/.slaim" code= node= pk= lost= was= took=
+    look
+    if [ -f "$s/exit_code" ]; then code=$(cat "$s/exit_code"); fi
+    if [ -f "$s/node" ]; then node=$(cat "$s/node"); fi
+    pk=$(peak "$t")
+    if over; then
+      if [ -e "$s/ended" ]; then IFS='|' read -r was took < "$s/ended"; fi
+      if [ "$state" = - ] && [ -n "$was" ]; then
+        # Slurm forgets a job some time after its end, which may be before the exit code shows.
+        state=$was ran=$took
+      elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
+        { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
+      fi
+      # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
+      # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
+      if [ ! -e "$s/ended" ] || late "$t"; then
+        if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
+      fi
+    elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
+      # It was on its way, and has got there.
+      rm -f "$s/ended" "$s/killed" "$s/refused"
     fi
-    # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
-    # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
-    if [ ! -e "$s/ended" ] || late "$t"; then
-      if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
-    fi
-  elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
-    # It was on its way, and has got there.
-    rm -f "$s/ended" "$s/killed" "$s/refused"
-  fi
-  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
-  printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
-  if [ -n "$code" ]; then stderr "$t"; fi
-done
-echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
-echo done
+    echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
+    printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
+    if [ -n "$code" ]; then stderr "$t"; fi
+  done
+  echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
+  echo done
+}
 `.trim();
 }
 
