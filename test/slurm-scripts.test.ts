@@ -430,8 +430,9 @@ describe("what slaim keeps in an account", () => {
       // Also if it has become theirs since the file was found there.
       let c = outside("/usr");
       vi.spyOn(c.executor as unknown as { exists: () => Promise<boolean> }, "exists").mockResolvedValue(true);
-      for (const read of [c.executor.readFile(c.target, attempt, "stdout"), c.executor.archive(c.target, attempt)]) {
-        await expect(text((await read)!)).rejects.toThrow(notOwn(c));
+      // One after the other: a stream that breaks off before it is read has nobody to tell.
+      for (const read of [() => c.executor.readFile(c.target, attempt, "stdout"), () => c.executor.archive(c.target, attempt)]) {
+        await expect(text((await read())!)).rejects.toThrow(notOwn(c));
       }
       // Nor by the job, on a node where it is another's. It says nothing of a wrapper that is not there.
       c = outside();
