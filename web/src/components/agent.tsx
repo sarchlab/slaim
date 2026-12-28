@@ -56,9 +56,11 @@ export function EventName({ event: e }: { event: PolicyEvent }) {
     case "tasks_returned":
       return <>{count(e.tasks)} {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /> back in the queue of {e.machine}, which takes none now</>;
     case "tasks_stopped":
-      return <>{count(e.tasks)} {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /> stopped on {e.machine}, which ran short of memory</>;
+      return <>{count(e.tasks)} {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /> stopped on {e.machine} for memory</>;
     case "tasks_too_large":
       return <>{count(e.tasks)} {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /> too large for {e.machine} now</>;
+    case "tasks_shut_out":
+      return <>{count(e.tasks)} {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /> back from {e.machine}, where their owner's account does not work</>;
     case "machine_changed":
       return <>{e.machine} {e.status === "removed" ? "removed" : `now ${e.status}`}</>;
     case "queue_empty":

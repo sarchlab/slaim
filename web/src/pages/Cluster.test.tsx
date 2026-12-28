@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { ClusterSummary } from "../api/types.ts";
+import { partition } from "../test/machines.ts";
 import { fakeFetch, renderApp } from "../test/render.tsx";
 import { UserColors } from "../components/marks.tsx";
 import { Cluster } from "./Cluster.tsx";
@@ -10,7 +11,7 @@ const summary: ClusterSummary = {
   memoryMb: { capacity: 2 * 1024 ** 2, scheduled: 1024 ** 2 },
   gpus: { capacity: 0, used: 0 },
   machines: { total: 3, ready: 2, draining: 0, down: 1 },
-  tasks: { running: 40, pending: 300, queued: 900 },
+  tasks: { running: 40, waitingInSlurm: 0, pending: 300, queued: 900 },
   users: [
     { user: "alice", cores: 200, gpus: 0, running: 30, waiting: 1000, jobs: 2 },
     { user: "bob", cores: 56, gpus: 0, running: 10, waiting: 200, jobs: 1 },
@@ -120,4 +121,18 @@ test("explains a long wait by what even the smallest waiting task needs", async 
   unmount();
   show(3, 4);
   expect(await screen.findByText(/each needs 3 to 4 cores, 1\.0 GB; the most free on any machine is 2 cores\./)).toBeTruthy();
+});
+
+test("an unreachable partition's tasks are not said to be queued again, and those waiting in Slurm are counted", async () => {
+  vi.stubGlobal("fetch", fakeFetch({
+    "GET /api/cluster/summary": {
+      body: { ...summary, tasks: { ...summary.tasks, waitingInSlurm: 17 }, attention: [{ kind: "machines", machines: [{ name: "cluster", status: "unreachable", error: null, lastSeen: 1_800_000_000_000 }] }] },
+    },
+    "GET /api/cluster/history?hours=24": { body: [] },
+    "GET /api/machines": { body: [partition({ status: "unreachable" })] },
+  }));
+  renderApp(<Cluster />, "/");
+  expect(await screen.findByText(/What was given to Slurm goes on there, and counts as running\./)).toBeTruthy();
+  expect(screen.queryByText(/queued again/)).toBeNull();
+  expect(screen.getByText("waiting in Slurm").textContent).toBe("17waiting in Slurm");
 });

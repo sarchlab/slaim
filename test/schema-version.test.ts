@@ -36,7 +36,7 @@ describe("the database's schema version", () => {
     const path = join(tempDir(), "slaim.db");
     const store = new Store(path);
     store.addMachine({ name: "m1", host: "m1", port: null, sshUser: "slaim", workDir: "slaim", labels: [], capCores: null, capMemoryMb: null, capGpus: null });
-    const use = { usedCores: 2, scheduledMemoryMb: 500, load1: 1.5, memoryInUseMb: 800 };
+    const use = { usedCores: 2, scheduledMemoryMb: 500, load1: 1.5, memoryInUseMb: 800, partition: null };
     store.sampleUsage([{ id: 1, ...use }], 1000);
     store.close();
     const old = new DatabaseSync(path);
@@ -81,20 +81,21 @@ describe("the database's schema version", () => {
     expect(versionOf(path)).toBe(version);
   });
 
-  describe("of version 11", () => {
-    /** A database as version 11 left it: an open job with a finished, a running, a pending and a queued task, a run of the agent, and these rows of `params`. */
-    const version11 = (params: Record<string, unknown> = {}) => {
+  describe("of version 12", () => {
+    /** A database as version 12 left it: two machines and a third that was removed, an open job with a finished, a running, a pending and a queued task, a run of the agent, a sample of the machines' use, and these rows of `params`. */
+    const version12 = (params: Record<string, unknown> = {}) => {
       const path = join(tempDir(), "slaim.db");
       const db = new DatabaseSync(path);
       db.exec("PRAGMA journal_mode = WAL");
-      db.exec(schemaOf("dac7974"));
+      db.exec(schemaOf("a60b943"));
       db.exec(`
         INSERT INTO users (login, isAdmin, createdAt) VALUES ('alice', 1, 1);
-        INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, createdAt) VALUES ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 1);
+        INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, createdAt) VALUES
+          ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 1), ('gone', 'gone', 'slaim', 'slaim', 'ready', 8, 16000, 1), ('m3', 'm3', 'runner', 'work', 'ready', 4, 8000, 1);
         INSERT INTO sessions (user, openingId, createdAt) VALUES ('alice', 1, 1);
         INSERT INTO messages (sessionId, author, text, at) VALUES (1, 'alice', 'soon, please', 1);
-        INSERT INTO jobs (user, name, sessionId, token, acceptsTasks, defaultResources, defaultEstimateMinutes, waitingSince, createdAt)
-          VALUES ('alice', 'sweep', 1, 't', 1, '{"cores":1,"memoryMb":100}', 5, 1, 1);
+        INSERT INTO jobs (user, name, sessionId, token, acceptsTasks, defaultResources, defaultEstimateMinutes, defaultInputs, waitingSince, createdAt)
+          VALUES ('alice', 'sweep', 1, 't', 1, '{"cores":1,"memoryMb":100}', 5, '{"sim":"bin/sim"}', 1, 1);
         INSERT INTO tasks (jobId, idx, command, cores, memoryMb, gpus, diskMb, estimateMinutes, fingerprint, commandKey, state, machine, queuePos, enqueuedAt, peakMemoryMb, placedAt, startedAt, finishedAt, bookedMemoryMb) VALUES
           (1, 0, './sim 0', 2, 100, 0, 0, 2.5, './sim _', 'a', 'succeeded', 'm1', NULL, 500, 90, 1000, 1000, 61000, 150),
           (1, 1, './sim 1', 1, 200, 0, 0, NULL, './sim _', 'b', 'running', 'm1', NULL, 500, 70, 2000, 2000, NULL, 250),
@@ -103,7 +104,10 @@ describe("the database's schema version", () => {
         INSERT INTO task_events (taskId, jobId, attempt, at, state, reason, machine, bookedMemoryMb) VALUES (2, 1, 0, 2000, 'running', 'started', 'm1', 250);
         INSERT INTO agent_runs (startedAt, finishedAt, attempt, provider, model, instructions, prompt, summary) VALUES (1, 3, 1, 'openai', 'some-model', 'i', 'p', 'Done.');
         INSERT INTO agent_steps (runId, step, at, text, toolCalls, inputTokens, outputTokens) VALUES (1, 1, 2, 'Done.', '[]', 100, 10);
-        PRAGMA user_version = 11;
+        INSERT INTO usage_samples (at, running, waiting) VALUES (5000, 1, 2);
+        INSERT INTO machine_samples (at, machineId, usedCores, scheduledMemoryMb, load1, memoryInUseMb) VALUES (5000, 1, 1, 250, 0.5, 900), (5000, 3, 0, 0, 0, 100);
+        DELETE FROM machines WHERE name = 'gone';
+        PRAGMA user_version = 12;
       `);
       const insert = db.prepare("INSERT INTO params (key, value) VALUES (?, ?)");
       for (const [key, value] of Object.entries(params)) insert.run(key, JSON.stringify(value));
@@ -120,27 +124,39 @@ describe("the database's schema version", () => {
         agentModels: { lastId: 2, models: [{ id: 2, provider: "chatgpt", account: "client-1" }] },
         chatgpt: { hostId: "urn:uuid:1", accounts: [{ id: "client-1", subject: "user-ada", email: "ada@example.com" }] },
       };
-      const { path, db } = version11(others);
+      const { path, db } = version12(others);
       db.close();
       const store = new Store(path);
       for (const [key, value] of Object.entries(others)) expect(store.getParam(key), key).toEqual(value);
       expect(store.getUser("alice")).toMatchObject({ isAdmin: true });
-      expect(store.getMachine("m1")).toMatchObject({ status: "ready", cores: 8 });
+      expect(store.listMachines()).toMatchObject([
+        { id: 1, name: "m1", sshUser: "slaim", workDir: "slaim", slurm: null, status: "ready", cores: 8, memoryMb: 16000 },
+        { id: 3, name: "m3", sshUser: "runner", workDir: "work", slurm: null, status: "ready", cores: 4, memoryMb: 8000 },
+      ]);
+      // What refers to machines still does, and the ID of one that was removed is not used again.
+      const { at, machines } = store.machineHistory(0);
+      expect(at).toEqual([5000]);
+      expect(machines).toEqual({
+        m1: { usedCores: [1], scheduledMemoryMb: [250], load1: [0.5], memoryInUseMb: [900] },
+        m3: { usedCores: [0], scheduledMemoryMb: [0], load1: [0], memoryInUseMb: [100] },
+      });
       expect(store.getJobSummary(1)).toMatchObject({
         name: "sweep", intent: "soon, please", defaultResources: { cores: 1, memoryMb: 100 }, defaultEstimateMinutes: 5,
-        defaultInputs: {}, taskCounts: { succeeded: 1, running: 1, pending: 1, queued: 1 },
+        defaultInputs: { sim: "bin/sim" }, taskCounts: { succeeded: 1, running: 1, pending: 1, queued: 1 },
       });
       expect(store.listTasks({ jobId: 1, limit: 10 })).toMatchObject([
-        { command: "./sim 0", state: "succeeded", peakMemoryMb: 90, finishedAt: 61000, estimateMinutes: 2.5, bookedMemoryMb: 150, inputs: {} },
-        { command: "./sim 1", state: "running", peakMemoryMb: 70, startedAt: 2000, bookedMemoryMb: 250, inputs: {} },
+        { command: "./sim 0", state: "succeeded", peakMemoryMb: 90, finishedAt: 61000, estimateMinutes: 2.5, bookedMemoryMb: 150, inputs: {}, node: null },
+        { command: "./sim 1", state: "running", peakMemoryMb: 70, startedAt: 2000, bookedMemoryMb: 250, waitsInSlurm: false, node: null },
         { command: "./sim 2", state: "pending", enqueuedAt: 600, bookedMemoryMb: 350, inputs: {} },
         { command: "./sim 3", state: "queued", bookedMemoryMb: null, inputs: {} },
       ]);
       expect(store.taskHistory(2)).toMatchObject([{ state: "running", reason: "started", bookedMemoryMb: 250 }]);
-      // The open job takes tasks with inputs from now on.
-      const task = { command: "./sim 4", env: {}, fingerprint: "./sim _", cores: 1, memoryMb: 100, gpus: 0, diskMb: 0, inputs: { sim: "bin/sim" } };
-      expect(store.appendTasks(1, "later", "hash", () => [task])).toMatchObject({ outcome: "added" });
-      expect(store.getTask(5)).toMatchObject({ inputs: { sim: "bin/sim" } });
+      // A partition, which has no account of its own, can be added now.
+      const slurm = { partition: "batch", setup: null, sbatchArgs: null, size: null };
+      store.addMachine({ name: "cluster", host: "login", port: null, sshUser: null, slurm, workDir: "slaim", labels: [], capCores: 8, capMemoryMb: null, capGpus: null });
+      expect(store.getMachine("cluster")).toMatchObject({ id: 4, sshUser: null, slurm });
+      store.deleteMachine("m3");
+      expect(Object.keys(store.machineHistory(0).machines)).toEqual(["m1"]);
       const notKnown = { cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };
       expect(store.getAgentRun(1)).toMatchObject({ summary: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown, steps: [{ text: "Done.", inputTokens: 100, outputTokens: 10, ...notKnown }] });
       store.close();
@@ -149,7 +165,7 @@ describe("the database's schema version", () => {
     });
 
     it("has the same tables, columns and indexes afterwards as a new one", () => {
-      const { path, db } = version11();
+      const { path, db } = version12();
       db.close();
       const fresh = join(tempDir(), "slaim.db");
       for (const p of [path, fresh]) new Store(p).close();
@@ -165,20 +181,21 @@ describe("the database's schema version", () => {
     });
 
     it("is converted whole or not at all", () => {
-      const { path, db } = version11();
-      // In the way of the last step of the conversion.
-      db.exec("ALTER TABLE tasks ADD COLUMN inputs TEXT");
+      const { path, db } = version12();
+      // In the way of a late step of the conversion.
+      db.exec("ALTER TABLE tasks ADD COLUMN node TEXT");
       db.close();
       expect(() => new Store(path)).toThrow(/duplicate column name/);
-      expect(versionOf(path)).toBe(11);
+      expect(versionOf(path)).toBe(12);
       const after = new DatabaseSync(path, { readOnly: true });
       // Nothing of the steps before it stays.
-      expect(after.prepare("SELECT name FROM pragma_table_info('jobs') WHERE name = 'defaultInputs'").all()).toEqual([]);
+      expect(after.prepare("SELECT name FROM pragma_table_info('machines') WHERE name = 'slurm'").all()).toEqual([]);
+      expect(after.prepare("SELECT sshUser FROM machines").all()).toEqual([{ sshUser: "slaim" }, { sshUser: "runner" }]);
       after.close();
     });
 
     it("is converted with what is still in its write-ahead log, as after a crash", () => {
-      const { path, db } = version11();
+      const { path, db } = version12();
       const store = new Store(path);
       expect(store.countTasks({})).toBe(4);
       store.close();

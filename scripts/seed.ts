@@ -166,7 +166,7 @@ export const BIG_TASKS = 100_000;
 /** The cores the policy agent lets the big sweep hold, so that others' jobs go on. */
 const BIG_SHARE = 16_384;
 /** No limit: the seed puts tasks only where they fit. */
-const ANY: Resources = { cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 };
+const ANY: Resources[] = [{ cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 }];
 
 export function machineSpecs(now: number): MachineSpec[] {
   const specs: MachineSpec[] = [];
@@ -542,7 +542,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const share = t > until ? 0 : (ago > 15.3 ? 0.35 : Math.min(1, 0.35 + (15.3 - ago) / 1.5)) * (1 - 0.45 * Math.sin((ago * Math.PI) / (3 + (k % 7))) ** 2);
         const use = { usedCores: Math.round(full.usedCores * share), scheduledMemoryMb: Math.round(full.scheduledMemoryMb * share) };
         const down = m.downSince !== undefined && t > until;
-        return { id: v.id, ...use, ...(down ? { load1: null, memoryInUseMb: null } : measured(m.name, use, m.memoryMb)) };
+        return { id: v.id, partition: null, ...use, ...(down ? { load1: null, memoryInUseMb: null } : measured(m.name, use, m.memoryMb)) };
       };
       const first = Math.ceil((now - DAY) / USAGE_SAMPLE_MS) * USAGE_SAMPLE_MS;
       for (let t = first; t <= now; t += USAGE_SAMPLE_MS) {

@@ -45,7 +45,7 @@ export const tempDir = () => mkdtempSync(join(tmpdir(), "slaim-test-"));
 
 const most = Number.MAX_SAFE_INTEGER;
 /** A machine's size that any task fits: for `Store.enqueue` in tests. */
-export const anySize = { cores: most, memoryMb: most, gpus: most, diskMb: most };
+export const anySize = [{ cores: most, memoryMb: most, gpus: most, diskMb: most }];
 
 /**
  * A job of alice's for `Store.createJob`, which tells the policy agent

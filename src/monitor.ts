@@ -1,14 +1,16 @@
-import { reservedMemoryMb, runDir, type Job, type Machine, type Store, type Task } from "./db.ts";
-import { targetOf, type Dispatcher } from "./dispatcher.ts";
+import { targetOf } from "./accounts.ts";
+import { reservedMemoryMb, type Machine, type Store, type Task } from "./db.ts";
+import type { Dispatcher } from "./dispatcher.ts";
 import type { Executor, Target } from "./executor/types.ts";
+import type { Partitions } from "./partitions.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { headTimeZone } from "./recurrence.ts";
 import { taskToStop, type MemoryUser } from "./scheduler.ts";
-
-const dirOf = (t: Task & { job: Job }) => runDir(t.job, t);
+import { dirOf, type TaskPolls } from "./taskpolls.ts";
 
 export interface MonitorOptions {
   pollIntervalSeconds: number;
+  slurmPollSeconds: number;
   unreachableAfterPolls: number;
   longWaitMinutes: number;
   reprobeMinutes: number;
@@ -29,6 +31,9 @@ const PASS_REST = 9;
  */
 const KILL_SETTLES_MS = 8_000;
 
+/** One that is yet to be probed is not, unless it is a partition of a Slurm cluster, which may wait for a user's account to be probed with. */
+const isPolled = (m: Machine) => m.status !== "unprobed" || m.slurm !== null;
+
 /** A pass that no time has been set for yet. */
 function newPass() {
   let resolve!: () => void;
@@ -39,9 +44,9 @@ function newPass() {
 /**
  * Watches the workers. Each tick asks for a poll of every machine (one SSH
  * round trip per machine), which records finished and lost tasks, memory
- * peaks and the machine's load, and then lets the dispatcher start what is
- * pending. Machines do
- * not wait for each other: one that hangs delays only its own next poll.
+ * peaks and the machine's load (`TaskPolls`), and then lets the dispatcher start
+ * what is pending. Machines do not wait for each other: one that hangs delays
+ * only its own next poll.
  *
  * It keeps no task state of its own: what is running is read from the
  * database on every poll, so the first one after a head restart reconciles
@@ -55,6 +60,10 @@ function newPass() {
  * only a successful probe leads back to `ready`: the monitor probes a
  * machine when it answers polls again, and an `error` machine now and then.
  * The policy agent is told of each change, and of what became of tasks.
+ *
+ * All this is for machines on which slaim runs the tasks itself. What there is
+ * to watch of the partitions of Slurm clusters is up to `Partitions`, which
+ * each tick gives the chance to.
  */
 export class Monitor {
   /** Failed polls in a row, and when a machine in the `error` state was last probed by a tick; both by machine id. */
@@ -81,6 +90,8 @@ export class Monitor {
   private store: Store;
   private executor: Executor;
   private dispatcher: Dispatcher;
+  private taskPolls: TaskPolls;
+  private partitions: Partitions;
   /** Called in one transaction with the change it reports: if the event cannot be recorded, the change waits for the next poll or pass. */
   private emit: (event: PolicyEvent) => void;
   /** Asked whenever a value is needed, so that a changed setting applies at once. */
@@ -90,12 +101,16 @@ export class Monitor {
     store: Store,
     executor: Executor,
     dispatcher: Dispatcher,
+    taskPolls: TaskPolls,
+    partitions: Partitions,
     emit: (event: PolicyEvent) => void,
     options: () => MonitorOptions,
   ) {
     this.store = store;
     this.executor = executor;
     this.dispatcher = dispatcher;
+    this.taskPolls = taskPolls;
+    this.partitions = partitions;
     this.emit = emit;
     this.options = options;
   }
@@ -141,7 +156,7 @@ export class Monitor {
    */
   async requestTick(): Promise<void> {
     if (this.stopped) return;
-    const machines = this.store.listMachines().filter((m) => m.status !== "unprobed");
+    const machines = this.store.listMachines().filter(isPolled);
     await Promise.all(machines.map((m) => this.requestPoll(m)));
     // No need to wait for more answers. Without any machine there is still what only depends on the time.
     if (this.due || machines.length === 0) await this.requestPass(0);
@@ -168,7 +183,7 @@ export class Monitor {
       .then(() => {
         // It may have been changed or removed in the meantime.
         const now = this.store.getMachine(machine.name);
-        if (now?.id === machine.id && now.status !== "unprobed") return this.requestPoll(now);
+        if (now?.id === machine.id && isPolled(now)) return this.requestPoll(now);
       });
     return running.next;
   }
@@ -295,6 +310,10 @@ export class Monitor {
    * if a machine of the same name was registered since.
    */
   async probe(machine: Machine): Promise<Machine | null> {
+    if (machine.slurm) {
+      await this.partitions.probe(machine);
+      return this.store.isRegistered(machine) ? this.store.getMachine(machine.name)! : null;
+    }
     const applies = this.issue(machine);
     const seen = await this.look(targetOf(machine));
     if (!applies()) return null;
@@ -308,80 +327,27 @@ export class Monitor {
   }
 
   private async pollMachine(machine: Machine): Promise<void> {
-    // Of an attempt whose input files are still on their way nothing runs, and
-    // nothing will now that it is to be killed: that is done already, and the
-    // machine need not wait for the files to take other tasks.
-    this.store.clearKills(machine.name, this.store.pendingKills(machine.name).filter((dir) => this.dispatcher.isDelivering(dir)));
-    // An attempt whose start is still on its way has no files on the worker
-    // yet: it cannot be polled, and a kill for it would do nothing and be
-    // forgotten. Both wait for a poll issued after the start was answered.
-    const started = (dir: string) => !this.dispatcher.isStarting(dir);
-    const watched = this.store.runningTasks(machine.name).filter((t) => started(dirOf(t)));
-    const kills = this.store.pendingKills(machine.name).filter(started);
-    // Starts answered while the poll is under way may not be in its measurement.
+    if (machine.slurm) return this.partitions.poll(machine);
+    const business = this.taskPolls.business(machine);
     const applies = this.issue(machine);
-    const issuedAt = Date.now();
-    let result;
-    try {
-      result = await this.executor.poll(targetOf(machine), watched.map(dirOf), kills);
-    } catch (e) {
-      if (!applies()) return;
+    const answer = await this.taskPolls.send(machine, targetOf(machine), business, applies);
+    if (!answer) return;
+    if ("error" in answer) {
       const failures = (this.failedPolls.get(machine.id) ?? 0) + 1;
       this.failedPolls.set(machine.id, failures);
       // Repeated while the machine stays away, so that no running task is
       // ever left on an unreachable machine, e.g. after a crash of the head.
       if (failures >= this.options().unreachableAfterPolls || machine.status === "unreachable") {
         this.store.transaction(() => {
-          const lost = Map.groupBy(this.store.loseMachine(machine.name, (e as Error).message), (t) => t.jobId);
+          const lost = Map.groupBy(this.store.loseMachine(machine.name, answer.error.message), (t) => t.jobId);
           for (const [jobId, tasks] of lost) this.emit({ type: "tasks_lost", jobId, machine: machine.name, tasks: tasks.length });
         });
       }
       return;
     }
-    // The machine was removed during the poll (and perhaps another one
-    // registered under its name), or its account or work directory was
-    // changed: the answer is about a machine we no longer have.
-    if (!applies()) return;
+    const { result, running, issuedAt } = answer;
     this.failedPolls.delete(machine.id);
-    this.store.clearKills(machine.name, kills);
-    if (kills.length > 0) this.killsSettle.set(machine.id, Date.now() + KILL_SETTLES_MS);
-    this.store.updateMachine(machine.name, {
-      load1: result.load1,
-      freeMemoryMb: result.freeMemoryMb,
-      freeDiskMb: result.freeDiskMb,
-      measuredAt: issuedAt,
-    });
-    const running: (Task & MemoryUser)[] = [];
-    for (const before of watched) {
-      const status = result.tasks.get(dirOf(before));
-      // The task may have been cancelled or lost while the poll was under way.
-      const task = this.store.getTask(before.id)!;
-      if (!status || task.state !== "running" || task.attempt !== before.attempt) continue;
-      if (status.state === "gone") {
-        this.store.transaction(() => {
-          // First, for the task's history: its system may have killed it for the memory it used.
-          if (status.peakMemoryMb !== null) this.store.recordTaskPeak(task.id, status.peakMemoryMb);
-          this.store.loseTask(task, "process_gone", { kill: false });
-          this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
-        });
-        continue;
-      }
-      this.store.confirmTaskStart(task.id);
-      if (status.state === "running") {
-        const seen = Math.max(status.peakMemoryMb ?? 0, status.memoryMb ?? 0);
-        if (seen > 0) this.store.recordTaskPeak(task.id, seen);
-        running.push({ ...task, startedAt: task.startedAt ?? issuedAt, memoryMb: status.memoryMb ?? 0 });
-      } else if (status.state === "exited") {
-        // One too short to be sampled used next to nothing.
-        this.store.recordTaskPeak(task.id, status.peakMemoryMb ?? 0);
-        const { exitCode, stderrTail } = status;
-        this.store.transaction(() => {
-          this.store.finishTask(task.id, exitCode, stderrTail);
-          const succeeded = exitCode === 0 ? 1 : 0;
-          this.emit({ type: "tasks_finished", jobId: task.jobId, machine: machine.name, succeeded, failed: 1 - succeeded, cancelled: 0 });
-        });
-      }
-    }
+    if (business.kills.length > 0) this.killsSettle.set(machine.id, Date.now() + KILL_SETTLES_MS);
     if (issuedAt >= (this.killsSettle.get(machine.id) ?? this.earlierKillsSettle)) this.relieve(machine, result.freeMemoryMb!, running);
     await this.recover(machine);
   }

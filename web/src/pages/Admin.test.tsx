@@ -10,7 +10,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const defaults = (): Settings => ({
   ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
-  monitor: { pollIntervalSeconds: 10, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
+  monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
   agent: { maxSteps: 20, wakeMinutes: 10 },
   agentModels: [],
   chatgpt: { accounts: [], signIn: null },

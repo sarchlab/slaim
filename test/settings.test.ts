@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { SshExecutor } from "../src/executor/ssh.ts";
+import type { Target } from "../src/executor/types.ts";
 import { agentModel, testModel } from "../src/policy/model.ts";
 import { redactor } from "../src/policy/redact.ts";
 import { addModel, dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
@@ -15,6 +16,7 @@ const KEY = "sk-test-0123456789abcd";
 /** Shows the command lines it would run. */
 class ShownExecutor extends SshExecutor {
   line = (host: string, port: number | null = null, newHostKey?: string) => this.argv({ host, port, user: "slaim", workDir: "slaim", newHostKey });
+  own = (target: Target) => this.argv(target);
 }
 
 const answer = {
@@ -58,13 +60,13 @@ describe("admin settings", () => {
     const c = testCluster({ monitor: {} });
     expect((await c.api("admin", "GET", SETTINGS)).body).toEqual({
       ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
-      monitor: { pollIntervalSeconds: 10, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
+      monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
       agent: { maxSteps: 20, wakeMinutes: 10 },
       agentModels: [],
       chatgpt: { accounts: [], signIn: null },
     });
     const put = (section: string, body: unknown) => c.api("admin", "PUT", `${SETTINGS}/${section}`, body);
-    expect((await put("monitor", { reprobeMinutes: 2 })).body.monitor).toEqual({ pollIntervalSeconds: 10, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 2 });
+    expect((await put("monitor", { reprobeMinutes: 2 })).body.monitor).toEqual({ pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 2 });
     expect((await put("agent", { maxSteps: 5, wakeMinutes: 2.5 })).body.agent).toEqual({ maxSteps: 5, wakeMinutes: 2.5 });
     expect((await put("agent", { maxSteps: null })).body.agent).toEqual({ maxSteps: 20, wakeMinutes: 2.5 }); // null unsets
 
@@ -540,6 +542,17 @@ describe("settings that apply while the head runs", () => {
     expect(option("controlpath", "m2")).toBe("/x");
   });
 
+  it("logs in to a user's own account with their key alone, whatever else the head could offer", () => {
+    const executor = new ShownExecutor({ keyPath: "/head/key", hostKeysDir: tempDir(), extraArgs: () => ["-i", "/an/admins/key", "-o", "ProxyJump=gate"] });
+    const keyPath = join(tempDir(), "id_ed25519");
+    writeFileSync(keyPath, "a key");
+    const [command, ...args] = executor.own({ host: "login", port: 2222, user: "alice2", workDir: "slaim", keyPath });
+    const options = execFileSync(command!, ["-G", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n");
+    expect(options.filter((l) => l.startsWith("identityfile"))).toEqual([`identityfile ${keyPath}`]);
+    expect(options).toEqual(expect.arrayContaining(["identitiesonly yes", "identityagent none", "preferredauthentications publickey", "user alice2", "port 2222", "stricthostkeychecking accept-new"]));
+    expect(options.filter((l) => l.startsWith("proxyjump"))).toEqual([]);
+  });
+
   it("fails rather than trust any host key when the one on record cannot be read", () => {
     const hostKeysDir = tempDir();
     mkdirSync(join(hostKeysDir, "m1:22"));
@@ -547,7 +560,7 @@ describe("settings that apply while the head runs", () => {
     expect(() => executor.line("m1")).toThrow(/EISDIR/);
   });
 
-  it("shares a connection only among commands with the same host key on record, and closes them all at the end", async () => {
+  it("shares a connection only among commands with the same host key on record and the same user's key, and closes them all at the end", async () => {
     const log = join(tempDir(), "log");
     /** Notes the control path and the command of each ssh, and runs none. */
     class LoggedExecutor extends SshExecutor {
@@ -566,12 +579,19 @@ describe("settings that apply while the head runs", () => {
       await probe();
     }
     await probe("ssh-ed25519 C");
+    // Two users who both name this account as theirs, the first of them twice.
+    for (const user of ["alice", "bob", "alice"]) {
+      const keyPath = join(tempDir(), "id_ed25519");
+      writeFileSync(keyPath, `${user}'s key`);
+      await executor.listFiles({ ...target, keyPath }, "x").catch(() => {});
+    }
     const ran = readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("run ", ""));
-    expect(ran).toHaveLength(5);
+    expect(ran).toHaveLength(8);
     expect(ran[3]).toBe(ran[1]);
     expect(ran[4]).toBe("none");
-    const shared = [...new Set(ran.slice(0, 4))];
-    expect(shared).toHaveLength(3);
+    expect(ran[7]).toBe(ran[5]);
+    const shared = [...new Set(ran.filter((path) => path !== "none"))];
+    expect(shared).toHaveLength(5);
     // %C becomes 40 characters, and ssh adds 17 while it opens a connection; macOS allows 103.
     for (const path of shared) expect(path.replace("%C", "C".repeat(40)).length + 17).toBeLessThan(104);
 

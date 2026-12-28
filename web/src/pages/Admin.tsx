@@ -5,7 +5,7 @@ import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
 import type { AuditEntry, SchedulerParams, Settings, User } from "../api/types.ts";
 import { AgentModels } from "../components/AgentModels.tsx";
 import { NumberField, Page, QueryError, Section } from "../components/bits.tsx";
-import { confirmDestructive } from "../components/confirm.tsx";
+import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
 import { when } from "../format.ts";
@@ -65,7 +65,12 @@ function Users() {
     success: (_, { done }) => done,
     invalidates: [USERS],
   });
-  const remove = useAction({ run: (user: User) => api("DELETE", `${USERS}/${user.login}`), success: (_, user) => `${user.login} removed`, invalidates: [USERS] });
+  const remove = useAction({
+    run: ({ user, force }: { user: User; force?: boolean }) => api("DELETE", `${USERS}/${user.login}${force ? "?force=true" : ""}`),
+    success: (_, { user }) => `${user.login} removed`,
+    invalidates: [USERS],
+    onError: (error, { user, force }) => !force && offerForce(error, { title: `Force remove ${user.login}?`, onlyIf: "the cluster is gone for good", onConfirm: () => remove.mutate({ user, force: true }) }),
+  });
 
   return (
     <Section title="Users" hint="GitHub users who may log in. How much of the cluster each gets is the policy agent's to decide, by what the global note and the users' sessions say.">
@@ -93,7 +98,7 @@ function Users() {
                       title: `Remove ${u.login}?`,
                       message: "The user can no longer log in, and their tokens stop working.",
                       confirmLabel: "Remove",
-                      onConfirm: () => remove.mutate(u),
+                      onConfirm: () => remove.mutate({ user: u }),
                     })
                   }
                 >
@@ -158,8 +163,9 @@ const RUN_LABELS: Record<keyof Settings["agent"], string> = {
 
 const MONITOR_LABELS: Record<keyof Settings["monitor"], string> = {
   pollIntervalSeconds: "Seconds between polls of the workers (one SSH round trip per worker)",
-  unreachableAfterPolls: "Failed polls in a row before a worker counts as unreachable and its tasks are requeued",
-  reprobeMinutes: "Minutes between probes of a machine in the error state",
+  slurmPollSeconds: "The same on a partition of a Slurm cluster, for each user with tasks there: each poll asks the cluster's own scheduler",
+  unreachableAfterPolls: "Failed polls in a row before a worker counts as unreachable and its tasks are requeued (those on a Slurm cluster are not: they go on there)",
+  reprobeMinutes: "Minutes between probes of a machine in the error state, and of every partition of a Slurm cluster",
   longWaitMinutes: "Minutes a job may wait without starting a task before the policy agent is told",
 };
 

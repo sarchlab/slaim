@@ -402,7 +402,7 @@ describe("what the policy agent is shown of memory", () => {
     const sizes = [{ cores: 1, memoryMb: 12_000 }, { cores: 4, memoryMb: 100 }, { cores: 1, memoryMb: 100 }, { cores: 1, memoryMb: 100 }];
     await submit(c, 0, { tasks: [{ command: "./first", resources: { cores: 1.5, memoryMb: 4000 } }, ...sizes.map((resources, i) => ({ command: `./x ${i}`, resources }))] });
     await book(c, 1, undefined, 1);
-    c.slaim.store.enqueue({ machine: "m1", jobId: 1, count: 10, fit: { cores: 9, memoryMb: 99_999, gpus: 0, diskMb: 9 } }); // no pass follows
+    c.slaim.store.enqueue({ machine: "m1", jobId: 1, count: 10, fit: [{ cores: 9, memoryMb: 99_999, gpus: 0, diskMb: 9 }] }); // no pass follows
     const { queue, roomNow } = await tools(c)("query_machine", { machine: "m1" });
     expect(roomNow).toEqual({ cores: 2.5, memoryMb: 10_745, gpus: 0 }); // 14745.6 - 4000
     expect(queue.map((r: any) => [r.firstIndex, r.lastIndex, r.cores, r.bookedMemoryMb, r.waitsFor])).toEqual([

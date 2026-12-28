@@ -13,10 +13,11 @@ import {
   type SchedulerInput,
 } from "../src/scheduler.ts";
 
-const machine = (name: string, over: Partial<MachineState> = {}): MachineState => ({
+const machine = (name: string, over: Partial<MachineState> = {}, capacity = over.capacity ?? { cores: 8, memoryMb: 16000, gpus: 0, diskMb: 100_000 }): MachineState => ({
   name,
   schedulable: true,
-  capacity: { cores: 8, memoryMb: 16000, gpus: 0, diskMb: 100_000 },
+  capacity,
+  admits: [capacity],
   cores: 8,
   load1: null,
   freeMemoryMb: null,

@@ -129,7 +129,7 @@ export class InputDelivery {
 
   /** Waits for files that are on their way to the machine already, and sees to the others. */
   private async bring(target: Target, files: OpenInput[]): Promise<void> {
-    const key = (f: CachedFile) => JSON.stringify([target.user, target.host, target.port, target.workDir, f.hash]);
+    const key = (f: CachedFile) => JSON.stringify([target.user, target.host, target.port, target.workDir, target.keyPath, f.hash]);
     const mine = [...new Map(files.map((f) => [f.hash, f])).values()].filter((f) => !this.underWay.has(key(f)));
     if (mine.length > 0) {
       const missing = this.insist(() => this.executor.missingInputs(target, mine, this.stopping.signal));

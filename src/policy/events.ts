@@ -22,14 +22,16 @@ export type PolicyEvent =
   | { type: "tasks_queued"; jobId: number; tasks: number }
   // Tasks ended: on a machine, or in the global queue (`machine` null: cancelled before they were put in a machine's queue).
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
-  // Running tasks that were lost with their machine, whose process vanished, or that could not be started: they are queued again.
+  // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended at their time limit: they are queued again.
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   // Tasks the dispatcher had begun to start on a machine that stopped taking tasks (drained or in error) before the start was sent: they wait in its queue again, at their places.
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
-  // Running tasks that were stopped as the machine ran short of memory: they are queued again.
+  // Running tasks that were stopped as the machine ran short of memory, or by Slurm as they used more than was booked: they are queued again.
   | { type: "tasks_stopped"; jobId: number; machine: string; tasks: number }
   // Pending tasks that the machine can no longer hold, e.g. as an admin raised the memory reserve: they are in the global queue again.
   | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
+  // Pending tasks of a user whose account on the partition of a Slurm cluster does not work any more: they are in the global queue again.
+  | { type: "tasks_shut_out"; jobId: number; machine: string; tasks: number }
   // `status` as the agent sees it: "ready", "draining", "unreachable", "error", or "removed".
   | { type: "machine_changed"; machine: string; status: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
@@ -42,7 +44,7 @@ export type PolicyEvent =
   | { type: "wakeup_due"; wakeupId: number; at: number; note: string };
 
 /** The events that count tasks. */
-export const COUNT_EVENTS = ["tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned", "tasks_stopped", "tasks_too_large"] as const;
+export const COUNT_EVENTS = ["tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned", "tasks_stopped", "tasks_too_large", "tasks_shut_out"] as const;
 export type CountEvent = Extract<PolicyEvent, { type: (typeof COUNT_EVENTS)[number] }>;
 
 export const isCount = (event: PolicyEvent): event is CountEvent => (COUNT_EVENTS as readonly string[]).includes(event.type);
@@ -73,6 +75,7 @@ export function urgency(event: PolicyEvent, queueIsEmpty: () => boolean): "now" 
     case "tasks_returned":
     case "tasks_stopped":
     case "tasks_too_large":
+    case "tasks_shut_out":
     case "job_waiting_long":
       return "soon";
     case "tasks_queued":

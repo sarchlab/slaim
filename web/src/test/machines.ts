@@ -4,15 +4,23 @@ import { setToken } from "../api/client.ts";
 import type { Machine, User } from "../api/types.ts";
 
 export const machine = (over: Partial<Machine> = {}): Machine => ({
-  id: 1, name: "marin-1", host: "marin-1", port: null, sshUser: "slaim", workDir: "slaim", labels: [], capCores: null, capMemoryMb: null, capGpus: null,
+  id: 1, name: "marin-1", host: "marin-1", port: null, sshUser: "slaim", slurm: null, workDir: "slaim", labels: [], capCores: null, capMemoryMb: null, capGpus: null,
   status: "ready", draining: false, note: "", error: null, os: "linux", arch: "arm64", cores: 8, memoryMb: 24_576, gpus: 0, load1: null, freeMemoryMb: null,
   freeDiskMb: null, measuredAt: null, createdAt: 1, capacity: { cores: 8, memoryMb: 24_576, gpus: 0 }, runningTasks: 0, usedCores: 0, usedMemoryMb: 0,
-  scheduledMemoryMb: 0, usedGpus: 0, queue: null, ...over,
+  scheduledMemoryMb: 0, usedGpus: 0, queue: null, inSlurm: null, ...over,
 });
 
 /** One with two tasks, that has measured its load and free memory. */
 export const busy = (over: Partial<Machine> = {}): Machine =>
   machine({ runningTasks: 2, usedCores: 2, usedMemoryMb: 20_480, scheduledMemoryMb: 20_480, load1: 4.38, freeMemoryMb: 6_144, measuredAt: 1, ...over });
+
+/** A partition of a Slurm cluster: two tasks run there and one waits in Slurm, and one of two users who connected an account can use it. */
+export const partition = (over: Partial<Machine> = {}): Machine =>
+  machine({
+    id: 9, name: "cluster", host: "login", sshUser: null, capCores: 64, arch: "x86_64", cores: 1280, memoryMb: 10_485_760, capacity: { cores: 64, memoryMb: 10_485_760, gpus: 0 },
+    slurm: { partition: "batch", setup: null, sbatchArgs: null, size: { nodes: 40, idleNodes: 5, largestNodes: [{ cores: 32, memoryMb: 262_144 }], maxMinutes: 2880 } },
+    runningTasks: 3, usedCores: 12, usedMemoryMb: 24_576, scheduledMemoryMb: 24_576, inSlurm: { waitingTasks: 1, waitingCores: 4, accounts: { connected: 2, working: 1 } }, ...over,
+  });
 
 export const user = (isAdmin: boolean): User => ({ login: "me", isAdmin, createdAt: 0 });
 

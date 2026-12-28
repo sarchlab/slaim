@@ -34,10 +34,11 @@ machine's note, a wake-up you scheduled.
 Soon, but at most once a minute, by: a machine whose queue ran empty while tasks wait in the global
 queue (queue_empty); a machine that became ready, draining, unreachable or in error, or was removed
 (machine_changed); tasks that were lost (tasks_lost); a running task that was stopped as its machine
-ran short of memory (tasks_stopped); pending tasks that their machine can no longer hold, and that
-are queued again (tasks_too_large); tasks that were about to start on a machine that was drained or
-went into error meanwhile, and wait in its queue again (tasks_returned); a job whose pending tasks
-waited long.
+ran short of memory, or by Slurm as it used more than was booked (tasks_stopped); pending tasks that
+their machine can no longer hold, and that are queued again (tasks_too_large); pending tasks whose
+owner's account on a Slurm cluster no longer works, queued again as well (tasks_shut_out); tasks that
+were about to start on a machine that was drained or went into error meanwhile, and wait in its queue
+again (tasks_returned); a job whose pending tasks waited long.
 Only every few minutes, the interval that the prompt tells, by: tasks that finished, every one,
 counted by job and machine (tasks_finished); tasks that joined the global queue, e.g. added to an
 open job (tasks_queued), but soon if a machine's queue is empty then.
@@ -87,7 +88,8 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   side by side as long as their bookings fit in the machine's memoryMb and enough memory is measured
   free, a reserve apart; it learns nothing by itself. Too high a booking leaves the machine idle, too
   low a one gets a task stopped: when a machine's free memory falls into the reserve, the task started
-  last that uses enough is stopped, queued again and starts over. A booking is no limit: a task may use more.
+  last that uses enough is stopped, queued again and starts over. A booking is no limit there: a task
+  may use more. It is one on a partition of Slurm (see below).
   What a task declares is only its owner's guess, often far off. Go by what similar tasks used at most
   (memoryUsed of a job; memoryByProgram and the tasks in query_job). Where their commands tell which
   are larger, book each by those like it, with some room above. Where nothing tells them apart, do not
@@ -96,6 +98,17 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   with more; a stop costs only the time that one task had run. With nothing to go by, book about
   4000 MB, or what is declared if that is less, and enqueue only a few of these tasks until their
   peaks tell; then the rest. The peak of a task that still runs may still rise.
+- A machine shown with slurm is a partition of a Slurm cluster, which others use too. The dispatcher
+  hands its tasks to Slurm, up to the machine's cores in all, those that still wait there among them.
+  Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
+  (waitingInSlurm). With few or no idleNodes that can take long: prefer other machines for what is
+  urgent. Only tasks of the users listed can run there, and a task may need no more than one of
+  largestTask. Its booking is a hard limit there: Slurm ends a task that uses more (memory_limit), so
+  leave more room above what such tasks used. Slurm also ends one that has run for maxMinutes
+  (time_limit; null: no limit): place no tasks there that take longer. One that was ended so must not
+  simply be placed there again, where it would start over and end the same way: choose a machine
+  without that limit, or if there is none leave it queued and say so in its job's session. What was
+  handed to Slurm goes on while the partition is unreachable.
 - tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it

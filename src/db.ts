@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { addressKey, type PartitionSize } from "./executor/types.ts";
 import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/events.ts";
 import { nextDue, type Repeat } from "./recurrence.ts";
 import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
@@ -14,17 +15,28 @@ import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./schedule
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * Tasks fetched their input files themselves. Now a task can name those that
- * slaim is to put in its directory; the tasks and jobs there are name none.
+ * Every machine was reached under one account. A partition of a Slurm cluster
+ * has none of its own, so the account became something a machine may lack. Its
+ * column is made anew under the same name, not the table: other tables refer to
+ * its rows. The two indexes are made anew by SCHEMA, for more reasons than before.
  */
 const FROM_BEFORE = `
-ALTER TABLE jobs ADD COLUMN defaultInputs TEXT NOT NULL DEFAULT '{}';
-ALTER TABLE tasks ADD COLUMN inputs TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE machines ADD COLUMN sshAccount TEXT;
+UPDATE machines SET sshAccount = sshUser;
+ALTER TABLE machines DROP COLUMN sshUser;
+ALTER TABLE machines RENAME COLUMN sshAccount TO sshUser;
+ALTER TABLE machines ADD COLUMN slurm TEXT;
+ALTER TABLE machine_samples ADD COLUMN waitingCores REAL;
+ALTER TABLE machine_samples ADD COLUMN nodes INTEGER;
+ALTER TABLE machine_samples ADD COLUMN idleNodes INTEGER;
+ALTER TABLE tasks ADD COLUMN node TEXT;
+DROP INDEX task_events_sent_back;
+DROP INDEX task_events_low_memory;
 `;
 
 /** Why a task's state changed, as its history has it. */
@@ -34,11 +46,15 @@ export const TASK_EVENT_REASONS = [
   "enqueued", "dequeued",
   /** Back in the global queue from a machine's: the machine was removed, or can no longer hold what is booked for the task. */
   "machine_removed", "too_large",
+  /** The same: its owner's account on the cluster does not work there any more. */
+  "access_lost",
   "started",
   /** Back at its place in the machine's queue: the machine could no longer take it when the start was to be sent. */
   "start_not_sent",
   /** Back in the global queue after an attempt: it could not be started, it was stopped as the machine ran short of memory, its machine stopped answering, or its process vanished. */
   "start_failed", "low_memory", "machine_lost", "process_gone",
+  /** The same: Slurm ended it, for running as long as a job may there, or for using more memory than was booked for it. */
+  "time_limit", "memory_limit",
   "exited",
   /** Failed without having run: an input file it names was not uploaded. */
   "input_missing",
@@ -50,7 +66,7 @@ export type TaskEventReason = (typeof TASK_EVENT_REASONS)[number];
  * In SQL: after such an event the policy agent has something to learn from the
  * task's history before it places it again. The removal of a machine says nothing of the task.
  */
-const SENT_BACK = "reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'too_large')";
+const SENT_BACK = "reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'too_large', 'access_lost')";
 
 /**
  * SQLite schema and data access. Column names are camelCase so rows map
@@ -76,7 +92,8 @@ CREATE TABLE IF NOT EXISTS machines (
   name TEXT NOT NULL UNIQUE,
   host TEXT NOT NULL,
   port INTEGER,
-  sshUser TEXT NOT NULL,
+  sshUser TEXT,                             -- null for a partition of a Slurm cluster, where each user has an account of their own
+  slurm TEXT,                               -- JSON (Partition); null for a machine that slaim runs tasks on itself
   workDir TEXT NOT NULL,                    -- relative to the SSH user's home
   labels TEXT NOT NULL DEFAULT '[]',
   capCores REAL, capMemoryMb REAL, capGpus INTEGER,
@@ -88,6 +105,20 @@ CREATE TABLE IF NOT EXISTS machines (
   os TEXT, arch TEXT, cores INTEGER, memoryMb REAL, gpus INTEGER,
   load1 REAL, freeMemoryMb REAL, freeDiskMb REAL, measuredAt INTEGER,
   createdAt INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slurm_accounts ( -- users' own accounts on Slurm clusters, by the address where they log in
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  address TEXT NOT NULL,                    -- see addressKey
+  username TEXT NOT NULL,
+  account TEXT,                             -- whom Slurm charges; null: as the cluster has it
+  PRIMARY KEY (user, address)
+);
+CREATE TABLE IF NOT EXISTS slurm_access (   -- how the last look at such an account on one of the cluster's partitions ended; none before the first
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  machineId INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  error TEXT,                               -- null: the user's tasks may start there
+  checkedAt INTEGER NOT NULL,
+  PRIMARY KEY (user, machineId)
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,12 +166,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   exitCode INTEGER,
   peakMemoryMb REAL,
   placedAt INTEGER,                -- the dispatcher began to start it
-  startedAt INTEGER,               -- the worker confirmed the start
+  startedAt INTEGER,               -- the worker confirmed the start; on a partition: Slurm started it
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
-  bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
+  bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
+  node TEXT                        -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
@@ -176,7 +208,7 @@ CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one 
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
 -- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE ${SENT_BACK};
-CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason = 'low_memory';
+CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
   first INTEGER NOT NULL DEFAULT 1,
@@ -307,6 +339,9 @@ CREATE TABLE IF NOT EXISTS machine_samples ( -- each machine's use at the same t
   scheduledMemoryMb REAL NOT NULL, -- what is booked for them
   load1 REAL,                      -- measured on the whole machine, as is the next one; null: no current measurement
   memoryInUseMb REAL,
+  waitingCores REAL,               -- this and the next two only of a partition: how many of usedCores belong to tasks that waited in Slurm
+  nodes INTEGER,
+  idleNodes INTEGER,
   PRIMARY KEY (at, machineId)
 ) WITHOUT ROWID;
 `;
@@ -337,13 +372,49 @@ export interface Token {
   lastUsedAt: number | null;
 }
 
+/** Of a machine that is one partition of a Slurm cluster: how jobs are given to it, as an admin entered it. */
+export interface Partition {
+  /** Its name in Slurm. */
+  partition: string;
+  /** A line of shell that makes Slurm's commands available; null if none is needed. */
+  setup: string | null;
+  /** Further arguments for `sbatch`; null for none. */
+  sbatchArgs: string | null;
+  /** What Slurm last said of it; null until it was first asked. */
+  size: PartitionSize | null;
+}
+
+/** A user's own account on a Slurm cluster. */
+export interface SlurmAccount {
+  user: string;
+  /** Of the login node; see `addressKey`. */
+  address: string;
+  username: string;
+  /** The Slurm account that their jobs are charged to; null: as the cluster has it. */
+  account: string | null;
+}
+
+/** Such an account on one of the cluster's partitions. */
+export interface SlurmAccess extends SlurmAccount {
+  /** Why the user's tasks may not start there. */
+  error: string | null;
+  /** Null: not looked at yet, so they may not start there either. */
+  checkedAt: number | null;
+}
+
+/** Whether the tasks of the user whose access it is may start there. */
+export const accessWorks = (a: Pick<SlurmAccess, "error" | "checkedAt">): boolean => a.checkedAt !== null && a.error === null;
+
 export interface Machine {
   /** Identifies this registration; a machine removed and added again under the same name gets a new one. */
   id: number;
   name: string;
   host: string;
   port: number | null;
-  sshUser: string;
+  /** Null for a partition, where each user has an account of their own. */
+  sshUser: string | null;
+  /** Null for a machine on which slaim runs the tasks itself. Of a partition, `host` and `port` are the login node's, and what follows from `os` on is said of its nodes. */
+  slurm: Partition | null;
   /** Where slaim keeps its files on the machine, relative to the SSH user's home. */
   workDir: string;
   labels: string[];
@@ -410,6 +481,8 @@ export interface JobSummary extends Omit<Job, "token"> {
   taskResources: ResourceRange | null;
   /** Held by the job's running tasks. */
   coresInUse: number;
+  /** How many of its running tasks wait in Slurm (see `Task.waitsInSlurm`). */
+  waitingInSlurm: number;
   /** Where its pending tasks are: how many in each machine's queue, the most first. */
   pendingOn: { machine: string; tasks: number }[];
   /** What its owner said about it first, usually when submitting it: its session's `text`. */
@@ -479,6 +552,10 @@ export interface Task extends Resources {
   failureKey: string | null;
   /** Memory set aside for it on its machine, as the policy agent decided; null while it is queued, and in tasks that finished before this was recorded. */
   bookedMemoryMb: number | null;
+  /** On a partition of a Slurm cluster: the node on which it runs or ran, once that is known. */
+  node: string | null;
+  /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
+  waitsInSlurm: boolean;
 }
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
@@ -841,6 +918,8 @@ export interface FailureGroup {
 /** How a job is getting on: what `GET /api/jobs/<id>/summary` returns. */
 export interface JobProgress {
   counts: Partial<Record<TaskState, number>>;
+  /** How many of the running ones wait in Slurm (see `Task.waitsInSlurm`). */
+  waitingInSlurm: number;
   /** Tasks finished per `bucketMs`, oldest first, over the job's last day at most. */
   bucketMs: number;
   finished: { at: number; succeeded: number; failed: number }[];
@@ -876,11 +955,23 @@ export interface UsageSample {
 
 /** A machine's use at one time: what slaim has booked on it, and what the whole machine measured, other processes included. */
 export interface MachineUse {
+  /** What its running tasks hold; on a partition also those that wait in Slurm. */
   usedCores: number;
   scheduledMemoryMb: number;
   /** Null, as is the next one, if there was no current measurement. */
   load1: number | null;
   memoryInUseMb: number | null;
+  /** Null for a machine that is no partition. */
+  partition: PartitionUse | null;
+}
+
+/** What there is to say of a partition's use at one time, besides. */
+export interface PartitionUse {
+  /** How many of `usedCores` belong to tasks that wait in Slurm. */
+  waitingCores: number;
+  /** As Slurm last said, whoever uses them; null if it has not said for a while. */
+  nodes: number | null;
+  idleNodes: number | null;
 }
 
 /**
@@ -890,8 +981,9 @@ export interface MachineUse {
  */
 export interface MachineHistory {
   at: number[];
-  machines: Record<string, { [K in keyof MachineUse]: (number | null)[] }>;
+  machines: Record<string, Series<Omit<MachineUse, "partition">> & { partition?: Series<PartitionUse> }>;
 }
+type Series<T> = { [K in keyof T]: (number | null)[] };
 
 /** A job with failed tasks lately. */
 export interface FailingJob {
@@ -971,21 +1063,26 @@ export function capacity(m: Machine): { cores: number; memoryMb: number; gpus: n
   };
 }
 
-/** Memory that is kept free on a machine, for its system and for tasks that use more than is booked for them. */
-export const reservedMemoryMb = (m: Pick<Machine, "memoryMb">, params: Pick<SchedulerParams, "memoryReserve">): number => (m.memoryMb ?? 0) * params.memoryReserve;
+/** Memory that is kept free on a machine, for its system and for tasks that use more than is booked for them. None on a partition: Slurm gives each task what is booked and no more. */
+export const reservedMemoryMb = (m: Pick<Machine, "memoryMb" | "slurm">, params: Pick<SchedulerParams, "memoryReserve">): number => (m.slurm ? 0 : (m.memoryMb ?? 0) * params.memoryReserve);
 
-/** What tasks may hold of a machine together, and so a single one at most: its capacity but for the reserved memory, and its free disk. */
+/** What tasks may hold of a machine together: its capacity but for the reserved memory, and its free disk. */
 export const limits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources => {
   const size = capacity(m);
   return { ...size, memoryMb: Math.min(size.memoryMb, (m.memoryMb ?? 0) - reservedMemoryMb(m, params)), diskMb: m.freeDiskMb ?? 0 };
 };
 
 /**
- * What a task may need at most to be put in a machine's queue (`limits`). The
- * machine's free disk changes all the time, so it counts only when the task is
- * about to start.
+ * What a single task may need at most to be put in a machine's queue: no more
+ * than one of these. On most machines that is what tasks may hold together, on
+ * a partition no more than one of its nodes has. The free disk changes all the
+ * time, so it counts only when the task is about to start.
  */
-export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources => ({ ...limits(m, params), diskMb: Number.MAX_SAFE_INTEGER });
+export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources[] => {
+  const all = { ...limits(m, params), diskMb: Number.MAX_SAFE_INTEGER };
+  if (!m.slurm) return [all];
+  return (m.slurm.size?.largestNodes ?? []).map((node) => ({ ...all, cores: Math.min(all.cores, node.cores), memoryMb: Math.min(all.memoryMb, node.memoryMb) }));
+};
 
 /**
  * Where a job's files are, on the head (under the data directory) and on
@@ -997,6 +1094,18 @@ export const jobDir = (job: Pick<Job, "id" | "user">) => `users/${userKey(job.us
 
 /** Where a task attempt lives on its worker, under the work directory. It also identifies the attempt. */
 export const runDir = (job: Pick<Job, "id" | "user">, t: { id: number; attempt: number }) => `${jobDir(job)}/${t.id}-${t.attempt}`;
+
+/** Whose task attempt a run directory is, as a `userKey`. */
+export const ownerOf = (dir: string): string => dir.split("/")[1]!;
+
+/** Of a task: it is on a partition, and Slurm has not been seen to start it. */
+const WAITS_IN_SLURM = "(state = 'running' AND startedAt IS NULL AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL))";
+/** Of a task: with this much memory booked for it, or what it declares if that is null, it needs no more than one of a JSON list of `Resources` allows. */
+const fitsOneOf = (memoryMb: string, list: string) =>
+  `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND coalesce(${memoryMb}, memoryMb) <= f.value ->> 'memoryMb'
+     AND gpus <= f.value ->> 'gpus' AND diskMb <= f.value ->> 'diskMb')`;
+/** What is read of a task (`Store.toTask`). */
+const TASK_COLUMNS = `tasks.*, ${WAITS_IN_SLURM} AS waitsInSlurm`;
 
 /** The events that count tasks, in SQL. */
 const COUNTS = `(${COUNT_EVENTS.map((t) => `'${t}'`).join(", ")})`;
@@ -1247,6 +1356,7 @@ export class Store {
   private toMachine = ({ reportedStatus: _, ...r }: Row): Machine => ({
     ...(r as unknown as Machine),
     labels: JSON.parse(r.labels as string),
+    slurm: r.slurm === null ? null : JSON.parse(r.slurm as string),
     draining: !!r.draining,
   });
 
@@ -1259,10 +1369,10 @@ export class Store {
     return r && this.toMachine(r);
   }
 
-  addMachine(m: Pick<Machine, "name" | "host" | "port" | "sshUser" | "workDir" | "labels" | "capCores" | "capMemoryMb" | "capGpus">): void {
+  addMachine(m: Pick<Machine, "name" | "host" | "port" | "sshUser" | "workDir" | "labels" | "capCores" | "capMemoryMb" | "capGpus"> & Partial<Pick<Machine, "slurm">>): void {
     this.run(
-      "INSERT INTO machines (name, host, port, sshUser, workDir, labels, capCores, capMemoryMb, capGpus, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      m.name, m.host, m.port, m.sshUser, m.workDir, JSON.stringify(m.labels), m.capCores, m.capMemoryMb, m.capGpus, Date.now(),
+      "INSERT INTO machines (name, host, port, sshUser, slurm, workDir, labels, capCores, capMemoryMb, capGpus, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      m.name, m.host, m.port, m.sshUser, m.slurm ? JSON.stringify(m.slurm) : null, m.workDir, JSON.stringify(m.labels), m.capCores, m.capMemoryMb, m.capGpus, Date.now(),
     );
   }
 
@@ -1274,7 +1384,8 @@ export class Store {
   /**
    * The machine stopped answering: it is unreachable and all tasks running
    * there are lost, in one step; returns them. Its pending tasks stay in its
-   * queue. Safe to repeat.
+   * queue. Safe to repeat. Not for a partition, whose tasks run on although
+   * the login node does not answer.
    */
   loseMachine(name: string, error: string): Task[] {
     return this.transaction(() => {
@@ -1291,7 +1402,7 @@ export class Store {
   updateMachine(name: string, fields: Partial<Omit<Machine, "id" | "name" | "labels" | "draining">> & { draining?: boolean }): void {
     const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
     if (entries.length === 0) return;
-    const values = entries.map(([, v]) => (typeof v === "boolean" ? Number(v) : v)) as SQLInputValue[];
+    const values = entries.map(([, v]) => (typeof v === "boolean" ? Number(v) : typeof v === "object" && v !== null ? JSON.stringify(v) : v)) as SQLInputValue[];
     // A machine to be probed again is announced to the agent again once it has a status, also the one it had.
     const unannounced = fields.status === "unprobed" ? ", reportedStatus = NULL" : "";
     this.run(`UPDATE machines SET ${entries.map(([k]) => `${k} = ?`).join(", ")}${unannounced} WHERE name = ?`, ...values, name);
@@ -1328,6 +1439,59 @@ export class Store {
     });
   }
 
+  // ---- users' accounts on Slurm clusters
+
+  getSlurmAccount(user: string, address: string): SlurmAccount | undefined {
+    return this.get<SlurmAccount>("SELECT * FROM slurm_accounts WHERE user = ? AND address = ?", user, address);
+  }
+
+  slurmAccounts(user: string): SlurmAccount[] {
+    return this.all<SlurmAccount>("SELECT * FROM slurm_accounts WHERE user = ? ORDER BY address", user);
+  }
+
+  /** In place of the one the user has at this address, if any: what was found of that no longer applies. */
+  saveSlurmAccount(a: SlurmAccount): void {
+    this.transaction(() => {
+      this.deleteSlurmAccount(a.user, a.address);
+      this.run("INSERT INTO slurm_accounts (user, address, username, account) VALUES (?, ?, ?, ?)", a.user, a.address, a.username, a.account);
+    });
+  }
+
+  deleteSlurmAccount(user: string, address: string): void {
+    this.transaction(() => {
+      for (const m of this.partitionsAt(address)) this.run("DELETE FROM slurm_access WHERE user = ? AND machineId = ?", user, m.id);
+      this.run("DELETE FROM slurm_accounts WHERE user = ? AND address = ?", user, address);
+    });
+  }
+
+  /** The partitions of the cluster where one logs in at this address, or of all clusters. */
+  partitionsAt(address?: string): (Machine & { slurm: Partition })[] {
+    return this.listMachines().filter((m): m is Machine & { slurm: Partition } => m.slurm !== null && (address === undefined || addressKey(m) === address));
+  }
+
+  /** Who has connected an account at the partition's address, and whether their tasks may start there: those first whose may. */
+  slurmAccess(partition: Pick<Machine, "id" | "host" | "port">): SlurmAccess[] {
+    return this.all<SlurmAccess>(
+      `SELECT a.*, x.error, x.checkedAt FROM slurm_accounts a LEFT JOIN slurm_access x ON x.user = a.user AND x.machineId = ?
+       WHERE a.address = ? ORDER BY x.checkedAt IS NULL OR x.error IS NOT NULL, a.user`,
+      partition.id, addressKey(partition),
+    );
+  }
+
+  /** Whether a user's tasks may start on a partition. */
+  hasSlurmAccess(partition: Pick<Machine, "id">, user: string): boolean {
+    return !!this.get("SELECT 1 FROM slurm_access WHERE machineId = ? AND user = ? AND error IS NULL", partition.id, user);
+  }
+
+  /** `error`: why the user's tasks may not start on the partition; null if they may. Ignored if the user has no account there any more. */
+  setSlurmAccess(partition: Pick<Machine, "id" | "host" | "port">, user: string, error: string | null): void {
+    this.run(
+      `INSERT INTO slurm_access (user, machineId, error, checkedAt) SELECT user, ?, ?, ? FROM slurm_accounts WHERE user = ? AND address = ?
+       ON CONFLICT DO UPDATE SET error = excluded.error, checkedAt = excluded.checkedAt`,
+      partition.id, error, Date.now(), user, addressKey(partition),
+    );
+  }
+
   // ---- jobs and tasks
 
   private toJob = (r: Row): Job => ({
@@ -1341,7 +1505,7 @@ export class Store {
   });
 
   // Rows are fresh objects: parsing in place saves copying tens of thousands of them.
-  private toTask = (r: Row): Task => Object.assign(r, { env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string) }) as unknown as Task;
+  private toTask = (r: Row): Task => Object.assign(r, { env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string), waitsInSlurm: !!r.waitsInSlurm }) as unknown as Task;
 
   /** With its session, which its intent opens if it has one. */
   createJob(j: NewJob): number {
@@ -1423,6 +1587,11 @@ export class Store {
     );
   }
 
+  /** How many running tasks, of a job or of all, wait in Slurm (see `Task.waitsInSlurm`). */
+  waitingInSlurm(jobId?: number): number {
+    return this.get<{ n: number }>(`SELECT count(*) AS n FROM tasks WHERE ${jobId === undefined ? "" : "jobId = ? AND "}${WAITS_IN_SLURM}`, ...(jobId === undefined ? [] : [jobId]))!.n;
+  }
+
   private summarize(job: Job): JobSummary {
     const byState = this.tasksByState(job.id);
     const taskCounts: JobSummary["taskCounts"] = Object.fromEntries(byState.map((r) => [r.state, r.n]));
@@ -1437,6 +1606,7 @@ export class Store {
     else state = taskCounts.cancelled && !taskCounts.succeeded ? "cancelled" : "succeeded";
     const { token: _token, ...rest } = job;
     const coresInUse = byState.find((r) => r.state === "running")?.cores ?? 0;
+    const waitingInSlurm = taskCounts.running ? this.waitingInSlurm(job.id) : 0;
     const unfinished = UNFINISHED_STATES.includes(state);
     const pendingOn = taskCounts.pending
       ? this.all<{ machine: string; tasks: number }>(
@@ -1450,7 +1620,7 @@ export class Store {
       job.id, job.sessionId,
     )!;
     const awaitingReply = unfinished && question === 1;
-    return { ...rest, intent, state, taskCounts, taskResources: resourceRange(byState), coresInUse, pendingOn, messages, awaitingReply };
+    return { ...rest, intent, state, taskCounts, taskResources: resourceRange(byState), coresInUse, waitingInSlurm, pendingOn, messages, awaitingReply };
   }
 
   getJobSummary(id: number): JobSummary | undefined {
@@ -1624,7 +1794,7 @@ export class Store {
   tasksSentBack(limit: number, skip = 0): { total: number; tasks: Task[] } {
     const rows = this.all<Row & { total: number }>(
       `SELECT t.*, s.total FROM (
-         SELECT e.taskId, max(e.id) AS last, max(e.reason IN ('low_memory', 'too_large')) AS memory, count(*) OVER () AS total
+         SELECT e.taskId, max(e.id) AS last, max(e.reason IN ('low_memory', 'memory_limit', 'too_large')) AS memory, count(*) OVER () AS total
          FROM task_events e JOIN tasks q ON q.id = e.taskId WHERE e.${SENT_BACK} AND q.state = 'queued'
          GROUP BY e.taskId ORDER BY memory DESC, last DESC LIMIT ? OFFSET ?
        ) s JOIN tasks t ON t.id = s.taskId ORDER BY s.memory DESC, s.last DESC`,
@@ -1634,7 +1804,7 @@ export class Store {
   }
 
   getTask(id: number): Task | undefined {
-    const r = this.get<Row>("SELECT * FROM tasks WHERE id = ?", id);
+    const r = this.get<Row>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`, id);
     return r && this.toTask(r);
   }
 
@@ -1677,7 +1847,7 @@ export class Store {
     // Submission order is the job's, then the task's: across jobs, idx alone repeats.
     const by = { index: "jobId, idx, id", newest: "id DESC", recent: "coalesce(finishedAt, placedAt, enqueuedAt) DESC NULLS LAST, id DESC" }[order];
     return this.all<Row>(
-      `SELECT * FROM tasks WHERE ${where} ORDER BY ${by} LIMIT ? OFFSET ?`,
+      `SELECT ${TASK_COLUMNS} FROM tasks WHERE ${where} ORDER BY ${by} LIMIT ? OFFSET ?`,
       ...args, filter.limit, filter.offset ?? 0,
     ).map(this.toTask);
   }
@@ -1691,7 +1861,7 @@ export class Store {
   runningTasks(machine?: string): (Task & { job: Job })[] {
     const jobs = new Map<number, Job>();
     return this.all<Row>(
-      `SELECT * FROM tasks WHERE state = 'running'${machine === undefined ? "" : " AND machine = ?"} ORDER BY id`,
+      `SELECT ${TASK_COLUMNS} FROM tasks WHERE state = 'running'${machine === undefined ? "" : " AND machine = ?"} ORDER BY id`,
       ...(machine === undefined ? [] : [machine]),
     ).map((r) => {
       const task = this.toTask(r);
@@ -1718,23 +1888,23 @@ export class Store {
    * Puts up to `count` queued tasks of a job, in submission order and within
    * the given range of indices, at the end of a machine's queue, and books
    * `memoryMb` there for each of them, or what the task declares if that is
-   * not given. Only those that need no more than `fit` allows, by their
+   * not given. Only those that need no more than one of `fit` allows, by their
    * booking; the others stay queued. Returns how many were put there.
    */
-  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources; by?: ByAgent }): number {
+  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources[]; by?: ByAgent }): number {
     return this.transaction(() => {
       const now = Date.now();
       const waited = this.get("SELECT 1 FROM tasks WHERE jobId = ? AND state = 'pending'", e.jobId) !== undefined;
       const { last } = this.queueEnds(e.machine);
       const tasks = this.run(
-        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?12, memoryMb)
+        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?7, memoryMb)
          FROM (SELECT id, row_number() OVER (ORDER BY idx) AS n FROM tasks
                WHERE jobId = ?4 AND state = 'queued' AND idx BETWEEN ?5 AND ?6
-                 AND cores <= ?7 AND coalesce(?12, memoryMb) <= ?8 AND gpus <= ?9 AND diskMb <= ?10
-               ORDER BY idx LIMIT ?11) AS s
+                 AND ${fitsOneOf("?7", "?8")}
+               ORDER BY idx LIMIT ?9) AS s
          WHERE tasks.id = s.id`,
         e.machine, last, now, e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER,
-        e.fit.cores, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb, e.count, e.memoryMb ?? null,
+        e.memoryMb ?? null, JSON.stringify(e.fit), e.count,
       ).changes;
       if (tasks === 0) return 0;
       this.record("pending", "enqueued", "t.machine = ? AND t.state = 'pending' AND t.queuePos > ?", [e.machine, last], { by: e.by });
@@ -1773,7 +1943,7 @@ export class Store {
        ), live AS (
          SELECT ${program} AS program, max(peakMemoryMb) AS runningMb FROM tasks WHERE jobId = ?1 AND state = 'running' AND peakMemoryMb > 0 GROUP BY 1
        ), stopped AS (
-         SELECT ${program} AS program, count(*) AS n FROM task_events e JOIN tasks t ON t.id = e.taskId WHERE e.jobId = ?1 AND e.reason = 'low_memory' GROUP BY 1
+         SELECT ${program} AS program, count(*) AS n FROM task_events e JOIN tasks t ON t.id = e.taskId WHERE e.jobId = ?1 AND e.reason IN ('low_memory', 'memory_limit') GROUP BY 1
        )
        SELECT p.program, coalesce(f.measured, 0) AS measured, f.medianMb, f.highestMb, coalesce(f.aboveDeclared, 0) AS aboveDeclared, l.runningMb, coalesce(s.n, 0) AS stoppedForMemory
        FROM (SELECT program FROM finished UNION SELECT program FROM live UNION SELECT program FROM stopped) p
@@ -1861,12 +2031,11 @@ export class Store {
     return !!this.get("SELECT 1 FROM jobs WHERE held = 0 AND EXISTS (SELECT 1 FROM tasks WHERE jobId = jobs.id AND state = 'queued') LIMIT 1");
   }
 
-  /** How many queued tasks of a job, within the range of indices, need more than `fit` allows, with `memoryMb` booked for each as for `enqueue`. */
-  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources }): number {
+  /** How many queued tasks of a job, within the range of indices, need more than any of `fit` allows, with `memoryMb` booked for each as for `enqueue`. */
+  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources[] }): number {
     return this.get<{ n: number }>(
-      `SELECT count(*) AS n FROM tasks WHERE jobId = ? AND state = 'queued' AND idx BETWEEN ? AND ?
-         AND NOT (cores <= ? AND coalesce(?, memoryMb) <= ? AND gpus <= ? AND diskMb <= ?)`,
-      e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.fit.cores, e.memoryMb ?? null, e.fit.memoryMb, e.fit.gpus, e.fit.diskMb,
+      `SELECT count(*) AS n FROM tasks WHERE jobId = ?1 AND state = 'queued' AND idx BETWEEN ?2 AND ?3 AND NOT ${fitsOneOf("?4", "?5")}`,
+      e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.memoryMb ?? null, JSON.stringify(e.fit),
     )!.n;
   }
 
@@ -1892,6 +2061,16 @@ export class Store {
   /** Takes pending tasks, by id, back to the global queue: their machine can no longer hold what they need. Returns as `dequeue` does. */
   returnTooLarge(ids: number[]): QueueChange[] {
     return this.takeBack("id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)], "too_large");
+  }
+
+  /** Takes the pending tasks back to the global queue that wait for a partition where their owner's tasks may not start. Returns as `dequeue` does. */
+  returnWithoutAccess(): QueueChange[] {
+    return this.takeBack(
+      `machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL) AND NOT EXISTS (
+         SELECT 1 FROM slurm_access a JOIN machines m ON m.id = a.machineId JOIN jobs j ON j.user = a.user COLLATE NOCASE
+         WHERE m.name = machine AND j.id = jobId AND a.error IS NULL)`,
+      [], "access_lost",
+    );
   }
 
   /** Takes the pending tasks that `which` names back to the global queue. */
@@ -2022,9 +2201,18 @@ export class Store {
     });
   }
 
-  /** The worker confirmed that the task's process exists. */
-  confirmTaskStart(id: number): void {
-    this.run("UPDATE tasks SET startedAt = ?, queuePos = NULL WHERE id = ? AND state = 'running' AND startedAt IS NULL", Date.now(), id);
+  /** The worker confirmed that the task's process exists; `ranMs`: for how long it does already, if the worker says. */
+  confirmTaskStart(id: number, ranMs = 0): void {
+    this.run("UPDATE tasks SET startedAt = ?, queuePos = NULL WHERE id = ? AND state = 'running' AND startedAt IS NULL", Date.now() - ranMs, id);
+  }
+
+  /** A task that is about to be recorded as over ran for this long. It counts back from now, so that the time it waited for the poll that found it over is no part of it. */
+  recordRunTime(id: number, ranMs: number): void {
+    this.run("UPDATE tasks SET startedAt = ? WHERE id = ? AND state = 'running'", Date.now() - ranMs, id);
+  }
+
+  recordNode(id: number, node: string): void {
+    this.run("UPDATE tasks SET node = ? WHERE id = ?", node, id);
   }
 
   recordTaskPeak(id: number, peakMemoryMb: number): void {
@@ -2070,13 +2258,13 @@ export class Store {
 
   /**
    * A running task attempt is over without having ended by itself: its
-   * process is gone, it could not be started, or it is stopped for the memory
-   * it uses (`memoryMb`, at this moment). The task goes back to the global
+   * process is gone, it could not be started, Slurm ended it at a limit, or it
+   * is stopped for the memory it uses (`memoryMb`, at this moment). The task goes back to the global
    * queue, for a new attempt that the policy agent places again. With `kill`,
    * whatever is left of this attempt is killed at the next poll of its worker.
    * Returns false, changing nothing, if the task is no longer running this attempt.
    */
-  loseTask(attempt: { id: number; attempt: number }, reason: "start_failed" | "low_memory" | "process_gone", opts: { kill: boolean; memoryMb?: number }): boolean {
+  loseTask(attempt: { id: number; attempt: number }, reason: "start_failed" | "low_memory" | "process_gone" | "time_limit" | "memory_limit", opts: { kill: boolean; memoryMb?: number }): boolean {
     return this.transaction(() => {
       const t = this.stillRunning(attempt);
       if (!t) return false;
@@ -2090,7 +2278,7 @@ export class Store {
   private requeue(t: Task, kill: boolean): void {
     if (kill) this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
     this.run(
-      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL WHERE id = ?",
+      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL, node = NULL WHERE id = ?",
       t.id,
     );
   }
@@ -2204,6 +2392,7 @@ export class Store {
     const rest = byMachine.slice(SHOWN);
     return {
       counts,
+      waitingInSlurm: counts.running ? this.waitingInSlurm(jobId) : 0,
       bucketMs,
       finished,
       etaMs,
@@ -2257,8 +2446,10 @@ export class Store {
       this.run("INSERT INTO usage_samples (at, running, waiting) VALUES (?, ?, ?)", at, sum((u) => u.running), sum((u) => u.waiting));
       const insert = this.prepare("INSERT INTO usage_by_user (at, user, cores, running, waiting) VALUES (?, ?, ?, ?, ?)");
       for (const u of users) insert.run(at, u.user, u.cores, u.running, u.waiting);
-      const insertMachine = this.prepare("INSERT INTO machine_samples (at, machineId, usedCores, scheduledMemoryMb, load1, memoryInUseMb) VALUES (?, ?, ?, ?, ?, ?)");
-      for (const m of machines) insertMachine.run(at, m.id, m.usedCores, m.scheduledMemoryMb, m.load1, m.memoryInUseMb);
+      const insertMachine = this.prepare("INSERT INTO machine_samples (at, machineId, usedCores, scheduledMemoryMb, load1, memoryInUseMb, waitingCores, nodes, idleNodes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      for (const { partition: p, ...m } of machines) {
+        insertMachine.run(at, m.id, m.usedCores, m.scheduledMemoryMb, m.load1, m.memoryInUseMb, p?.waitingCores ?? null, p?.nodes ?? null, p?.idleNodes ?? null);
+      }
     });
   }
 
@@ -2277,9 +2468,9 @@ export class Store {
 
   /** The use of all machines, or of one, since `since`, oldest first. Cores and load have two decimals, memory is in whole MB. */
   machineHistory(since: number, machineId?: number): MachineHistory {
-    const rows = this.all<MachineUse & { at: number; name: string }>(
-      `SELECT s.at, m.name, round(s.usedCores, 2) AS usedCores, round(s.scheduledMemoryMb) AS scheduledMemoryMb,
-         round(s.load1, 2) AS load1, round(s.memoryInUseMb) AS memoryInUseMb
+    const rows = this.all<Omit<MachineUse, "partition"> & PartitionUse & { at: number; name: string; isPartition: number }>(
+      `SELECT s.at, m.name, m.slurm IS NOT NULL AS isPartition, round(s.usedCores, 2) AS usedCores, round(s.scheduledMemoryMb) AS scheduledMemoryMb,
+         round(s.load1, 2) AS load1, round(s.memoryInUseMb) AS memoryInUseMb, s.waitingCores, s.nodes, s.idleNodes
        FROM machine_samples s JOIN machines m ON m.id = s.machineId
        WHERE s.at >= ? AND s.machineId = ifnull(?, s.machineId) ORDER BY s.at`,
       since, machineId ?? null,
@@ -2289,13 +2480,22 @@ export class Store {
     const none = () => new Array<number | null>(at.length).fill(null);
     const machines = new Map<string, MachineHistory["machines"][string]>();
     for (const r of rows) {
-      if (!machines.has(r.name)) machines.set(r.name, { usedCores: none(), scheduledMemoryMb: none(), load1: none(), memoryInUseMb: none() });
+      if (!machines.has(r.name)) {
+        machines.set(r.name, {
+          usedCores: none(), scheduledMemoryMb: none(), load1: none(), memoryInUseMb: none(),
+          ...(r.isPartition && { partition: { waitingCores: none(), nodes: none(), idleNodes: none() } }),
+        });
+      }
       const m = machines.get(r.name)!;
       const i = place.get(r.at)!;
       m.usedCores[i] = r.usedCores;
       m.scheduledMemoryMb[i] = r.scheduledMemoryMb;
       m.load1[i] = r.load1;
       m.memoryInUseMb[i] = r.memoryInUseMb;
+      if (!m.partition) continue;
+      m.partition.waitingCores[i] = r.waitingCores;
+      m.partition.nodes[i] = r.nodes;
+      m.partition.idleNodes[i] = r.idleNodes;
     }
     return { at, machines: Object.fromEntries(machines) };
   }

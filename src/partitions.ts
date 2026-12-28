@@ -1,0 +1,185 @@
+import { isDeepStrictEqual } from "node:util";
+import { ownerOf, userKey, type Machine, type SlurmAccess, type Store } from "./db.ts";
+import { PartitionError, addressKey, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
+import type { MonitorOptions } from "./monitor.ts";
+import type { TaskPolls } from "./taskpolls.ts";
+
+/**
+ * Whether what ssh said is that the account did not take the user's key. That
+ * does not mend itself, and clusters shut out for a while who fails to log in
+ * too often, here with everybody else's accounts: only a check of the account
+ * tries again.
+ */
+const isRefused = (error: string | null) => error !== null && error.includes("Permission denied (");
+
+/**
+ * Watches the partitions of Slurm clusters among the machines. slaim has no
+ * account of its own there: whatever it does, it does as one of its users,
+ * with the account that they have connected. So each user's tasks are asked
+ * about apart; whether their account works on a partition is found out, and
+ * held against them alone (`slurm_access`); and what the partition is, slaim
+ * asks through whichever account gets an answer.
+ *
+ * A partition is `unprobed` until one does. Later, if none does for a while,
+ * it is `unreachable`: it starts nothing new, but what was handed to Slurm runs
+ * on without its login node, so no task is lost by that.
+ */
+export class Partitions {
+  /** When a user's tasks on a partition were last asked about, and how often in a row without an answer; by `keyOf`. */
+  private polled = new Map<string, { at: number; failures: number }>();
+  /** The same of what the partition is, by machine id. */
+  private probed = new Map<number, { at: number; failures: number }>();
+  /** The accounts that are being checked, by user and address. */
+  private checking = new Set<string>();
+
+  private store: Store;
+  private executor: Executor;
+  private taskPolls: TaskPolls;
+  /** How a machine is reached for a user (see `targetFor`). */
+  private target: (machine: Machine, user: string) => Target;
+  private options: () => MonitorOptions;
+
+  constructor(store: Store, executor: Executor, taskPolls: TaskPolls, target: (machine: Machine, user: string) => Target, options: () => MonitorOptions) {
+    this.store = store;
+    this.executor = executor;
+    this.taskPolls = taskPolls;
+    this.target = target;
+    this.options = options;
+  }
+
+  /** Does what is due on a partition: each part has its own interval. */
+  async poll(machine: Machine): Promise<void> {
+    const accounts = this.store.slurmAccess(machine);
+    // Nobody can kill what ran under an account that was removed all the same.
+    const owners = new Set(accounts.map((a) => userKey(a.user)));
+    this.store.clearKills(machine.name, this.store.pendingKills(machine.name).filter((dir) => !owners.has(ownerOf(dir))));
+    if (accounts.length === 0) {
+      if (machine.status !== "unprobed" || machine.error !== null) this.store.updateMachine(machine.name, { status: "unprobed", error: null });
+      return;
+    }
+    const answers = await Promise.all(
+      accounts.map(async (a) => {
+        await this.checkIfDue(a, machine);
+        return this.pollTasks(machine, a.user);
+      }),
+    );
+    const last = this.probed.get(machine.id);
+    const settled = machine.status === "ready" && last?.failures === 0;
+    const back = machine.status === "unreachable" && answers.includes(true);
+    if (!last || back || Date.now() - last.at >= (settled ? this.options().reprobeMinutes * 60_000 : this.pollMs())) await this.probe(machine);
+  }
+
+  private pollMs = () => this.options().slurmPollSeconds * 1000;
+
+  /**
+   * Asks about a user's tasks on a partition, if there are any and it is time
+   * to, or at once if some are to be killed. Whether there was an answer.
+   */
+  private async pollTasks(machine: Machine, user: string): Promise<boolean> {
+    const business = this.taskPolls.business(machine, userKey(user));
+    if (business.watched.length + business.kills.length === 0) return false;
+    const access = this.access(machine, user);
+    if (!access || isRefused(access.error)) return false;
+    const key = keyOf(machine, user);
+    const { at, failures } = this.polled.get(key) ?? { at: 0, failures: 0 };
+    const now = Date.now();
+    if (now - at < this.pollMs() && (business.kills.length === 0 || failures > 0)) return false;
+    this.polled.set(key, { at: now, failures });
+    const answer = await this.taskPolls.send(machine, this.target(machine, user), business, () => this.store.isRegistered(machine));
+    if (!answer) return false;
+    const failed = "error" in answer;
+    this.polled.set(key, { at: now, failures: failed ? failures + 1 : 0 });
+    // Their tasks go on there; only no more of them start.
+    if (failed && failures + 1 >= this.options().unreachableAfterPolls && access.error === null) this.store.setSlurmAccess(machine, user, answer.error.message);
+    return !failed;
+  }
+
+  private access = (machine: Machine, user: string): SlurmAccess | undefined => this.store.slurmAccess(machine).find((a) => a.user === user);
+
+  /** Checks an account again whose tasks may not start on the partition, now and then, and one that was not checked there yet. */
+  private async checkIfDue({ user, address }: SlurmAccess, machine: Machine): Promise<void> {
+    const isDue = (m: Machine) => {
+      const a = this.access(m, user);
+      return !!a && (a.checkedAt === null || (a.error !== null && Date.now() - a.checkedAt >= this.options().reprobeMinutes * 60_000));
+    };
+    const key = `${user} ${address}`;
+    if (this.checking.has(key) || !isDue(machine)) return;
+    this.checking.add(key);
+    try {
+      // With the cluster's other partitions where it is due, so that a login that is refused is tried only once.
+      await this.check(user, this.store.partitionsAt(address).filter(isDue));
+    } finally {
+      this.checking.delete(key);
+    }
+  }
+
+  /** Finds out whether a user's tasks may start on these partitions of one cluster, and records it. */
+  private async check(user: string, partitions: Machine[]): Promise<void> {
+    let refused: string | null = null;
+    for (const m of partitions) {
+      const account = this.store.getSlurmAccount(user, addressKey(m));
+      if (!account) return;
+      const error: string | null = refused ?? (await this.executor.checkAccess(this.target(m, user)).then(() => null, (e) => (e as Error).message));
+      // If the user has changed the account meanwhile, that has a check of its own.
+      if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
+      if (!this.store.isRegistered(m)) continue;
+      this.store.setSlurmAccess(m, user, error);
+      if (error === null) this.polled.delete(keyOf(m, user)); // what failed before says nothing any more
+      if (isRefused(error)) refused = error;
+    }
+  }
+
+  /** A user has connected an account or asks how it is: checks it on all partitions of the cluster, and probes those that nobody could before. */
+  async checkAccount(user: string, address: string): Promise<void> {
+    await this.check(user, this.store.partitionsAt(address));
+    await Promise.all(this.store.partitionsAt(address).filter((m) => m.status !== "ready").map((m) => this.probe(m)));
+  }
+
+  /** A partition was added: checks the accounts that users have there already. */
+  async checkAll(machine: Machine): Promise<void> {
+    await Promise.all(this.store.slurmAccess(machine).map((a) => this.check(a.user, [machine])));
+  }
+
+  /**
+   * Finds out what a partition is, through the users' accounts, one after the
+   * other until one gets an answer. If it does, the partition is ready.
+   */
+  async probe(machine: Machine): Promise<void> {
+    const failures = this.probed.get(machine.id)?.failures ?? 0;
+    const count = (failures: number) => this.probed.set(machine.id, { at: Date.now(), failures });
+    count(failures);
+    const measuredAt = Date.now();
+    const found = await this.look(machine);
+    // Read anew: an admin may have changed or removed it meanwhile.
+    const now = this.store.getMachine(machine.name);
+    if (now?.id !== machine.id) return;
+    if (found instanceof PartitionError) {
+      this.store.updateMachine(now.name, { status: now.status === "unprobed" ? undefined : "error", error: found.message });
+    } else if (found) {
+      count(0);
+      const { missingTools: _, partition, ...rest } = found;
+      this.store.updateMachine(now.name, { status: "ready", error: null, measuredAt, ...rest, slurm: { ...now.slurm!, size: partition! } });
+    } else {
+      count(failures + 1);
+      // Before the first answer this is nothing to report: it waits for somebody whose account works.
+      if (now.status !== "unprobed" && failures + 1 >= this.options().unreachableAfterPolls) {
+        this.store.updateMachine(now.name, { status: "unreachable", error: "none of the accounts that users have connected gets an answer from Slurm there" });
+      }
+    }
+  }
+
+  /** Null if no account gets an answer. */
+  private async look(machine: Machine): Promise<ProbeResult | PartitionError | null> {
+    for (const a of this.store.slurmAccess(machine)) {
+      if (isRefused(a.error)) continue;
+      try {
+        return await this.executor.probe(this.target(machine, a.user));
+      } catch (e) {
+        if (e instanceof PartitionError) return e;
+      }
+    }
+    return null;
+  }
+}
+
+const keyOf = (machine: Machine, user: string) => `${machine.id} ${user}`;

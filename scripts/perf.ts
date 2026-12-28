@@ -51,7 +51,7 @@ const mixedJobId = slaim.store.transaction(() => {
     os: "linux", arch: null, labels: [], token: "slaim_job_perf_mixed", held: false,
     tasks: commands.map((command) => ({ command, env: {}, fingerprint: fingerprint(command), cores: 1, memoryMb: 1024, gpus: 0, diskMb: 0 })),
   });
-  const any = { cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 };
+  const any = [{ cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 }];
   for (const task of slaim.store.listTasks({ jobId, limit: MIXED })) {
     slaim.store.enqueue({ machine: "epyc-001", jobId, count: 1, firstIndex: task.idx, lastIndex: task.idx, fit: any });
     slaim.store.startTask(task.id);
@@ -150,7 +150,7 @@ const [, submitMs] = time(() => slaim.store.createJob({ user: "syifan", name: "s
 console.log(`Submitting a job of ${BIG_TASKS.toLocaleString()} tasks, in the database only: ${submitMs.toFixed(0)} ms.`);
 
 // The policy agent's queue operations, each one statement or transaction, on the big job.
-const fit = { cores: 256, memoryMb: 1_048_576, gpus: 0, diskMb: 1e9 };
+const fit = [{ cores: 256, memoryMb: 1_048_576, gpus: 0, diskMb: 1e9 }];
 const [moved, enqueueMs] = time(() => slaim.store.enqueue({ machine: "epyc-002", jobId: big, count: 5_000, fit }));
 const [, reorderMs] = time(() => slaim.store.reorder({ jobId: big, to: "front" }));
 const [, queuesMs] = time(() => slaim.store.queues());

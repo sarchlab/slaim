@@ -57,8 +57,11 @@ export interface Machine {
   name: string;
   host: string;
   port: number | null;
-  sshUser: string;
-  /** Where slaim keeps its files on the machine, relative to the SSH user's home. */
+  /** Null for a partition, where each user has an account of their own. */
+  sshUser: string | null;
+  /** Null for a machine on which slaim runs the tasks itself. Of a partition, `host` and `port` are the login node's, and what follows from `os` on is said of its nodes. */
+  slurm: Partition | null;
+  /** Where slaim keeps its files on the machine, relative to the home of the account it uses. */
   workDir: string;
   labels: string[];
   capCores: number | null;
@@ -91,6 +94,65 @@ export interface Machine {
   usedGpus: number;
   /** Its pending tasks, which the policy agent put there: how many, the cores they declare together, and since when the one that has waited longest waits. Null if there are none. */
   queue: { tasks: number; cores: number; since: number } | null;
+  /** Null for a machine that is no partition of a Slurm cluster. */
+  inSlurm: InSlurm | null;
+}
+
+/** Of a machine that is one partition of a Slurm cluster: how jobs are given to it, as an admin entered it. */
+export interface Partition {
+  /** Its name in Slurm. */
+  partition: string;
+  /** A line of shell that makes Slurm's commands available; null if none is needed. */
+  setup: string | null;
+  /** Further arguments for `sbatch`; null for none. */
+  sbatchArgs: string | null;
+  /** What Slurm last said of it; null until it was first asked. */
+  size: {
+    nodes: number;
+    /** Those with nothing on them. */
+    idleNodes: number;
+    /** The nodes that no other surpasses in both, those with most cores first: a job must fit one of them. */
+    largestNodes: { cores: number; memoryMb: number }[];
+    /** The longest that a job may run; null: as long as it takes. */
+    maxMinutes: number | null;
+  } | null;
+}
+
+/** What there is to show of a partition besides. */
+export interface InSlurm {
+  /** Of its running tasks and the cores they hold, those that wait in Slurm. */
+  waitingTasks: number;
+  waitingCores: number;
+  /** How many users have connected an account there, and with how many of these tasks can start. */
+  accounts: { connected: number; working: number };
+}
+
+/** `GET /api/slurm`: a user's own accounts on the clusters of which partitions are registered. */
+export interface SlurmView {
+  /** What the user adds to ~/.ssh/authorized_keys in these accounts; null until they connect the first. */
+  publicKey: string | null;
+  /** By the address of the login node. */
+  clusters: {
+    address: string;
+    /** Null if no account is connected. */
+    username: string | null;
+    /** The Slurm account that their jobs are charged to; null: as the cluster has it. */
+    account: string | null;
+    /** `machine`: its name in slaim. `works`: the user's tasks can start there; if not, `error` says why, or there was no check yet. */
+    partitions: { machine: string; partition: string; works: boolean; error: string | null; checkedAt: number | null }[];
+  }[];
+}
+
+/** An account that a user has connected, on one partition, as admins see it. */
+export interface SlurmAccess {
+  user: string;
+  address: string;
+  username: string;
+  account: string | null;
+  /** Why the user's tasks may not start there. */
+  error: string | null;
+  /** Null: not looked at yet, so they may not start there either. */
+  checkedAt: number | null;
 }
 
 /** What a task declares. */
@@ -138,6 +200,8 @@ export interface Job {
   taskResources: ResourceRange | null;
   /** Held by the job's running tasks. */
   coresInUse: number;
+  /** How many of its running tasks wait in Slurm (see `Task.waitsInSlurm`). */
+  waitingInSlurm: number;
   /** Where its pending tasks are: how many in each machine's queue, the most first. */
   pendingOn: { machine: string; tasks: number }[];
   /** What its owner said about it first, usually when submitting it: its session's `text`. */
@@ -170,6 +234,10 @@ export interface Task extends Resources {
   state: TaskState;
   /** Of a pending task the machine in whose queue it is; of a running or finished one, where it ran last. */
   machine: string | null;
+  /** On a partition of a Slurm cluster: the node on which it runs or ran, once that is known. */
+  node: string | null;
+  /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
+  waitsInSlurm: boolean;
   /** Of a pending task: its place in the machine's queue, the lowest first; a running one keeps the place it had. */
   queuePos: number | null;
   /** Of a pending task: when it was put in the machine's queue. */
@@ -193,8 +261,8 @@ export interface Task extends Resources {
 
 /** Why a task's state changed. */
 export type TaskEventReason =
-  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "started" | "start_not_sent"
-  | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "exited" | "input_missing" | "cancelled";
+  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "access_lost" | "started" | "start_not_sent"
+  | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "time_limit" | "memory_limit" | "exited" | "input_missing" | "cancelled";
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
 export interface TaskEvent {
@@ -241,6 +309,8 @@ export interface FailureGroup {
 /** How a job is getting on: `GET /api/jobs/<id>/summary`. */
 export interface JobProgress {
   counts: Partial<Record<TaskState, number>>;
+  /** How many of the running ones wait in Slurm (see `Task.waitsInSlurm`). */
+  waitingInSlurm: number;
   bucketMs: number;
   finished: { at: number; succeeded: number; failed: number }[];
   /** Time left at the rate of the last hour; null if nothing finished in it. */
@@ -278,7 +348,20 @@ export interface MachineUse {
   /** Null, as is the next one, if there was no current measurement. */
   load1: number | null;
   memoryInUseMb: number | null;
+  /** Null for a machine that is no partition. */
+  partition: PartitionUse | null;
 }
+
+/** What there is to say of a partition's use at one time, besides. */
+export interface PartitionUse {
+  /** How many of `usedCores` belong to tasks that wait in Slurm. */
+  waitingCores: number;
+  /** As Slurm last said, whoever uses them; null if it has not said for a while. */
+  nodes: number | null;
+  idleNodes: number | null;
+}
+
+type Series<T> = { [K in keyof T]: (number | null)[] };
 
 /**
  * Machines' use every few minutes: `GET /api/machines/history`. The times,
@@ -287,7 +370,7 @@ export interface MachineUse {
  */
 export interface MachineHistory {
   at: number[];
-  machines: Record<string, { [K in keyof MachineUse]: (number | null)[] }>;
+  machines: Record<string, Series<Omit<MachineUse, "partition">> & { partition?: Series<PartitionUse> }>;
 }
 
 export interface AttentionMachine {
@@ -334,8 +417,8 @@ export interface ClusterSummary {
   memoryMb: { capacity: number; scheduled: number };
   gpus: { capacity: number; used: number };
   machines: { total: number; ready: number; draining: number; down: number };
-  /** `pending`: in machines' queues; `queued`: in the global queue, of jobs their owners do not hold. */
-  tasks: { running: number; pending: number; queued: number };
+  /** `waitingInSlurm`: of the running ones, those that Slurm has not started yet. `pending`: in machines' queues; `queued`: in the global queue, of jobs their owners do not hold. */
+  tasks: { running: number; waitingInSlurm: number; pending: number; queued: number };
   users: UserUsage[];
   attention: Attention[];
 }
@@ -461,6 +544,7 @@ export type PolicyEvent =
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_stopped"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
+  | { type: "tasks_shut_out"; jobId: number; machine: string; tasks: number }
   | { type: "machine_changed"; machine: string; status: string }
   | { type: "queue_empty"; machine: string }
   | { type: "job_waiting_long"; jobId: number }
@@ -610,6 +694,7 @@ export interface Settings {
   };
   monitor: {
     pollIntervalSeconds: number;
+    slurmPollSeconds: number;
     unreachableAfterPolls: number;
     longWaitMinutes: number;
     reprobeMinutes: number;

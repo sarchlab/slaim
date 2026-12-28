@@ -214,10 +214,10 @@ export function CapacityPlot({ times, scheduled, measured, total, from, to, samp
 }
 
 /** What the two marks of a capacity plot are. */
-export const CapacityKey = () => (
+export const CapacityKey = ({ line = "scheduled", area = "measured" }: { line?: string; area?: string }) => (
   <>
-    <span><i className="swatch line" style={{ background: SCHEDULED }} />scheduled</span>
-    <span><i className="swatch" style={{ background: MEASURED }} />measured</span>
+    <span><i className="swatch line" style={{ background: SCHEDULED }} />{line}</span>
+    <span><i className="swatch" style={{ background: MEASURED }} />{area}</span>
   </>
 );
 

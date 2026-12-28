@@ -47,9 +47,11 @@ export interface MachineState {
   schedulable: boolean;
   /** What slaim may use: probed size limited by the admin's caps, without the reserved memory; disk is free disk. */
   capacity: Resources;
+  /** What a single task may need at most: no more than one of these, whatever its disk (see `admits`). */
+  admits: Resources[];
   /** Physical core count, for judging measured load. */
   cores: number;
-  /** Latest measurements, null if never measured. */
+  /** Latest measurements, null if never measured, and on a partition of a Slurm cluster, where Slurm sees to it that each task finds what it was given. */
   load1: number | null;
   freeMemoryMb: number | null;
   /** Of the free memory, what is not to be used (`memoryReserve`). */
@@ -67,7 +69,7 @@ interface TaskBase {
 
 export interface RunningTask extends TaskBase {
   machine: string;
-  /** When the worker confirmed that the task's process exists; null until then. */
+  /** When the worker confirmed that the task's process exists; null until then, e.g. while it waits in Slurm. */
   startedAt: number | null;
   /** Peak memory measured so far. */
   peakMemoryMb: number | null;
@@ -206,8 +208,8 @@ export function obstacles(need: Resources, { unbooked, measured }: Room): Obstac
  * as an admin has raised the reserve since the task was put there. Free disk
  * comes and goes: it only makes a task wait.
  */
-export const isTooLarge = (t: PendingTask, { capacity }: Pick<MachineState, "capacity">): boolean =>
-  t.declared.cores > capacity.cores || t.bookedMemoryMb > capacity.memoryMb || t.declared.gpus > capacity.gpus;
+export const isTooLarge = (t: PendingTask, { admits }: Pick<MachineState, "admits">): boolean =>
+  !admits.some((most) => t.declared.cores <= most.cores && t.bookedMemoryMb <= most.memoryMb && t.declared.gpus <= most.gpus);
 
 /**
  * Starts the tasks in each machine's queue that fit there now, in queue

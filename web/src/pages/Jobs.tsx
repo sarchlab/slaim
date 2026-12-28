@@ -38,17 +38,19 @@ function Now({ job }: { job: Job }) {
   return <StateChip state={job.state} />;
 }
 
-/** Its tasks that have not started: in machines' queues, and in the global queue. */
+/** Its tasks that have not started: in machines' queues, in the global queue, and in Slurm. */
 function Waits({ job }: { job: Job }) {
   const pending = job.taskCounts.pending ?? 0;
   const queued = job.taskCounts.queued ?? 0;
-  if (!pending && !queued) return null;
+  if (!pending && !queued && !job.waitingInSlurm) return null;
   const where = job.pendingOn.length === 1 ? ` on ${job.pendingOn[0]!.machine}` : job.pendingOn.length > 1 ? ` on ${count(job.pendingOn.length)} machines` : "";
   return (
     <span className="muted" title={job.pendingOn.map((q) => `${q.machine}: ${count(q.tasks)}`).join(", ") || undefined}>
-      {pending > 0 && `${count(pending)} pending${where}`}
-      {pending > 0 && queued > 0 && ", "}
-      {queued > 0 && `${count(queued)} ${job.held ? "held" : "queued"}`}
+      {[
+        pending > 0 && `${count(pending)} pending${where}`,
+        queued > 0 && `${count(queued)} ${job.held ? "held" : "queued"}`,
+        job.waitingInSlurm > 0 && `${count(job.waitingInSlurm)} in Slurm`,
+      ].filter(Boolean).join(", ")}
     </span>
   );
 }

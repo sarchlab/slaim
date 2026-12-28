@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   acceptsTasks INTEGER NOT NULL DEFAULT 0, -- submitted as open, and neither closed nor cancelled since
   defaultResources TEXT NOT NULL,  -- JSON; what its tasks declare unless they say otherwise
   defaultEstimateMinutes REAL,     -- the same for estimateMinutes; null: none
+  defaultInputs TEXT NOT NULL DEFAULT '{}', -- the same for inputs
   waitingSince INTEGER NOT NULL,   -- when it last began to have pending tasks, or last had one started if that is later
   longWaitNotifiedAt INTEGER,
   createdAt INTEGER NOT NULL
@@ -64,8 +65,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   env TEXT NOT NULL DEFAULT '{}',
   cores REAL NOT NULL, memoryMb REAL NOT NULL, gpus INTEGER NOT NULL, diskMb REAL NOT NULL,
   estimateMinutes REAL,            -- how long it takes, as its owner expects; null: not said
+  inputs TEXT NOT NULL DEFAULT '{}', -- JSON; the files to put in its directory: the path of each among the job's uploads, by name
   fingerprint TEXT NOT NULL,       -- names the program, whatever its argument values
-  commandKey TEXT NOT NULL,        -- names the exact command and environment
+  commandKey TEXT NOT NULL,        -- names the exact command, environment and inputs
   state TEXT NOT NULL DEFAULT 'queued', -- see TaskState
   machine TEXT,                    -- pending: in whose queue; running and finished: where it ran last
   queuePos INTEGER,                -- pending: its place in the machine's queue, the lowest first, its own (queue_ends); running: the place it had, until the start is sent
@@ -77,7 +79,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   startedAt INTEGER,               -- the worker confirmed the start
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
-  errorLine TEXT,                  -- the last line of that
+  errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
   bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
 );

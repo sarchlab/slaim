@@ -5,7 +5,7 @@ import { renderApp } from "../test/render.tsx";
 import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
-  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
+  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", node: null, waitsInSlurm: false, queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
   exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 
@@ -140,4 +140,27 @@ test("a task from before its history was kept says so", async () => {
 test("a task without any history says so", async () => {
   withHistory([]);
   expect(await screen.findByText(/it is from before slaim kept this/)).toBeTruthy();
+});
+
+test("a task on a Slurm cluster says that it waits there, then on which node it runs, and why Slurm ended it", async () => {
+  let current = task({ machine: "cluster", waitsInSlurm: true, startedAt: null });
+  const history = [
+    entry(1, { reason: "time_limit", machine: "cluster", ranMs: 7_200_000 }),
+    entry(2, { reason: "memory_limit", machine: "cluster", bookedMemoryMb: 2048 }),
+    entry(3, { reason: "access_lost", machine: "cluster" }),
+  ];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+    String(input) === "/api/tasks/7" ? new Response(JSON.stringify(current)) : new Response(JSON.stringify(String(input).endsWith("/history") ? history : [])));
+  const { queryClient } = renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+  expect(await screen.findByText("waits in Slurm")).toBeTruthy();
+  expect(screen.queryByText("Node")).toBeNull();
+  const [time, memory, access] = await screen.findAllByRole("listitem");
+  expect(time!.textContent).toContain("Ended by Slurm on cluster, as it ran for as long as a job may there; back in the global queue");
+  expect(memory!.textContent).toContain("Ended by Slurm on cluster, as it used more memory than was booked for it; back in the global queue");
+  expect(access!.textContent).toContain("as its owner's account on the cluster of cluster does not work there");
+
+  current = task({ machine: "cluster", node: "node7", startedAt: 2 });
+  await queryClient.refetchQueries();
+  expect(await screen.findByText("running")).toBeTruthy();
+  expect(screen.getByText("node7")).toBeTruthy();
 });
