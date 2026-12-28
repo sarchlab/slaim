@@ -392,6 +392,7 @@ CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so th
   UNIQUE (sourceId, runId)
 );
 CREATE INDEX IF NOT EXISTS source_runs_open ON source_runs(sourceId, id) WHERE settledAt IS NULL;
+CREATE INDEX IF NOT EXISTS source_runs_taken ON source_runs(sourceId, id, taskId) WHERE taskId IS NOT NULL;
 `;
 
 /**
@@ -2086,9 +2087,10 @@ export class Store {
       const added = this.appendTasks(jobId, randomUUID(), "", () => runs.map((r) => r.task));
       if (added.outcome !== "added") throw new Error(`job ${jobId} takes no tasks`);
       const { firstIndex } = added.batch;
+      // That they are queued goes without saying, but only so are they found by an index.
       runs.forEach(({ runId, results }, i) =>
         this.run(
-          "INSERT INTO source_runs (sourceId, runId, taskId, results) SELECT ?, ?, id, ? FROM tasks WHERE jobId = ? AND idx = ?",
+          "INSERT INTO source_runs (sourceId, runId, taskId, results) SELECT ?, ?, id, ? FROM tasks WHERE jobId = ? AND idx = ? AND state = 'queued'",
           sourceId, runId, JSON.stringify(results), jobId, firstIndex + i,
         ));
       this.run("UPDATE source_jobs SET givenAt = ? WHERE jobId = ?", Date.now(), jobId);
