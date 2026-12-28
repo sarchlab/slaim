@@ -1,12 +1,14 @@
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { STDERR_TAIL_BYTES } from "./scripts.ts";
-import type { CachedFile, Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec, TaskStatus } from "./types.ts";
+import { PartitionError, SshFailed, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
 
 interface FakeTask {
   spec: TaskSpec;
   status: TaskStatus;
   files: Map<string, string>;
+  /** Of one handed to Slurm: under which account, and with what. */
+  job?: { username: string; slurm: SlurmTarget };
 }
 
 /** What a probe finds, apart from the load and free memory of the moment. */
@@ -25,6 +27,16 @@ export interface FakeWorker {
   transfers: number;
   /** Awaited in each transfer before the file is there: tests hold transfers up with it, or break them by what it throws. */
   transfer: () => Promise<void>;
+  /** On the login node of a Slurm cluster. */
+  slurm?: {
+    partitions: Map<string, PartitionSize>;
+    /** What opens the accounts, by username: private keys, by their paths. */
+    keys: Map<string, string[]>;
+    /** Why Slurm takes no job at the moment. */
+    refuses: string | null;
+    /** The accounts it was asked about tasks as, one entry for each poll. */
+    polls: string[];
+  };
 }
 
 /** An in-memory cluster for tests. Workers are keyed by host name. */
@@ -49,10 +61,32 @@ export class FakeExecutor implements Executor {
     return worker;
   }
 
+  /** The login node of a Slurm cluster. No account there takes a key yet. */
+  addCluster(host: string, partitions: Record<string, Partial<PartitionSize>>): FakeWorker & Required<Pick<FakeWorker, "slurm">> {
+    const size = { nodes: 4, idleNodes: 4, largestNodes: [{ cores: 32, memoryMb: 128_000 }], maxMinutes: 1440 };
+    return Object.assign(this.addWorker(host), {
+      slurm: { partitions: new Map(Object.entries(partitions).map(([name, p]) => [name, { ...size, ...p }])), keys: new Map<string, string[]>(), refuses: null, polls: [] },
+    });
+  }
+
   private worker(target: Target): FakeWorker {
     const worker = this.workers.get(target.host);
-    if (!worker || !worker.reachable) throw new Error(`cannot reach ${target.host}`);
+    if (!worker || !worker.reachable) throw new SshFailed(`cannot reach ${target.host}`);
+    // As sshd does: by the key alone.
+    if (worker.slurm && !worker.slurm.keys.get(target.user)?.includes(target.keyPath ?? "")) {
+      throw new SshFailed(`${target.user}@${target.host}: Permission denied (publickey).`);
+    }
     return worker;
+  }
+
+  /** Slurm starts a task that waits there, or has run it for so long by now. */
+  run(runDir: string, node: string, ranMs = 0): void {
+    this.task(runDir)!.status = { state: "running", node, ranMs, peakMemoryMb: null, memoryMb: null };
+  }
+
+  /** Slurm has ended a task, or lost it. */
+  end(runDir: string, why?: GoneReason, ranMs: number | null = null): void {
+    this.task(runDir)!.status = { state: "gone", why, ranMs, peakMemoryMb: null };
   }
 
   /** The task attempt with this run directory, wherever it runs. */
@@ -71,7 +105,7 @@ export class FakeExecutor implements Executor {
     for (const [path, content] of Object.entries(files)) t.files.set(path, content);
     const stderr = t.files.get("stderr");
     const stderrTail = stderr ? Buffer.from(stderr).subarray(-STDERR_TAIL_BYTES).toString("utf8") : null;
-    t.status = { state: "exited", exitCode, peakMemoryMb, stderrTail };
+    t.status = { ...t.status, state: "exited", exitCode, peakMemoryMb, stderrTail };
   }
 
   /** What a running task uses at the next polls; by default nothing is told. */
@@ -87,19 +121,34 @@ export class FakeExecutor implements Executor {
 
   async probe(target: Target): Promise<ProbeResult> {
     const w = this.worker(target);
-    return { ...w.probe, load1: w.load1, freeMemoryMb: w.freeMemoryMb };
+    if (!target.slurm) return { ...w.probe, load1: w.load1, freeMemoryMb: w.freeMemoryMb };
+    const partition = w.slurm!.partitions.get(target.slurm.partition);
+    if (!partition) throw new PartitionError(`Slurm has no partition ${target.slurm.partition} there`);
+    const total = (of: "cores" | "memoryMb") => partition.nodes * Math.max(...partition.largestNodes.map((node) => node[of]));
+    return { ...w.probe, cores: total("cores"), memoryMb: total("memoryMb"), load1: null, freeMemoryMb: null, partition };
+  }
+
+  async checkAccess(target: Target): Promise<void> {
+    const { partitions, refuses } = this.worker(target).slurm!;
+    if (!partitions.has(target.slurm!.partition)) throw new Error("sbatch: error: invalid partition specified");
+    if (refuses) throw new Error(refuses);
   }
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
     if (!stillWanted()) return false;
     const w = this.worker(target);
+    if (target.slurm && w.slurm!.refuses) throw new Error(w.slurm!.refuses);
     const files = new Map<string, string>();
     for (const { name, hash } of spec.inputs ?? []) {
       const content = w.cache.get(hash);
       if (!content) throw new Error(`${target.host} has no input file ${hash}`);
       files.set(name, content.toString("utf8"));
     }
-    w.tasks.set(spec.runDir, { spec, status: { state: "running", peakMemoryMb: null, memoryMb: null }, files });
+    w.tasks.set(spec.runDir, {
+      spec, files,
+      status: { state: target.slurm ? "waiting" : "running", peakMemoryMb: null, memoryMb: null },
+      ...(target.slurm && { job: { username: target.user, slurm: target.slurm } }),
+    });
     return true;
   }
 
@@ -122,13 +171,15 @@ export class FakeExecutor implements Executor {
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {
     const w = this.worker(target);
+    w.slurm?.polls.push(target.user);
     for (const dir of kill) {
       w.killed.push(dir);
       const t = w.tasks.get(dir);
-      if (t?.status.state === "running") t.status = { state: "gone", peakMemoryMb: t.status.peakMemoryMb };
+      if (t?.status.state === "running" || t?.status.state === "waiting") t.status = { state: "gone", peakMemoryMb: t.status.peakMemoryMb };
     }
     const tasks = new Map<string, TaskStatus>();
     for (const dir of watch) tasks.set(dir, w.tasks.get(dir)?.status ?? { state: "gone", peakMemoryMb: null });
+    if (target.slurm) return { tasks, load1: null, freeMemoryMb: null, freeDiskMb: null };
     return { tasks, load1: w.load1, freeMemoryMb: w.freeMemoryMb, freeDiskMb: w.probe.freeDiskMb };
   }
 

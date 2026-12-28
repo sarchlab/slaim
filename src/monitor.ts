@@ -371,7 +371,7 @@ export class Monitor {
         const seen = Math.max(status.peakMemoryMb ?? 0, status.memoryMb ?? 0);
         if (seen > 0) this.store.recordTaskPeak(task.id, seen);
         running.push({ ...task, startedAt: task.startedAt ?? issuedAt, memoryMb: status.memoryMb ?? 0 });
-      } else {
+      } else if (status.state === "exited") {
         // One too short to be sampled used next to nothing.
         this.store.recordTaskPeak(task.id, status.peakMemoryMb ?? 0);
         const { exitCode, stderrTail } = status;
@@ -382,7 +382,7 @@ export class Monitor {
         });
       }
     }
-    if (issuedAt >= (this.killsSettle.get(machine.id) ?? this.earlierKillsSettle)) this.relieve(machine, result.freeMemoryMb, running);
+    if (issuedAt >= (this.killsSettle.get(machine.id) ?? this.earlierKillsSettle)) this.relieve(machine, result.freeMemoryMb!, running);
     await this.recover(machine);
   }
 

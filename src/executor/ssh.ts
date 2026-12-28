@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
-import type { CachedFile, Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec } from "./types.ts";
+import * as slurm from "./slurm.ts";
+import { SshFailed, addressKey, type CachedFile, type Executor, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -17,6 +18,8 @@ export interface SshOptions {
   extraArgs?: () => string[];
   /** Kills a command that takes longer, and the transfer of an input file that moves nothing for as long. */
   timeoutMs?: number;
+  /** How long a job of Slurm may be over before it is given up for having left no exit code, which shared storage may show late. */
+  slurmGraceSeconds?: number;
 }
 
 /**
@@ -56,7 +59,7 @@ export class SshExecutor implements Executor {
     mkdirSync(this.controlDir, { recursive: true, mode: 0o700 });
   }
 
-  private hostKeyFile = ({ host, port }: Pick<Target, "host" | "port">): string => join(this.options.hostKeysDir, `${host.toLowerCase()}:${port ?? 22}`);
+  private hostKeyFile = (address: Pick<Target, "host" | "port">): string => join(this.options.hostKeysDir, addressKey(address));
 
   /** Writes a host key to a file that is not in use for any address yet. */
   private newHostKeyFile(hostKey: string): string {
@@ -72,12 +75,10 @@ export class SshExecutor implements Executor {
   }
 
   /**
-   * For a target with a host key on record: the options with which ssh
-   * accepts that one alone, and the socket of the connection to share. Only
-   * commands with the same key on record share one, as an open connection
-   * has not been checked against another. Null for a target without a key.
+   * For a target with a host key on record: that key, and the options with
+   * which ssh accepts it alone. Null for a target without one.
    */
-  private pin(target: Connection): { checks: string[]; socket: string } | null {
+  private pin(target: Connection): { checks: string[]; known: Buffer } | null {
     const file = target.newHostKey ?? this.hostKeyFile(target);
     let known;
     try {
@@ -97,8 +98,35 @@ export class SshExecutor implements Executor {
         "-o", "VerifyHostKeyDNS=no",
         // Not KnownHostsCommand: ssh before 8.5 does not know it, and refuses to run.
       ],
-      socket: target.newHostKey ? "none" : `${this.controlDir}/%C-${createHash("sha256").update(known).digest("hex").slice(0, 12)}`,
+      known,
     };
+  }
+
+  /**
+   * The socket of the connection to share, if it is not the usual one, whose
+   * name tells the host, the port and the account (`%C`). An open connection
+   * was not checked against another host key, and not opened with another key:
+   * only commands with the same ones may share it. Else a user who names
+   * somebody else's account would get in without their own key ever being tried.
+   */
+  private socket(target: Connection, known: Buffer | undefined): string | null {
+    if (target.newHostKey) return "none";
+    const keys = [...(known ? [known] : []), ...(target.keyPath ? [readFileSync(target.keyPath)] : [])];
+    if (keys.length === 0) return null;
+    const hash = createHash("sha256");
+    for (const key of keys) hash.update(key);
+    return `${this.controlDir}/%C-${hash.digest("hex").slice(0, 12)}`;
+  }
+
+  /**
+   * The options with which ssh logs in. Into a user's own account it may offer
+   * nothing but their key: that the key opens the account is what tells that it
+   * is theirs. The head account's ~/.ssh/config and the admins' extra arguments
+   * may name other keys, so neither is used then.
+   */
+  private identity(target: Connection): string[] {
+    if (target.keyPath === undefined) return ["-i", this.options.keyPath, ...(this.options.extraArgs?.() ?? [])];
+    return ["-F", "/dev/null", "-i", target.keyPath, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey"];
   }
 
   /**
@@ -108,6 +136,7 @@ export class SshExecutor implements Executor {
    */
   protected argv(target: Connection, sshArgs: string[] = [], command = "sh"): string[] {
     const pin = this.pin(target);
+    const socket = this.socket(target, pin?.known);
     return [
       "ssh",
       "-o", "BatchMode=yes",
@@ -119,11 +148,10 @@ export class SshExecutor implements Executor {
       "-o", `ControlPath=${this.controlDir}/%C`,
       "-o", "ControlPersist=120",
       ...(pin?.checks ?? ["-o", "StrictHostKeyChecking=accept-new"]),
-      "-i", this.options.keyPath,
       ...(target.port ? ["-p", String(target.port)] : []),
-      ...(this.options.extraArgs?.() ?? []),
+      ...this.identity(target),
       // Of an option given with -o the first counts, so the checks stand before the admins' arguments. Of -S the last does.
-      ...(pin ? ["-S", pin.socket] : []),
+      ...(socket ? ["-S", socket] : []),
       ...sshArgs,
       "-l", target.user,
       target.host,
@@ -137,7 +165,7 @@ export class SshExecutor implements Executor {
 
   /** Waits for a free session of this kind on the host; the result gives it back. */
   private async acquire(target: Connection, kind: SessionKind): Promise<() => void> {
-    const key = `${kind} ${target.user}@${target.host}:${target.port}`;
+    const key = `${kind} ${target.user}@${target.host}:${target.port} ${target.keyPath}`;
     let s = this.sessions.get(key);
     if (!s) this.sessions.set(key, (s = { active: 0, waiting: [] }));
     const slot = s;
@@ -198,7 +226,8 @@ export class SshExecutor implements Executor {
   }
 
   private ok(target: Target, r: ScriptResult): string {
-    if (r.code !== 0) throw new Error(`command on ${target.host} failed (exit ${r.code}): ${r.stderr.trim()}`);
+    // 255: that of ssh itself.
+    if (r.code !== 0) throw new (r.code === 255 ? SshFailed : Error)(`command on ${target.host} failed (exit ${r.code}): ${r.stderr.trim()}`);
     return r.stdout;
   }
 
@@ -244,6 +273,8 @@ export class SshExecutor implements Executor {
   }
 
   async probe(target: Target, hostKey?: string): Promise<ProbeResult> {
+    const { workDir, slurm: partition } = target;
+    if (partition) return slurm.parseProbe(await this.runOk(target, slurm.probeScript(workDir, partition)), partition.partition);
     const newHostKey = hostKey && this.newHostKeyFile(hostKey);
     try {
       return scripts.parseProbe(await this.runOk({ ...target, newHostKey }, scripts.probeScript(target.workDir)));
@@ -252,8 +283,13 @@ export class SshExecutor implements Executor {
     }
   }
 
+  async checkAccess(target: Target): Promise<void> {
+    await this.runOk(target, slurm.checkScript(target.workDir, target.slurm!));
+  }
+
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
-    const r = await this.run(target, scripts.startScript(target.workDir, spec), stillWanted);
+    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
+    const r = await this.run(target, script, stillWanted);
     if (r === null) return false;
     this.ok(target, r);
     return true;
@@ -307,6 +343,7 @@ export class SshExecutor implements Executor {
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {
+    if (target.slurm) return slurm.parsePoll(await this.runOk(target, slurm.pollScript(target.workDir, target.slurm, watch, kill)), this.options.slurmGraceSeconds ?? 120);
     return scripts.parsePoll(await this.runOk(target, scripts.pollScript(target.workDir, watch, kill)));
   }
 

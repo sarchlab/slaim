@@ -10,35 +10,7 @@ import { putInputScript } from "../src/executor/scripts.ts";
 import { SshExecutor } from "../src/executor/ssh.ts";
 import type { Target, TaskStatus } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
-
-/**
- * Runs the worker scripts with the local `sh` instead of over SSH, in a
- * temporary home directory. This exercises the scripts on the OS the tests
- * run on (the Docker integration tests cover only Linux). Like sshd, it
- * gives every command its own session and process group, and to a shell to
- * take apart.
- */
-class LocalExecutor extends SshExecutor {
-  home = tempDir();
-  constructor(timeoutMs?: number) {
-    super({ keyPath: "/dev/null", hostKeysDir: "/dev/null", timeoutMs });
-  }
-  /** Runs in place of every command, if set. */
-  instead: string | null = null;
-  /** Set while there is no command line to run, as when the host key on record cannot be read. */
-  failure: Error | null = null;
-  protected override argv(_target: Target, _sshArgs: string[] = [], command = "sh"): string[] {
-    if (this.failure) throw this.failure;
-    return ["perl", "-MPOSIX", "-e", "setsid(); exec @ARGV", "env", `HOME=${this.home}`, "sh", "-c", this.instead ?? command];
-  }
-  /** Streams the output of an arbitrary script, as the file downloads do. */
-  streamOf(script: string): Promise<Readable> {
-    return this.stream(here, script);
-  }
-  dir(runDir: string): string {
-    return join(this.home, "slaim", runDir);
-  }
-}
+import { LocalExecutor } from "./local-executor.ts";
 
 const here: Target = { host: "localhost", port: null, user: "nobody", workDir: "slaim" };
 
@@ -179,7 +151,7 @@ describe("worker scripts on this machine", () => {
 
   it("fails a download that breaks off instead of passing it for complete", async () => {
     const executor = new LocalExecutor();
-    const partial = await executor.streamOf("printf 'first half'; exit 3");
+    const partial = await executor.streamOf(here, "printf 'first half'; exit 3");
     const chunks: string[] = [];
     const failure = await new Promise<Error | null>((resolve) => {
       partial.on("data", (d) => chunks.push(String(d)));
@@ -189,17 +161,17 @@ describe("worker scripts on this machine", () => {
     expect(chunks.join("")).toBe("first half");
     expect(failure?.message).toMatch(/broke off \(exit 3\)/);
     // A complete one ends normally.
-    expect(await text(await executor.streamOf("printf whole"))).toBe("whole");
+    expect(await text(await executor.streamOf(here, "printf whole"))).toBe("whole");
   });
 
   it("keeps polling a worker while downloads from it are open", async () => {
     const executor = new LocalExecutor();
     // More long downloads than there are stream sessions; none is read.
     const streams = await Promise.race([
-      Promise.all([1, 2, 3].map(() => executor.streamOf("sleep 4"))),
+      Promise.all([1, 2, 3].map(() => executor.streamOf(here, "sleep 4"))),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("streams did not open")), 2000)),
     ]);
-    const waiting = [executor.streamOf("sleep 4"), executor.streamOf("sleep 4")]; // these queue up
+    const waiting = [executor.streamOf(here, "sleep 4"), executor.streamOf(here, "sleep 4")]; // these queue up
     const begun = Date.now();
     await executor.poll(here, [], []);
     await executor.probe(here);
@@ -213,9 +185,9 @@ describe("worker scripts on this machine", () => {
     const executor = new LocalExecutor();
     executor.failure = new Error("the host key cannot be read");
     // More than there are stream sessions.
-    for (let i = 0; i < 4; i++) await expect(executor.streamOf("printf whole")).rejects.toThrow("the host key cannot be read");
+    for (let i = 0; i < 4; i++) await expect(executor.streamOf(here, "printf whole")).rejects.toThrow("the host key cannot be read");
     executor.failure = null;
-    expect(await text(await executor.streamOf("printf whole"))).toBe("whole");
+    expect(await text(await executor.streamOf(here, "printf whole"))).toBe("whole");
   });
 
   it("reports load, free memory and free disk", async () => {
@@ -393,7 +365,7 @@ describe("input files on this machine", () => {
     ["takes nothing in", "sleep 5; :"],
     ["takes all in and does not end", "cat > /dev/null; sleep 5; :"],
   ])("are given up when nothing moves for as long as a command may take, on a machine that %s", async (_, command) => {
-    const executor = new LocalExecutor(300);
+    const executor = new LocalExecutor({ timeoutMs: 300 });
     executor.instead = command;
     const began = performance.now();
     await expect(put(executor, randomBytes(3_000_000))).rejects.toThrow("sending an input file to localhost failed: no progress for 0.3 s");
@@ -401,7 +373,7 @@ describe("input files on this machine", () => {
   });
 
   it("may take longer than a command as long as they move", async () => {
-    const executor = new LocalExecutor(1000);
+    const executor = new LocalExecutor({ timeoutMs: 1000 });
     const content = randomBytes(1_000_000);
     const file = fileOf(content);
     // 200 kB each 0.4 s.

@@ -1,0 +1,213 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
+import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
+import { tempDir } from "./helpers.ts";
+import { LocalExecutor } from "./local-executor.ts";
+
+const attempt = "users/alice/jobs/3/7-0";
+const other = "users/alice/jobs/3/8-0";
+
+/**
+ * A cluster that is only its commands: small programs that write down what
+ * they were called with, and say what the test has them say. The real Slurm is
+ * for the integration tests.
+ */
+function cluster(slurm: Partial<SlurmTarget> = {}) {
+  const executor = new LocalExecutor({ slurmGraceSeconds: 60 });
+  const bin = tempDir();
+  const command = (name: string, script: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  /** What squeue lists: lines of name, state and run time. */
+  const queue = (...jobs: [dir: string, state: string, ran?: string][]) =>
+    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00"]) => `slaim/${dir}|${state}|${ran}\n`).join(""));
+  const log = join(bin, "log");
+  for (const name of ["sbatch", "scancel"]) command(name, `{ printf '%s' ${name}; printf ' [%s]' "$@"; echo; } >> ${log}; echo 'Submitted batch job 1'`);
+  command("squeue", `cat ${join(bin, "jobs")}`);
+  queue();
+  const target: Target = {
+    host: "login", port: null, user: "nobody", workDir: "slaim",
+    slurm: { partition: "batch", setup: `PATH=${bin}:$PATH`, sbatchArgs: null, account: null, ...slurm },
+  };
+  return {
+    executor, target, command, queue,
+    /** The calls of sbatch and scancel so far, in brackets each argument. */
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
+    start: (over = {}) => executor.startTask(target, { runDir: attempt, command: "echo hi", env: {}, cores: 1, memoryMb: 100, ...over }),
+    /** What Slurm does on a compute node. */
+    runJob: (dir = attempt) => execFileSync("sh", [".slaim/batch.sh", executor.dir(dir)], { cwd: executor.dir(dir), env: { ...process.env, HOME: executor.home, SLURMD_NODENAME: "node7" } }),
+    poll: (watch: string[], kill: string[] = []) => executor.poll(target, watch, kill),
+    status: async (dir = attempt) => (await executor.poll(target, [dir], [])).tasks.get(dir),
+  };
+}
+
+describe("starting tasks through Slurm", () => {
+  it("submits a batch script that runs the task as on other machines, and tells the node", async () => {
+    const c = cluster();
+    expect(await c.start({ command: 'echo "$A in $(pwd)"; echo problem >&2', env: { A: "it's $1" }, cores: 1.5, memoryMb: 1000.2 })).toBe(true);
+    const dir = c.executor.dir(attempt);
+    expect(c.calls()).toEqual([
+      `sbatch [--partition=batch] [--nodes=1] [--ntasks=1] [--cpus-per-task=2] [--mem=1001M] [--no-requeue] [--output=/dev/null] [--job-name=slaim/${attempt}] [.slaim/batch.sh] [${dir}]`,
+    ]);
+    // It holds the job's token, and strangers may have accounts there.
+    expect(statSync(join(dir, ".slaim")).mode & 0o777).toBe(0o700);
+
+    c.runJob();
+    expect(readFileSync(join(dir, "stdout"), "utf8")).toBe(`it's $1 in ${dir}\n`);
+    c.queue([attempt, "COMPLETED", "2:03"]);
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0, node: "node7", ranMs: 123_000, stderrTail: "problem\n" });
+  });
+
+  it("asks for the user's Slurm account and the longest time, and puts the admin's arguments behind, as a shell reads them", async () => {
+    const c = cluster({ account: "lab-1", maxMinutes: 2880, sbatchArgs: "--qos=low --comment='for slaim' --time=5" });
+    await c.start();
+    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=2880] [--nodes=1]");
+    expect(c.calls()[0]).toContain("[--output=/dev/null] [--qos=low] [--comment=for slaim] [--time=5] [--job-name=");
+    const endless = cluster({ maxMinutes: null });
+    await endless.start();
+    expect(endless.calls()[0]).toContain("[--time=0]"); // no limit, whatever a job gets that does not say
+  });
+
+  it("checks an account with the same options, without submitting anything", async () => {
+    const c = cluster({ account: "lab-1", maxMinutes: 60, sbatchArgs: "--qos=low" });
+    await c.executor.checkAccess(c.target);
+    expect(c.calls()).toEqual([
+      "sbatch [--partition=batch] [--account=lab-1] [--time=60] [--nodes=1] [--ntasks=1] [--cpus-per-task=1] [--mem=100M] [--no-requeue] [--output=/dev/null] [--qos=low] [--test-only] [--wrap=true]",
+    ]);
+    expect(existsSync(join(c.executor.home, "slaim"))).toBe(true);
+    c.command("sbatch", "echo 'invalid account' >&2; exit 1");
+    await expect(c.executor.checkAccess(c.target)).rejects.toThrow("invalid account");
+    await expect(c.start()).rejects.toThrow("invalid account");
+  });
+
+  it("keeps the setup line from reading the script and from adding to its output", async () => {
+    const c = cluster();
+    c.target.slurm!.setup = `echo task ${attempt} RUNNING; cat; echo noise >&2; ${c.target.slurm!.setup} # a comment`;
+    await c.start();
+    expect(c.calls()).toHaveLength(1);
+    c.queue([other, "PENDING"]);
+    expect([...(await c.poll([other])).tasks]).toMatchObject([[other, { state: "waiting" }]]);
+  });
+
+  it("submits nothing for an attempt that was killed before, and runs nothing of one killed since", async () => {
+    const c = cluster();
+    await c.poll([], [attempt]);
+    expect(await c.start()).toBe(true);
+    expect(c.calls()).toEqual([]);
+
+    await c.start({ runDir: other });
+    expect(c.calls()).toHaveLength(1);
+    await c.poll([], [other]); // squeue does not know the job yet
+    expect(c.calls()).toHaveLength(1);
+    c.runJob(other);
+    expect(existsSync(join(c.executor.dir(other), "stdout"))).toBe(false);
+    expect(existsSync(join(c.executor.dir(other), ".slaim/node"))).toBe(false);
+  });
+});
+
+describe("asking Slurm about tasks", () => {
+  it("cancels by name what waits or runs, and nothing that is over", async () => {
+    const c = cluster();
+    const [waits, runs, over] = ["1-0", "2-0", "3-0"].map((t) => `users/alice/jobs/1/${t}`) as [string, string, string];
+    c.queue([waits, "PENDING", "0:00"], [runs, "RUNNING"], [over, "COMPLETED"]);
+    await c.poll([], [waits, runs, over]);
+    const me = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+    expect(c.calls()).toEqual([waits, runs].map((dir) => `scancel [--user=${me}] [--name=slaim/${dir}]`));
+    // Else the kill would count as delivered.
+    c.command("scancel", "exit 1");
+    await expect(c.poll([], [runs])).rejects.toThrow();
+  });
+
+  it("fails if squeue does: that is not to pass for no jobs", async () => {
+    const c = cluster();
+    await c.start();
+    c.command("squeue", "echo 'Unable to contact slurm controller' >&2; exit 1");
+    await expect(c.poll([attempt])).rejects.toThrow("Unable to contact slurm controller");
+  });
+
+  it("waits a while for the exit code of a job that is over, as other nodes may see a new file late", async () => {
+    const c = cluster();
+    await c.start();
+    c.queue();
+    expect(await c.status()).toBeUndefined();
+    const ended = join(c.executor.dir(attempt), ".slaim/ended");
+    const later = Date.now() / 1000 - 61;
+    utimesSync(ended, later, later);
+    expect(await c.status()).toMatchObject({ state: "gone", why: undefined });
+    writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "3\n");
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 3 });
+    // Where there is no directory, none can come.
+    expect(await c.status(other)).toMatchObject({ state: "gone" });
+  });
+});
+
+describe("what Slurm's answer means", () => {
+  const says = (state: string, { ran = "10:00", code = "-", node = "node7", peak = "-", age = "-" } = {}) =>
+    parsePoll(`task ${attempt} ${state} ${ran} ${code} ${node} ${peak} ${age}\ndone`, 120).tasks.get(attempt);
+
+  it.each(["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD"])("%s: the task waits", (state) => {
+    expect(says(state, { ran: "0:00", node: "-" })).toMatchObject({ state: "waiting", node: null, ranMs: null });
+  });
+  it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
+    expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });
+    expect(says(state, { code: "137" })).toMatchObject({ state: "running" });
+  });
+  it.each(["COMPLETING", "COMPLETED", "TIMEOUT", "NODE_FAIL", "-"])("%s with exit code 0: it succeeded", (state) => {
+    expect(says(state, { code: "0" })).toMatchObject({ state: "exited", exitCode: 0 });
+  });
+  it.each([["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"]])("%s: ended at a limit, whatever exit code its end left behind", (state, why) => {
+    expect(says(state)).toMatchObject({ state: "gone", why });
+    expect(says(state, { code: "137", peak: "2048" })).toMatchObject({ state: "gone", why, peakMemoryMb: 2 });
+  });
+  it.each(["CANCELLED", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"])("%s: gone, and not by its own doing", (state) => {
+    expect(says(state, { code: "143" })).toMatchObject({ state: "gone", why: undefined });
+  });
+  it.each(["COMPLETED", "FAILED", "-"])("%s with another exit code: it failed", (state) => {
+    expect(says(state, { code: "3" })).toMatchObject({ state: "exited", exitCode: 3 });
+  });
+  it("without an exit code: nothing for some time, then gone, for lack of its directory if no node was in it", () => {
+    for (const state of ["COMPLETED", "FAILED", "-"]) {
+      expect(says(state, { age: "119" })).toBeUndefined();
+      expect(says(state, { age: "120" })).toMatchObject({ state: "gone", why: undefined });
+    }
+    expect(says("FAILED", { node: "-", ran: "0:00", age: "120" })).toMatchObject({ state: "gone", why: "directory_not_seen", ranMs: null });
+    expect(says("-", { node: "-", age: "120" })).toMatchObject({ state: "gone", why: undefined });
+    expect(says("-", { node: "-", age: "forever" })).toMatchObject({ state: "gone", why: undefined });
+  });
+  it.each([["0:07", 7], ["59:59", 3599], ["2:00:00", 7200], ["1-00:00:01", 86_401], ["INVALID", null]])("a run time of %s", (ran, seconds) => {
+    expect(says("RUNNING", { ran })).toMatchObject({ ranMs: seconds === null ? null : seconds * 1000 });
+  });
+});
+
+describe("what a partition is", () => {
+  const nodes = (...lines: string[]) => ["missing ", ...lines.map((l) => `nodes ${l}`), "arch x86_64", "os Linux", "freedisk_kb 2048"].join("\n");
+
+  it("adds up its nodes, and tells those that a single task may fill", () => {
+    const probe = parseProbe(nodes("   3 64 256000 idle 2-12:00:00", "   2 64 256000 mix 2-12:00:00", "   1 16 1024000 idle~ 2-12:00:00", "   1 8 1000 down* 2-12:00:00"), "batch");
+    expect(probe).toEqual({
+      os: "linux", arch: "x86_64", cores: 5 * 64 + 16 + 8, memoryMb: 5 * 256000 + 1024000 + 1000, freeDiskMb: 2, load1: null, freeMemoryMb: null, gpus: 0, missingTools: [],
+      partition: { nodes: 7, idleNodes: 4, largestNodes: [{ cores: 64, memoryMb: 256000 }, { cores: 16, memoryMb: 1024000 }], maxMinutes: 3600 },
+    });
+    expect(parseProbe(nodes("1 4 4000 alloc infinite"), "batch").partition).toMatchObject({ idleNodes: 0, maxMinutes: null });
+  });
+
+  it("says what is wrong if there is none, or no Slurm", () => {
+    expect(() => parseProbe(nodes(), "batch")).toThrow(new PartitionError("Slurm has no partition batch there, or it has no nodes"));
+    expect(() => parseProbe("missing sinfo sbatch\n", "batch")).toThrow(PartitionError);
+    expect(() => parseProbe("missing sinfo sbatch\n", "batch")).toThrow(/no sinfo, sbatch.*setup line/);
+  });
+
+  it("is asked of the commands that the setup line brings", async () => {
+    const c = cluster();
+    await expect(c.executor.probe(c.target)).rejects.toThrow(/no sinfo, scontrol/);
+    c.command("sinfo", 'case "$*" in *%N*) echo node7 ;; *) echo "4 4000 idle 1:00:00"; echo "4 4000 idle 1:00:00" ;; esac');
+    c.command("scontrol", "echo '   NodeName=node7 Arch=aarch64 CoresPerSocket=4'; echo '   OS=Linux 6.1.0 #1 SMP'");
+    expect(await c.executor.probe(c.target)).toMatchObject({ os: "linux", arch: "arm64", cores: 8, partition: { nodes: 2, idleNodes: 2, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 60 } });
+    c.command("sinfo", "true");
+    await expect(c.executor.probe(c.target)).rejects.toThrow(PartitionError);
+  });
+});
