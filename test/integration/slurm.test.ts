@@ -1,0 +1,238 @@
+import { execFile, spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createSlaim, type Slaim } from "../../src/app.ts";
+import { parseConfig } from "../../src/config.ts";
+import { admits } from "../../src/db.ts";
+import { SshExecutor } from "../../src/executor/ssh.ts";
+import { ensureHeadKey } from "../../src/keys.ts";
+
+/**
+ * End-to-end tests against a real Slurm, in containers (see slurm/): users
+ * alice and bob have accounts on its login node, and connect them to slaim.
+ * The policy agent is off: the tests put the tasks in the partitions' queues,
+ * and one that goes back to the global queue stays there to be looked at.
+ */
+
+const IMAGE = "slaim-test-slurm";
+const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+
+const run = promisify(execFile);
+const docker = async (...args: string[]) => (await run("docker", args)).stdout.trim();
+
+describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
+  const dataDir = mkdtempSync("/tmp/slaim-it-");
+  const network = `slaim-slurm-${process.pid}`;
+  /** The hosts of slurm.conf: `head`, where users log in and jobs run, and `apart`, a node with home directories of its own. */
+  const containers = new Map<string, string>();
+  const tokens = new Map<string, string>();
+  let slaim: Slaim;
+  let address: string;
+
+  async function api(user: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+    if (!tokens.has(user)) {
+      const res = await slaim.app.request("/api/auth/dev-login", { method: "POST", body: JSON.stringify({ login: user }) });
+      tokens.set(user, ((await res.json()) as { token: string }).token);
+    }
+    const res = await slaim.app.request(path, {
+      method,
+      headers: { authorization: `Bearer ${tokens.get(user)}` },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const text = await res.text();
+    try {
+      return { status: res.status, body: JSON.parse(text) };
+    } catch {
+      return { status: res.status, body: text };
+    }
+  }
+
+  /** Runs a script on the login node, as root. */
+  const onHead = (script: string) => docker("exec", containers.get("head")!, "sh", "-c", script);
+
+  /** Adds a partition as a machine. The setup line is as noisy as those of real sites are, and would eat what comes on stdin. */
+  async function addPartition(name: string, partition: string, setup = "echo welcome; cat") {
+    const [host, port] = address.split(":");
+    const res = await api("admin", "POST", "/api/admin/machines", { name, host, port: Number(port), capCores: 64, slurm: { partition, setup } });
+    expect(res.status).toBe(201);
+    return res.body;
+  }
+
+  /** What `user` is told of an account: whether it works on a partition, or why not. */
+  const access = async (user: string, machine = "batch") =>
+    (await api(user, "GET", "/api/slurm")).body.clusters[0].partitions.find((p: any) => p.machine === machine);
+  const connect = async (user: string, username: string) => (await api(user, "PUT", `/api/slurm/${address}`, { username })).body;
+  /** Puts the key that slaim shows a user into an account on the cluster. */
+  async function installKey(user: string, username: string) {
+    const { publicKey } = (await api(user, "GET", "/api/slurm")).body;
+    const ssh = `/home/${username}/.ssh`;
+    await onHead(`mkdir -p -m 700 ${ssh} && echo '${publicKey}' >> ${ssh}/authorized_keys && chown -R ${username}: ${ssh}`);
+  }
+
+  /** Submits a job of one task, puts it in the partition's queue, and returns the task's id. */
+  async function start(user: string, machine: string, command: string, extra: Record<string, unknown> = {}): Promise<number> {
+    const res = await api(user, "POST", "/api/jobs", { resources: { cores: 1, memoryMb: 100 }, tasks: [{ command }], ...extra });
+    expect(res.status).toBe(201);
+    return enqueue(res.body.id, machine);
+  }
+  function enqueue(jobId: number, machine: string): number {
+    expect(slaim.store.enqueue({ machine, jobId, count: 1, fit: admits(slaim.store.getMachine(machine)!, slaim.store.getParams()) })).toBe(1);
+    slaim.dispatcher.schedule();
+    return slaim.store.listTasks({ jobId, limit: 1 })[0]!.id;
+  }
+  const waitFor = (taskId: number, done: (task: any) => boolean) =>
+    vi.waitFor(async () => {
+      const task = (await api("admin", "GET", `/api/tasks/${taskId}`)).body;
+      if (!done(task)) throw new Error(`task ${taskId} is stuck: ${JSON.stringify(task)}`);
+      return task;
+    }, { timeout: 60_000, interval: 200 });
+  const runs = (t: any) => t.state === "running" && !t.waitsInSlurm;
+  const finished = (t: any) => ["succeeded", "failed"].includes(t.state);
+  const sentBack = (t: any) => t.state === "queued";
+  const lastReason = async (taskId: number) => (await api("admin", "GET", `/api/tasks/${taskId}/history`)).body.at(-1).reason;
+  const stdout = async (taskId: number) => (await api("admin", "GET", `/api/tasks/${taskId}/files/stdout`)).body;
+
+  beforeAll(async () => {
+    await docker("build", "-q", "-t", IMAGE, join(import.meta.dirname, "slurm"));
+    await docker("network", "create", network);
+    for (const host of ["head", "apart"]) {
+      containers.set(host, await docker("run", "-d", "--rm", "--network", network, "--hostname", host, "--network-alias", host, ...(host === "head" ? ["-p", "127.0.0.1::22"] : []), IMAGE));
+    }
+    address = (await docker("port", containers.get("head")!, "22")).split("\n")[0]!;
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --format=%T | sort -u")).toBe("idle"), { timeout: 60_000, interval: 500 });
+
+    const { keyPath, publicKey } = ensureHeadKey(dataDir);
+    const executor = new SshExecutor({ keyPath, hostKeysDir: join(dataDir, "host_keys"), slurmGraceSeconds: 2 });
+    // As the first connection would find it, which would leave it in the known hosts of whoever runs the tests.
+    const [host, port] = address.split(":");
+    executor.trustHostKey({ host: host!, port: Number(port) }, (await onHead("cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub")).trim());
+    slaim = createSlaim(parseConfig({ auth: { admins: ["admin"], devMode: true } }), { dataDir, executor, headPublicKey: publicKey });
+    slaim.settings.update("monitor", { pollIntervalSeconds: 0.5, slurmPollSeconds: 1, unreachableAfterPolls: 2, reprobeMinutes: 0.05 }, "admin");
+    for (const user of ["alice", "bob"]) slaim.store.upsertUser(user, false);
+    slaim.start();
+    await addPartition("batch", "batch");
+  });
+
+  afterAll(async () => {
+    await slaim?.stop();
+    for (const c of containers.values()) spawnSync("docker", ["rm", "-f", c], { stdio: "ignore" });
+    spawnSync("docker", ["network", "rm", network], { stdio: "ignore" });
+  });
+
+  it("lets a user connect their account by putting slaim's key for them into it, and runs a job there as that account", async () => {
+    // The head's own key opens the account, and is not offered.
+    await onHead(`install -d -m 700 -o alice -g alice /home/alice/.ssh && echo '${ensureHeadKey(dataDir).publicKey}' > /home/alice/.ssh/authorized_keys && chown alice: /home/alice/.ssh/authorized_keys`);
+    const { publicKey } = await connect("alice", "alice");
+    expect(publicKey).toMatch(/^ssh-ed25519 \S+ slaim:alice$/);
+    expect(await access("alice")).toMatchObject({ works: false, error: expect.stringContaining("Permission denied") });
+    await installKey("alice", "alice");
+    await api("alice", "POST", `/api/slurm/${address}/check`);
+    expect(await access("alice")).toMatchObject({ works: true, error: null });
+    const machine = (await api("alice", "GET", "/api/machines")).body[0];
+    expect(machine).toMatchObject({
+      name: "batch", status: "ready", error: null, sshUser: null, os: "linux", cores: 4, memoryMb: 4000, load1: null, freeMemoryMb: null,
+      slurm: { size: { nodes: 1, idleNodes: 1, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 1440 } },
+    });
+    expect(["x86_64", "arm64"]).toContain(machine.arch);
+
+    const job = await api("alice", "POST", "/api/jobs", {
+      hold: true, resources: { cores: 1, memoryMb: 100 },
+      tasks: [{ command: 'echo "$GREETING from $(whoami) on $(hostname)"; tr a-z A-Z < in.txt > out.txt; sleep 3', env: { GREETING: "it's \"hello\"" }, inputs: { "in.txt": "data/{os}.txt" } }],
+    });
+    expect((await api("alice", "PUT", `/api/jobs/${job.body.id}/inputs/data/linux.txt`, "hello slaim\n")).status).toBe(201);
+    await api("alice", "POST", `/api/jobs/${job.body.id}/start`);
+    const taskId = enqueue(job.body.id, "batch");
+    const done = await waitFor(taskId, finished);
+    expect(done).toMatchObject({ state: "succeeded", exitCode: 0, attempt: 0, machine: "batch", node: "head" });
+    // As Slurm counts it, not as the polls saw it.
+    expect(done.finishedAt - done.startedAt).toBeGreaterThanOrEqual(2000);
+    expect(done.finishedAt - done.startedAt).toBeLessThan(10_000);
+    expect(await stdout(taskId)).toBe("it's \"hello\" from alice on head\n");
+    expect((await api("alice", "GET", `/api/tasks/${taskId}/files/out.txt`)).body).toBe("HELLO SLAIM\n");
+    expect(await onHead(`stat -c %U /home/alice/slaim/users/alice/jobs/${job.body.id}/*/out.txt`)).toBe("alice");
+  });
+
+  it("gives nothing to a user who claims another's account, also while its owner is connected", async () => {
+    await connect("bob", "alice");
+    for (let i = 0; i < 2; i++) {
+      await api("alice", "POST", `/api/slurm/${address}/check`); // her connection is open
+      expect(await access("alice")).toMatchObject({ works: true, error: null });
+      await api("bob", "POST", `/api/slurm/${address}/check`);
+      expect(await access("bob")).toMatchObject({ works: false, error: expect.stringContaining("Permission denied") });
+    }
+  });
+
+  it("runs each user's tasks under their own account, which keeps their files to themselves", async () => {
+    await connect("bob", "bob");
+    await installKey("bob", "bob");
+    await api("bob", "POST", `/api/slurm/${address}/check`);
+    expect(await access("bob")).toMatchObject({ works: true, error: null });
+    const [alices, bobs] = await Promise.all([
+      start("alice", "batch", "whoami; ls /home/bob/slaim"),
+      start("bob", "batch", "whoami; ls /home/alice/slaim"),
+    ]);
+    for (const [taskId, user] of [[alices, "alice"], [bobs, "bob"]] as const) {
+      expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", stderrTail: expect.stringContaining("Permission denied") });
+      expect(await stdout(taskId)).toBe(`${user}\n`);
+    }
+  });
+
+  it("cancels a task that runs, and one that waits in Slurm", async () => {
+    const running = await start("alice", "batch", "sleep 321");
+    await waitFor(running, runs);
+    // Somebody uses the cluster without slaim.
+    await onHead("sbatch --cpus-per-task=3 --mem=100M --job-name=other --output=/dev/null --wrap='sleep 600'");
+    const waiting = await start("bob", "batch", "sleep 322", { resources: { cores: 2, memoryMb: 100 } });
+    await waitFor(waiting, (t) => t.waitsInSlurm);
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader --format='%u %T' | sort")).toBe("alice RUNNING\nbob PENDING\nroot RUNNING"), 10_000);
+    for (const [user, taskId] of [["bob", waiting], ["alice", running]] as const) {
+      const { jobId } = (await api(user, "GET", `/api/tasks/${taskId}`)).body;
+      expect((await api(user, "POST", `/api/jobs/${jobId}/cancel`)).status).toBe(200);
+    }
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader --format=%u; pgrep -f 'sleep 32[12]' || true")).toBe("root"), { timeout: 20_000, interval: 500 });
+    await onHead("scancel --name=other");
+    expect((await api("alice", "GET", `/api/tasks/${running}`)).body.state).toBe("cancelled");
+    expect(slaim.store.pendingKills("batch")).toEqual([]);
+  });
+
+  it("sends a task back that Slurm ended at a limit, and says which", async () => {
+    // This Slurm cannot measure memory, so its `squeue` is made to say that every job used too much.
+    await onHead("mkdir /opt/memory && printf '%s\\n' '#!/bin/sh' '/usr/bin/squeue \"$@\" | sed \"s/|COMPLETED|/|OUT_OF_MEMORY|/\"' > /opt/memory/squeue && chmod +x /opt/memory/squeue");
+    expect(await addPartition("memory", "batch", "PATH=/opt/memory:$PATH")).toMatchObject({ status: "ready" });
+    const [slow, large] = [await start("alice", "batch", "sleep 300"), await start("bob", "memory", "sleep 1; exit 137")];
+    const { jobId } = await waitFor(slow, runs);
+    // Slurm looks at the time every half a minute, and at its shortest gives a minute.
+    await onHead(`scontrol update JobName=slaim/users/alice/jobs/${jobId}/${slow}-0 EndTime=now+1`);
+    await waitFor(large, sentBack);
+    expect(await lastReason(large)).toBe("memory_limit");
+    await waitFor(slow, sentBack);
+    expect(await lastReason(slow)).toBe("time_limit");
+    expect(await access("alice")).toMatchObject({ works: true, error: null });
+  });
+
+  it("does not run a task again whose cluster could not be reached for a while", async () => {
+    const taskId = await start("alice", "batch", "echo ran >> ~/runs; sleep 5; echo done");
+    await waitFor(taskId, runs);
+    await onHead("pkill '^sshd'");
+    const status = async () => (await api("alice", "GET", "/api/machines")).body.find((m: any) => m.name === "batch").status;
+    await vi.waitFor(async () => expect(await status()).toBe("unreachable"), { timeout: 30_000, interval: 200 });
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader")).toBe(""), { timeout: 30_000, interval: 500 });
+    expect((await api("alice", "GET", `/api/tasks/${taskId}`)).body).toMatchObject({ state: "running", attempt: 0 });
+
+    await onHead("/usr/sbin/sshd");
+    expect(await waitFor(taskId, finished)).toMatchObject({ state: "succeeded", attempt: 0 });
+    await vi.waitFor(async () => expect(await status()).toBe("ready"), 10_000);
+    expect(await onHead("cat /home/alice/runs")).toBe("ran");
+  });
+
+  it("tells the user if the compute nodes do not see the work directory", async () => {
+    expect(await addPartition("elsewhere", "elsewhere")).toMatchObject({ status: "ready", slurm: { size: { maxMinutes: null } } });
+    const taskId = await start("alice", "elsewhere", "true");
+    await waitFor(taskId, sentBack);
+    expect(await lastReason(taskId)).toBe("start_failed");
+    expect(await access("alice", "elsewhere")).toMatchObject({ works: false, error: expect.stringContaining("the compute nodes do not see the work directory") });
+    expect(await access("alice")).toMatchObject({ works: true, error: null });
+  });
+});
