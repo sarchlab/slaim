@@ -535,9 +535,12 @@ accounts there are personal.
   may still be on its way is marked first, and does not run when it gets there.
 - **Limits are hard** there: Slurm ends a task that runs into the time limit and,
   if the cluster enforces memory, one that uses more than booked. It goes back to
-  the global queue with that reason in its history. Slurm forgets a job some
-  minutes after its end. If slaim could not ask in that time, the reason is not
-  known: the task goes back as lost, or has failed if its end left an exit code.
+  the global queue with that reason in its history; for memory also if its
+  command ended with 0, as only one of its processes may have been killed. So a
+  task has succeeded only once Slurm has said how its job ended. Slurm forgets a
+  job some minutes after its end. If slaim could not ask in that time, the reason
+  is not known: the exit code that its end left counts, also 0, and without one
+  the task goes back as lost.
 - Slurm hands out resources itself: load and free memory are not measured, and no
   memory is reserved. A single task must fit on one node.
 - What has become of the tasks is asked about once a minute, as each user who has

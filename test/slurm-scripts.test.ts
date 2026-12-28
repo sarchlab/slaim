@@ -416,7 +416,7 @@ describe("asking Slurm about tasks", () => {
   });
 
   it("waits for it also if Slurm ended the job, whose command may have ended well just before", async () => {
-    for (const [state, why] of [["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"], ["NODE_FAIL", undefined]] as const) {
+    for (const [state, why] of [["TIMEOUT", "time_limit"], ["NODE_FAIL", undefined]] as const) {
       const c = cluster();
       for (const dir of [attempt, other]) {
         await c.start({ runDir: dir });
@@ -430,6 +430,21 @@ describe("asking Slurm about tasks", () => {
       expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0 });
       c.longAgo(other);
       expect(await c.status(other)).toMatchObject({ state: "gone", why, ranMs: 7000 });
+    }
+  });
+
+  it("takes a command that ended with 0 for a success only once Slurm has said that no process of it was killed for its memory", async () => {
+    for (const [state, status] of [["OUT_OF_MEMORY", { state: "gone", why: "memory_limit" }], ["COMPLETED", { state: "exited", exitCode: 0 }]] as const) {
+      const c = cluster();
+      await c.start({ command: "sh -c 'kill -KILL $$' | wc -c" });
+      c.runJob();
+      expect(readFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "utf8")).toBe("0\n");
+      c.queue([attempt, "COMPLETING", "0:07"]);
+      expect(await c.status()).toMatchObject({ state: "running" });
+      c.queue([attempt, state, "0:07"]);
+      expect(await c.status()).toMatchObject(status);
+      c.queue(); // also if that answer was lost
+      expect(await c.status()).toMatchObject(status);
     }
   });
 
@@ -466,15 +481,18 @@ describe("what Slurm's answer means", () => {
   });
   it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
     expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });
-    expect(says(state, { code: "137" })).toMatchObject({ state: "running" });
+    for (const code of ["137", "0"]) expect(says(state, { code })).toMatchObject({ state: "running" });
   });
-  it.each(["COMPLETING", "COMPLETED", "TIMEOUT", "NODE_FAIL", "-"])("%s with exit code 0: it succeeded", (state) => {
+  it.each(["COMPLETED", "FAILED", "TIMEOUT", "NODE_FAIL", "CANCELLED", "-"])("%s with exit code 0: it succeeded", (state) => {
     expect(says(state, { code: "0" })).toMatchObject({ state: "exited", exitCode: 0 });
   });
-  it.each([["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"]])("%s: ended at a limit, whatever exit code its end left behind", (state, why) => {
-    expect(says(state)).toBeUndefined();
-    expect(says(state, { lost: "yes" })).toMatchObject({ state: "gone", why });
-    expect(says(state, { code: "137", peak: "2048" })).toMatchObject({ state: "gone", why, peakMemoryMb: 2 });
+  it("TIMEOUT: ended at the time limit, whatever other exit code its end left behind", () => {
+    expect(says("TIMEOUT")).toBeUndefined();
+    expect(says("TIMEOUT", { lost: "yes" })).toMatchObject({ state: "gone", why: "time_limit" });
+    expect(says("TIMEOUT", { code: "137", peak: "2048" })).toMatchObject({ state: "gone", why: "time_limit", peakMemoryMb: 2 });
+  });
+  it("OUT_OF_MEMORY: ended at the memory limit, whatever exit code there is, or none", () => {
+    for (const code of ["-", "137", "0"]) expect(says("OUT_OF_MEMORY", { code, peak: "2048" })).toMatchObject({ state: "gone", why: "memory_limit", peakMemoryMb: 2 });
   });
   it.each(["CANCELLED", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"])("%s: gone, and not by its own doing", (state) => {
     expect(says(state, { code: "143" })).toMatchObject({ state: "gone", why: undefined });

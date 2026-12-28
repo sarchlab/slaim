@@ -269,9 +269,11 @@ must be reached in the same way.
   The task's page shows that it waits in Slurm, and then the node it runs on.
 - Slurm ends a task that runs into the time limit and, if the cluster enforces
   memory, one that uses more than was booked. It goes back to the global queue
-  with that reason in its history. Slurm forgets a job some minutes after its
-  end: if slaim could not ask it in that time, the task goes back as lost,
-  without the reason, or has failed if its end left an exit code behind.
+  with that reason in its history; for memory also if its command ended with 0,
+  as Slurm may have killed only one of its processes. Slurm forgets a job some
+  minutes after its end: if slaim could not ask it in that time, the task has
+  succeeded or failed by the exit code that its end left behind, or goes back as
+  lost, without the reason, if there is none.
 - Load and free memory are not measured, and no memory is kept free.
 - The head asks Slurm about once a minute, for each user with tasks there, and
   every few minutes what the partition is like (Admin > Monitor). As it has no

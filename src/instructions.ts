@@ -451,12 +451,13 @@ What is different there:
   a job's \`waitingInSlurm\` counts such tasks. \`node\` then names the node.
 - Slurm ends a task that runs for longer than jobs may there (\`time_limit\` in
   its history) and, if the cluster enforces memory, one that uses more than is
-  booked for it (\`memory_limit\`). It is queued again and starts over. Give
-  \`estimateMinutes\` for long tasks: one that is above a partition's
+  booked for it (\`memory_limit\`), also if its command ended with 0, as only
+  one of its processes may have been killed. It is queued again and starts over.
+  Give \`estimateMinutes\` for long tasks: one that is above a partition's
   \`maxMinutes\` is not placed there. If slaim could not reach the cluster for
   some minutes, the reason may be lost: such a task is queued again as
-  \`process_gone\`, or has failed with the exit code that its end left behind,
-  e.g. 137 or 143.
+  \`process_gone\`, or has ended with the exit code that was left behind, e.g.
+  137 or 143, or 0 although a process was killed.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.
