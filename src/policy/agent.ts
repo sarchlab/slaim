@@ -107,8 +107,11 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   of largestTask. freeCores tells how much fits there at once, whoever uses the partition.
   expectedWaitMinutes is how long Slurm expects a small new task to wait, one that asks for an hour and
   one that asks for the longest time. Usually it starts sooner, as Slurm takes the others' tasks to run
-  for as long as they may. Where the wait is long, prefer other machines for what is urgent. If tasks
-  have waited long in Slurm, look whether another machine would start them sooner: then take them back
+  for as long as they may. Where the wait is long, prefer other machines for what is urgent.
+  query_machine, query_job and query_task tell what Slurm says of tasks that wait there: why
+  (slurmReason, e.g. Priority: others are ahead; Resources: first in line, not enough is free), and
+  within how many minutes it expects to start them, usually too late as well. If tasks have waited long
+  in Slurm, look whether another machine would start them sooner: then take them back
   (dequeue with waitingInSlurm) and place them there. Otherwise leave them: they would lose their place
   in Slurm's queue.
 - Slurm ends a task that uses more memory than its booking (memory_limit) if the cluster enforces it:

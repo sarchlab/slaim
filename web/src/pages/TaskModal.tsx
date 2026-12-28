@@ -8,7 +8,7 @@ import { CancelTask } from "../components/CancelTask.tsx";
 import { useIsNarrow } from "../components/DataTable.tsx";
 import { DownloadButton, FileList } from "../components/FileList.tsx";
 import { TaskHistory } from "../components/TaskHistory.tsx";
-import { resources, size, when } from "../format.ts";
+import { by, resources, size, when } from "../format.ts";
 
 const PREVIEW_BYTES = 64 * 1024;
 /** How much of stderr the head keeps at most (see the poll script). */
@@ -53,6 +53,12 @@ const machineOf = (task: Task): string => {
   return task.machine ?? "never started";
 };
 
+/** Slurm's words for why a task waits there, those that most tasks get. */
+const REASONS: Record<string, string> = {
+  Priority: "others are ahead of it",
+  Resources: "it is first in line, but not enough is free",
+};
+
 function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
   // Reading from the worker costs an SSH round trip, so a running task's output is refreshed at the slow rate.
   const live = task.state === "running";
@@ -68,12 +74,13 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <Fact label="State" value={<Group gap="xs"><TaskChip task={task} />{mayChange && <CancelTask task={task} />}</Group>} />
         <Fact label="Machine" value={machineOf(task)} />
         {task.node !== null && <Fact label="Node" value={task.node} />}
+        {task.slurmReason !== null && <Fact label="Why it waits" value={REASONS[task.slurmReason] ? `${REASONS[task.slurmReason]} (${task.slurmReason})` : task.slurmReason} />}
         <Fact label="Attempt" value={task.attempt} />
         <Fact label="Exit code" value={task.exitCode ?? "none"} />
         <Fact label="Declared" value={resources(task)} />
         {task.bookedMemoryMb !== null && <Fact label="Memory booked" value={size(task.bookedMemoryMb)} />}
         <Fact label="Peak memory" value={task.peakMemoryMb == null ? "not measured" : size(task.peakMemoryMb)} />
-        <Fact label="Started" value={when(task.startedAt) || "not yet"} />
+        <Fact label="Started" value={when(task.startedAt) || (task.slurmStartsAt === null ? "not yet" : `not yet; expected ${by(task.slurmStartsAt)}`)} />
         <Fact label="Finished" value={when(task.finishedAt) || "not yet"} />
       </SimpleGrid>
       <div>

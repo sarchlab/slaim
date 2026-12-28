@@ -171,7 +171,7 @@ describe("the database's schema version", () => {
         { command: "./sim 1", state: "running", peakMemoryMb: 70, startedAt: 2000, bookedMemoryMb: 250, waitsInSlurm: false, node: null },
         { command: "./sim 2", state: "pending", enqueuedAt: 600, bookedMemoryMb: 350, inputs: {} },
         { command: "./sim 3", state: "queued", bookedMemoryMb: null, inputs: {} },
-        { command: "./sim 4", state: "running", placedAt: 3000, startedAt: null, bookedMemoryMb: 550, waitsInSlurm: true, node: null },
+        { command: "./sim 4", state: "running", placedAt: 3000, startedAt: null, bookedMemoryMb: 550, waitsInSlurm: true, node: null, slurmReason: null, slurmStartsAt: null },
       ]);
       expect(store.taskHistory(2)).toMatchObject([{ state: "running", reason: "started", bookedMemoryMb: 250 }]);
       // Until the partition is probed again, no one stumbles over what is not known of it.

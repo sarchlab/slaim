@@ -146,7 +146,8 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * `graceSeconds` have passed since a poll first found it so, unless Slurm ended
  * it for its memory: then no exit code counts.
  *
- * It prints, for each task, what `statusOf` goes by; and which kills are not
+ * It prints, for each task, what `statusOf` goes by, and of one that waits, when
+ * Slurm expects to start it and why it has not; and which kills are not
  * done, as neither Slurm has a job to cancel nor the attempt could be marked,
  * e.g. because the account may store nothing more.
  */
@@ -166,16 +167,20 @@ for t in ${watch.map(sq).join(" ")}; do
   if late "$t"; then mark "$t"; fi
 done
 # Without --all it says nothing of jobs in a partition that is hidden.
-jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M') || exit 1
+jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
 nl='
 '
 jobs="$nl$jobs$nl"
 root=${sq(workDir)}
-# The state of the attempt's job, and for how long it has run.
+# The state of the attempt's job, for how long it has run, when it starts, and why it waits, which may be any text.
 look() {
   name="$nl$root/$1|"
   case "$jobs" in
-    *"$name"*) ran=\${jobs#*"$name"}; ran=\${ran%%"$nl"*}; state=\${ran%%"|"*}; ran=\${ran#*"|"} ;;
+    *"$name"*)
+      row=\${jobs#*"$name"}; row=\${row%%"$nl"*}
+      state=\${row%%"|"*}; row=\${row#*"|"}
+      ran=\${row%%"|"*}; row=\${row#*"|"}
+      starts=\${row%%"|"*} why=\${row#*"|"} ;;
     *) state=- ran=- ;;
   esac
 }
@@ -211,8 +216,10 @@ for t in ${watch.map(sq).join(" ")}; do
     rm -f "$s/ended" "$s/killed" "$s/refused"
   fi
   echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
+  case "$state" in ${WAITING.join("|")}) printf 'waits %s %s %s\\n' "$t" "$starts" "$why" ;; esac
   if [ -n "$code" ]; then stderr "$t"; fi
 done
+echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
 echo done
 `.trim();
 }
@@ -223,15 +230,15 @@ function seconds(time: string): number | null {
   return s === undefined ? null : ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes ?? 0)) * 60 + Number(s);
 }
 
-/** What has become of a task attempt; null as long as that cannot be said. */
-function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[], stderrTail: string | null): TaskStatus | null {
+/** What has become of a task attempt, `waits` being what is said of one that waits; null as long as that cannot be said. */
+function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[], stderrTail: string | null, waits: Pick<Waiting, "reason" | "startsAt"> | undefined): TaskStatus | null {
   const ranSeconds = seconds(ran);
   const neverRan = ranSeconds === 0 && node === "-";
   const what = { peakMemoryMb: mb(peak), node: node === "-" ? null : node, ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000 };
   const exitCode = code === "-" ? null : Number(code);
   const gone = (why?: GoneReason): TaskStatus => ({ state: "gone", why, ...what });
   // A task of which Slurm has killed a process often lives long enough to record an exit code, also 0: it counts only once Slurm has said how the job ended.
-  if (WAITING.includes(state)) return { state: "waiting", ...what };
+  if (WAITING.includes(state)) return { state: "waiting", ...waits, ...what };
   if (state !== "-" && !OVER.includes(state)) return { state: "running", memoryMb: null, ...what };
   // Whatever the exit code: the command may have gone on after one of its processes was killed, to a wrong result.
   if (state === "OUT_OF_MEMORY") return gone("memory_limit");
@@ -246,10 +253,19 @@ function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost 
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
-export function parsePoll(output: string): PollResult {
+type Waiting = Extract<TaskStatus, { state: "waiting" }>;
+
+export function parsePoll(output: string, now = Date.now()): PollResult {
   const { tasks: lines, stderr } = pollLines(output);
+  const clock = fields(output).get("clock");
+  const waits = new Map(
+    output.split("\n").flatMap((line) => {
+      const [, dir, starts, reason] = /^waits (\S+) (\S*) (.*)$/.exec(line) ?? [];
+      return dir ? [[dir, { reason: reason && reason !== "None" ? reason : null, startsAt: headTime(starts, clock, now) }] as const] : [];
+    }),
+  );
   const statuses = lines.flatMap((line) => {
-    const status = statusOf(line, stderr.get(line[0]!) ?? null);
+    const status = statusOf(line, stderr.get(line[0]!) ?? null, waits.get(line[0]!));
     return status ? [[line[0]!, status] as const] : [];
   });
   const undelivered = output.split("\n").flatMap((line) => (line.startsWith("unmarked ") ? [line.slice("unmarked ".length)] : []));

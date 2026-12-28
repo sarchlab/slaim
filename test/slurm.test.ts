@@ -527,6 +527,41 @@ describe("tasks on a partition", () => {
     expect(await asked(short, 1)).toBe(600);
   });
 
+  it("say why they wait in Slurm and when it expects to start them, only while they wait there", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    expect(await task(c, 1)).toMatchObject({ waitsInSlurm: true, slurmReason: null, slurmStartsAt: null });
+    const says = (reason: string | null, startsAt: number | null, attempt = 0) =>
+      (c.executor.task(dir(`1-${attempt}`))!.status = { state: "waiting", peakMemoryMb: null, reason, startsAt });
+    const later = Date.now() + 90 * MINUTE;
+    says("Priority", later);
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ waitsInSlurm: true, slurmReason: "Priority", slurmStartsAt: later });
+    says("Resources", null);
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ waitsInSlurm: true, slurmReason: "Resources", slurmStartsAt: null });
+    says("Resources", later);
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ slurmReason: "Resources", slurmStartsAt: later });
+
+    // Neither of one that goes back, nor of its next attempt before Slurm says so, nor of one that runs.
+    c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true });
+    const none = { slurmReason: null, slurmStartsAt: null };
+    expect(await task(c, 1)).toMatchObject({ state: "queued", ...none });
+    c.enqueue(1, "cluster");
+    await c.tick();
+    expect(await task(c, 1)).toMatchObject({ waitsInSlurm: true, attempt: 1, ...none });
+    says("Priority", later, 1);
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ slurmReason: "Priority" });
+    c.executor.run(dir("1-1"), "node7");
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ state: "running", waitsInSlurm: false, ...none });
+  });
+
   it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {
     const c = await withPartition();
     await connect(c, "alice");
@@ -916,6 +951,32 @@ describe("the policy agent", () => {
       { ok: true, machine: "m1", tasks: 1 },
     ]);
     expect(await task(c, 62)).toMatchObject({ idx: 61, machine: "second" });
+  });
+
+  it("is told why tasks wait in Slurm and when it expects to start them, wherever it looks at them", async () => {
+    const model = scripted(call(["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }], ["query_machine", { machine: "cluster" }]), say("They wait."));
+    const c = await withPartition({}, {}, { agentModel: () => model });
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(5));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const waits = (id: number, reason: string | null, minutes: number | null) =>
+      (c.executor.task(dir(`${id}-0`))!.status = { state: "waiting", peakMemoryMb: null, reason, startsAt: minutes === null ? null : Date.now() + (minutes + 1) * MINUTE });
+    waits(1, "Priority", 90);
+    waits(2, "Priority", 60);
+    waits(3, "Resources", null);
+    waits(4, null, null);
+    c.executor.run(dir("5-0"), "node3");
+    await pass(c, MINUTE);
+    await turnAgent(c, true);
+    await c.settle();
+    const [ofJob, ofTask, ofMachine] = c.slaim.store.getAgentRun(1)!.steps[0]!.toolCalls.map((x) => x.output as any);
+    const said = (t: any) => [t.waitsInSlurm, t.slurmReason, t.expectedWaitMinutes];
+    expect(ofJob.tasks.map(said)).toEqual([[true, "Priority", 90], [true, "Priority", 60], [true, "Resources", undefined], [true, undefined, undefined], [undefined, undefined, undefined]]);
+    expect(said(ofTask)).toEqual([true, "Priority", 90]);
+    expect(ofMachine.running).toMatchObject([{
+      jobId: 1, tasks: 5, waitingInSlurm: [{ slurmReason: "Priority", tasks: 2, expectedWaitMinutes: 60 }, { slurmReason: "Resources", tasks: 1 }, { tasks: 1 }],
+    }]);
   });
 
   it("can take back what waits in Slurm, which is told of it at once", async () => {

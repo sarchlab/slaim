@@ -448,7 +448,10 @@ What is different there:
 
 - slaim hands a task to Slurm, where it may wait for a free node. It is
   \`running\` for slaim, with \`waitsInSlurm\` true, until Slurm has started it;
-  a job's \`waitingInSlurm\` counts such tasks. \`node\` then names the node.
+  a job's \`waitingInSlurm\` counts such tasks. Until then \`slurmReason\` tells
+  why it waits, in Slurm's words (e.g. \`Priority\`: others are ahead), and
+  \`slurmStartsAt\` when Slurm expects to start it, both if Slurm says so;
+  usually it is sooner. \`node\` then names the node.
 - slaim asks Slurm for three times a task's \`estimateMinutes\`, or three times
   as long as the program took before, but for an hour at least and the
   partition's \`maxMinutes\` at most; for \`maxMinutes\` if nothing is known.

@@ -1,6 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, limits, userKey, type JobSummary, type Machine, type Message, type Session, type Store, type TaskEvent, type TaskPeaks } from "../db.ts";
+import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, limits, userKey, type JobSummary, type Machine, type Message, type Session, type Store, type Task, type TaskEvent, type TaskPeaks } from "../db.ts";
 import { usageInput } from "../dispatcher.ts";
 import { WEEKDAYS, headTimeZone, isTimeOfDay, nextDue, type Repeat } from "../recurrence.ts";
 import { holds, matches, obstacles, rooms } from "../scheduler.ts";
@@ -99,6 +99,10 @@ const memoryUsed = (p: TaskPeaks) => ({
   ...(p.runningMb === null ? {} : { highestOfRunningMb: mb(p.runningMb) }),
   ...(p.stoppedForMemory ? { stoppedForMemory: p.stoppedForMemory } : {}),
 });
+
+/** That a task waits in Slurm, if it does, and what Slurm says of that. */
+const slurmWait = ({ waitsInSlurm, slurmReason, slurmStartsAt }: Task) =>
+  !waitsInSlurm ? {} : { waitsInSlurm, ...(slurmReason && { slurmReason }), ...(slurmStartsAt && { expectedWaitMinutes: minutesUntil(slurmStartsAt) }) };
 
 /** One entry of a task's history, without what is not known of it or does not apply. */
 const historyEntry = ({ id: _, taskId: _task, jobId: _job, at, ranMs, ...e }: TaskEvent) => ({
@@ -563,7 +567,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           id: t.id,
           command: t.command,
           state: t.state,
-          ...(t.waitsInSlurm ? { waitsInSlurm: true } : {}),
+          ...slurmWait(t),
           machine: t.machine,
           index: t.idx,
           ...(t.state === "pending" ? { enqueuedAt: iso(t.enqueuedAt!) } : {}),
@@ -593,7 +597,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const t = store.getTask(taskId);
         if (!t) return fail(`no task ${taskId}`);
         return {
-          taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, ...(t.waitsInSlurm ? { waitsInSlurm: true } : {}),
+          taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, ...slurmWait(t),
           machine: t.machine, ...(t.node === null ? {} : { node: t.node }), attempt: t.attempt,
           cores: t.cores, declaredMemoryMb: t.memoryMb, bookedMemoryMb: t.bookedMemoryMb, peakMemoryMb: mb(t.peakMemoryMb), gpus: t.gpus, diskMb: t.diskMb,
           history: store.taskHistory(taskId).map(historyEntry),
@@ -623,7 +627,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_machine: tool({
-      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job, bookedMemoryMb being what they hold together: what is booked for each, or its peak so far if that is more. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now, on a partition of Slurm to be handed to it, if it is no more than a largestTask. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
+      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job, bookedMemoryMb being what they hold together: what is booked for each, or its peak so far if that is more; of those that wait in Slurm (waitingInSlurm) also why, and expectedWaitMinutes of the first to start. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now, on a partition of Slurm to be handed to it, if it is no more than a largestTask. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
       inputSchema: z.object({
         machine: z.string(),
         after: z.number().int().optional().describe("Go on from an earlier answer: its next."),
@@ -652,7 +656,18 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           queuedTasks: tasks,
           queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),
-          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: sum(tasks, "cores"), bookedMemoryMb: mb(sum(tasks, "memoryMb")) })),
+          running: [...running].map(([jobId, tasks]) => {
+            const waiting = Map.groupBy(tasks.filter((t) => t.waitsInSlurm), (t) => t.slurmReason);
+            return {
+              jobId, tasks: tasks.length, cores: sum(tasks, "cores"), bookedMemoryMb: mb(sum(tasks, "memoryMb")),
+              ...(waiting.size && {
+                waitingInSlurm: [...waiting].map(([slurmReason, tasks]) => {
+                  const starts = tasks.flatMap((t) => t.slurmStartsAt ?? []);
+                  return { ...(slurmReason && { slurmReason }), tasks: tasks.length, ...(starts.length && { expectedWaitMinutes: minutesUntil(Math.min(...starts)) }) };
+                }),
+              }),
+            };
+          }),
         };
       },
     }),

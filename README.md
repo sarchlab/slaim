@@ -266,7 +266,8 @@ must be reached in the same way.
 
 - A task is handed to Slurm with `sbatch`: one node, its cores rounded up, the
   memory that the policy agent booked, and a time limit.
-  The task's page shows that it waits in Slurm, and then the node it runs on.
+  The task's page shows that it waits in Slurm, why, and by when Slurm expects to
+  start it, and then the node it runs on.
 - The time limit is three times as long as the task can be expected to take (see
   "How much work a machine has" below), but at least an hour and at most the
   partition's longest run time. The less a task asks for, the sooner Slurm may

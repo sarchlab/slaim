@@ -97,8 +97,8 @@ export interface TaskSpec {
 }
 
 export type TaskStatus = (
-  /** Slurm has it and has not started it. */
-  | { state: "waiting" }
+  /** Slurm has it and has not started it: why, in Slurm's words, and when it expects to; null if it does not say. */
+  | { state: "waiting"; reason?: string | null; startsAt?: number | null }
   /** `memoryMb`: what its processes use now, null if that could not be told. */
   | { state: "running"; memoryMb: number | null }
   /** `stderrTail`: text decoded from the last bytes of the task's stderr, null if it wrote none or they could not be read. */

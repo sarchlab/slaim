@@ -532,7 +532,8 @@ accounts there are personal.
   attempt has run into its limit. This is fixed; the agent is told. The partition's
   core limit holds for all users' tasks together, those that wait in Slurm
   included. Such a task counts as running, and is shown as waiting in Slurm
-  until it starts; then its node is known. Cancelled ones do not count, also if
+  until it starts, with Slurm's reason and by when Slurm expects to start it, for its
+  owner and the agent; then its node is known. Cancelled ones do not count, also if
   they cannot be ended yet as their user's account does not answer: one user's
   account must not keep the others waiting.
 - **No task runs twice** because of a connection that breaks. A start has failed

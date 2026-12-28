@@ -594,7 +594,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
           enqueue(t.jobId, t, machine);
           store.startTask(t.id);
         });
-        if (node === null) return;
+        if (node === null) return store.recordSlurmWait(t.id, "Priority", machine === "slurm-bigmem" ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR);
         at(now - (hoursAgo - 0.1) * HOUR, () => store.confirmTaskStart(t.id));
         store.recordNode(t.id, node);
         store.recordTaskPeak(t.id, t.memoryMb * r.log(0.3, 0.9));

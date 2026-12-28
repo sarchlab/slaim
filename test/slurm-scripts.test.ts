@@ -23,9 +23,9 @@ function cluster(slurm: Partial<SlurmTarget> = {}) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  /** What squeue lists: lines of name, state and run time. */
-  const queue = (...jobs: [dir: string, state: string, ran?: string][]) =>
-    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00"]) => `slaim/${dir}|${state}|${ran}\n`).join(""));
+  /** What squeue lists: lines of name, state, run time, expected start and reason. */
+  const queue = (...jobs: [dir: string, state: string, ran?: string, starts?: string, reason?: string][]) =>
+    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00", starts = "N/A", reason = "None"]) => `slaim/${dir}|${state}|${ran}|${starts}|${reason}\n`).join(""));
   /** Time goes by since a poll first found the attempt's job over, or none. */
   const longAgo = (dir = attempt) => {
     const then = Date.now() / 1000 - 61;
@@ -469,6 +469,22 @@ describe("asking Slurm about tasks", () => {
     writeFileSync(join(c.executor.dir(attempt), ".slaim"), "");
     c.queue([attempt, "FAILED"]);
     expect(await c.status()).toMatchObject({ state: "gone" });
+  });
+});
+
+describe("what Slurm says of a task that waits", () => {
+  it("is why, whatever characters that has, and when it expects to start it, in whatever zone the cluster is", async () => {
+    for (const zone of ["UTC", "Asia/Kolkata"]) {
+      const c = cluster();
+      c.target.slurm!.setup += `; export TZ=${zone}`;
+      const later = new Date(Math.floor(Date.now() / 60_000 + 90) * 60_000);
+      const odd = "ReqNodeNotAvail, UnavailableNodes:n[1-3] (100% $HOME \\n | `x` * 'y')";
+      c.queue([attempt, "PENDING", "0:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T"), odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", "2026-01-01T00:00:00"]);
+      const { tasks } = await c.poll([attempt, other, "third"]);
+      expect(tasks.get(attempt)).toMatchObject({ state: "waiting", reason: odd, startsAt: later.getTime() });
+      expect(tasks.get(other)).toMatchObject({ state: "waiting", reason: null, startsAt: null });
+      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000 });
+    }
   });
 });
 

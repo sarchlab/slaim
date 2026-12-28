@@ -30,6 +30,8 @@ UPDATE machines SET slurm = json_set(json_remove(slurm, '$.size.idleNodes'), '$.
 ALTER TABLE machine_samples DROP COLUMN nodes;
 ALTER TABLE machine_samples DROP COLUMN idleNodes;
 ALTER TABLE machine_samples ADD COLUMN takenCores INTEGER;
+ALTER TABLE tasks ADD COLUMN slurmReason TEXT;
+ALTER TABLE tasks ADD COLUMN slurmStartsAt INTEGER;
 `;
 
 /** Why a task's state changed, as its history has it. */
@@ -165,7 +167,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
   bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
-  node TEXT                        -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
+  node TEXT,                       -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
+  slurmReason TEXT,                -- this and the next one count only while it waits in Slurm: why, in Slurm's words
+  slurmStartsAt INTEGER            -- and when Slurm expects to start it
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
@@ -550,6 +554,10 @@ export interface Task extends Resources {
   node: string | null;
   /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
   waitsInSlurm: boolean;
+  /** Why it waits there, in Slurm's words, e.g. "Priority"; null if Slurm has not said, or if it does not wait there. */
+  slurmReason: string | null;
+  /** When Slurm expects to start it, usually too late; null as above. */
+  slurmStartsAt: number | null;
 }
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
@@ -1502,7 +1510,11 @@ export class Store {
   });
 
   // Rows are fresh objects: parsing in place saves copying tens of thousands of them.
-  private toTask = (r: Row): Task => Object.assign(r, { env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string), waitsInSlurm: !!r.waitsInSlurm }) as unknown as Task;
+  private toTask = (r: Row): Task =>
+    Object.assign(r, {
+      env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string), waitsInSlurm: !!r.waitsInSlurm,
+      ...(!r.waitsInSlurm && { slurmReason: null, slurmStartsAt: null }),
+    }) as unknown as Task;
 
   /** With its session, which its intent opens if it has one. */
   createJob(j: NewJob): number {
@@ -2213,7 +2225,7 @@ export class Store {
     return this.transaction(() => {
       const now = Date.now();
       const started = this.run(
-        "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL WHERE id = ? AND state = 'pending'",
+        "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL WHERE id = ? AND state = 'pending'",
         now, id,
       ).changes > 0;
       if (!started) return false;
@@ -2231,6 +2243,11 @@ export class Store {
   /** A task that is about to be recorded as over ran for this long. It counts back from now, so that the time it waited for the poll that found it over is no part of it. */
   recordRunTime(id: number, ranMs: number): void {
     this.run("UPDATE tasks SET startedAt = ? WHERE id = ? AND state = 'running'", Date.now() - ranMs, id);
+  }
+
+  /** What Slurm says of a task that waits there. Most polls say the same again, and write nothing. */
+  recordSlurmWait(id: number, reason: string | null, startsAt: number | null): void {
+    this.run("UPDATE tasks SET slurmReason = ?1, slurmStartsAt = ?2 WHERE id = ?3 AND (slurmReason IS NOT ?1 OR slurmStartsAt IS NOT ?2)", reason, startsAt, id);
   }
 
   recordNode(id: number, node: string): void {

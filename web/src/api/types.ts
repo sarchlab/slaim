@@ -247,6 +247,10 @@ export interface Task extends Resources {
   node: string | null;
   /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
   waitsInSlurm: boolean;
+  /** Why it waits there, in Slurm's words, e.g. "Priority"; null if Slurm has not said, or if it does not wait there. */
+  slurmReason: string | null;
+  /** When Slurm expects to start it, usually too late; null as above. */
+  slurmStartsAt: number | null;
   /** Of a pending task: its place in the machine's queue, the lowest first; a running one keeps the place it had. */
   queuePos: number | null;
   /** Of a pending task: when it was put in the machine's queue. */

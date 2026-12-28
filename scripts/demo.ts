@@ -111,7 +111,7 @@ for (const t of slaim.store.runningTasks()) {
   const dir = runDir(t.job, t);
   (executor.workers.get(t.machine!) ?? cluster).tasks.set(dir, {
     spec: { runDir: dir, command: t.command, env: {} },
-    status: t.waitsInSlurm ? { state: "waiting", peakMemoryMb: null } : { state: "running", peakMemoryMb: t.peakMemoryMb, memoryMb: t.peakMemoryMb },
+    status: t.waitsInSlurm ? { state: "waiting", peakMemoryMb: null, reason: t.slurmReason, startsAt: t.slurmStartsAt } : { state: "running", peakMemoryMb: t.peakMemoryMb, memoryMb: t.peakMemoryMb },
     files: new Map([["stdout", ""], ["stderr", ""]]),
   });
 }
