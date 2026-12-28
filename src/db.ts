@@ -1078,10 +1078,11 @@ export const limits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve"
  * What a single task may need at most to be put in a machine's queue: no more
  * than one of these. On most machines that is what tasks may hold together, on
  * a partition no more than one of its nodes has. The free disk changes all the
- * time, so it counts only when the task is about to start.
+ * time, so it counts only when the task is about to start. `maxMinutes` is for
+ * how long the task's owner expects it to run, if they say; null: no limit.
  */
-export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): Resources[] => {
-  const all = { ...limits(m, params), diskMb: Number.MAX_SAFE_INTEGER };
+export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve">): (Resources & { maxMinutes?: number | null })[] => {
+  const all = { ...limits(m, params), diskMb: Number.MAX_SAFE_INTEGER, maxMinutes: m.slurm?.size?.maxMinutes ?? null };
   if (!m.slurm) return [all];
   return (m.slurm.size?.largestNodes ?? []).map((node) => ({ ...all, cores: Math.min(all.cores, node.cores), memoryMb: Math.min(all.memoryMb, node.memoryMb) }));
 };
@@ -1102,10 +1103,11 @@ export const ownerOf = (dir: string): string => dir.split("/")[1]!;
 
 /** Of a task: it is on a partition, and Slurm has not been seen to start it. */
 const WAITS_IN_SLURM = "(state = 'running' AND startedAt IS NULL AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL))";
-/** Of a task: with this much memory booked for it, or what it declares if that is null, it needs no more than one of a JSON list of `Resources` allows. */
+/** Of a task: with this much memory booked for it, or what it declares if that is null, it needs no more than one of a JSON list of what `admits` returns allows. */
 const fitsOneOf = (memoryMb: string, list: string) =>
   `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND coalesce(${memoryMb}, memoryMb) <= f.value ->> 'memoryMb'
-     AND gpus <= f.value ->> 'gpus' AND diskMb <= f.value ->> 'diskMb')`;
+     AND gpus <= f.value ->> 'gpus' AND diskMb <= f.value ->> 'diskMb'
+     AND coalesce(estimateMinutes <= f.value ->> 'maxMinutes', 1))`;
 /** What is read of a task (`Store.toTask`). */
 const TASK_COLUMNS = `tasks.*, ${WAITS_IN_SLURM} AS waitsInSlurm`;
 
@@ -1893,7 +1895,7 @@ export class Store {
    * not given. Only those that need no more than one of `fit` allows, by their
    * booking; the others stay queued. Returns how many were put there.
    */
-  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources[]; by?: ByAgent }): number {
+  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: ReturnType<typeof admits>; by?: ByAgent }): number {
     return this.transaction(() => {
       const now = Date.now();
       const waited = this.get("SELECT 1 FROM tasks WHERE jobId = ? AND state = 'pending'", e.jobId) !== undefined;
@@ -2038,7 +2040,7 @@ export class Store {
   }
 
   /** How many queued tasks of a job, within the range of indices, need more than any of `fit` allows, with `memoryMb` booked for each as for `enqueue`. */
-  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: Resources[] }): number {
+  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: ReturnType<typeof admits> }): number {
     return this.get<{ n: number }>(
       `SELECT count(*) AS n FROM tasks WHERE jobId = ?1 AND state = 'queued' AND idx BETWEEN ?2 AND ?3 AND NOT ${fitsOneOf("?4", "?5")}`,
       e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.memoryMb ?? null, JSON.stringify(e.fit),

@@ -79,7 +79,8 @@ A task's command is a shell command line; this job needs no input files:
   \`{"command": "./sim --size 10000", "estimateMinutes": 90}\`. Without a
   basis leave it out rather than guess: slaim then goes by how long the same
   program took before. It is used only to decide how much work a machine's
-  queue gets; a wrong value never kills or limits a task.
+  queue gets, and to place no task on a Slurm cluster where it could not finish
+  (section 8); a wrong value never kills or limits a task.
 - \`constraints\` is optional, e.g.
   \`"constraints": {"os": "linux", "arch": "x86_64", "labels": ["bigmem"]}\`:
   \`os\` is "linux" or "macos", \`arch\` is
@@ -451,10 +452,11 @@ What is different there:
 - Slurm ends a task that runs for longer than jobs may there (\`time_limit\` in
   its history) and, if the cluster enforces memory, one that uses more than is
   booked for it (\`memory_limit\`). It is queued again and starts over. Give
-  \`estimateMinutes\` for long tasks, so that they are not placed where they
-  cannot finish. If slaim could not reach the cluster for some minutes, the
-  reason may be lost: such a task is queued again as \`process_gone\`, or has
-  failed with the exit code that its end left behind, e.g. 137 or 143.
+  \`estimateMinutes\` for long tasks: one that is above a partition's
+  \`maxMinutes\` is not placed there. If slaim could not reach the cluster for
+  some minutes, the reason may be lost: such a task is queued again as
+  \`process_gone\`, or has failed with the exit code that its end left behind,
+  e.g. 137 or 143.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.

@@ -750,6 +750,36 @@ describe("the policy agent", () => {
     expect(ofTask).toMatchObject({ taskId: 1, state: "running", waitsInSlurm: true });
   });
 
+  it("cannot put tasks there that run for longer than Slurm lets them, by what their owner says", async () => {
+    const entry = (jobId: number, machine = "cluster") => ({ machine, jobId, count: 100 });
+    const model = scripted(
+      call(["enqueue", { entries: [entry(1), entry(1, "second"), entry(2), entry(3), entry(4), entry(4, "m1")], reason: "they are free" }]),
+      say("Queued."),
+    );
+    const c = await withPartition({ maxMinutes: 60 }, {}, { agentModel: () => model });
+    c.login.slurm.partitions.get("other")!.maxMinutes = null;
+    await add(c, "second", "other");
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    // The long one comes after more tasks than the agent is shown.
+    const tasks = Array.from({ length: 62 }, (_, i) => ({ command: `./sim ${i}`, ...(i ? { estimateMinutes: i < 61 ? 60 : 61 } : {}) }));
+    await c.api("alice", "POST", "/api/jobs", { ...job(0), tasks });
+    await c.api("alice", "POST", "/api/jobs", job(1)); // nobody says how long it takes
+    for (let i = 0; i < 2; i++) await c.api("alice", "POST", "/api/jobs", job(1, { estimateMinutes: 61 }));
+    await turnAgent(c, true);
+    await c.settle();
+    const has = "a task may have on cluster: 8 cores and 128000 MB of memory, and no GPUs, for up to 60 minutes (estimateMinutes)";
+    expect((c.slaim.store.getAgentRun(1)!.steps[0]!.toolCalls[0]!.output as any).results).toMatchObject([
+      { ok: true, tasks: 61, tooLarge: 1, why: `1 of its queued tasks need more than ${has}: they stay queued` },
+      { ok: true, machine: "second", tasks: 1 },
+      { ok: true, tasks: 1 },
+      { ok: false, error: `the queued tasks of job 3 need more than ${has}` },
+      { ok: false, error: `the queued tasks of job 4 need more than ${has}` },
+      { ok: true, machine: "m1", tasks: 1 },
+    ]);
+    expect(await task(c, 62)).toMatchObject({ idx: 61, machine: "second" });
+  });
+
   it("is told when an account begins to work, if its user has tasks that wait for a machine", async () => {
     const c = await withPartition();
     await add(c, "second", "other");

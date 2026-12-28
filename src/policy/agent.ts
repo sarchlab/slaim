@@ -106,7 +106,8 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   urgent. Only tasks of the users listed can run there, and a task may need no more than one of
   largestTask. Take its booking for a hard limit there: Slurm ends a task that uses more (memory_limit)
   if the cluster enforces memory, so leave more room above what such tasks used. Slurm also ends one
-  that has run for maxMinutes (time_limit; null: no limit): place no tasks there that take longer. One
+  that has run for maxMinutes (time_limit; null: no limit): place no tasks there that take longer.
+  enqueue leaves out those whose owner said so (estimateMinutes); the others are for you to judge. One
   that was ended so must not simply be placed there again, where it would start over and end the same
   way: choose a machine without that limit, or if there is none leave it queued and say so in its job's
   session. What was handed to Slurm goes on while the partition is unreachable, but how it ended may
