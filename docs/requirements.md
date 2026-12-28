@@ -518,6 +518,16 @@ accounts there are personal.
   nobody approves anything. For such a login only this key is offered, and a
   connection is shared only by commands with the same key. What slaim keeps in
   the account, uploaded inputs included, is for its owner only.
+- The **work directory** of a partition is in each account's home, or outside of the
+  homes: then it is an absolute path that contains `{user}`, for which slaim puts in
+  the username of the account. An admin sets it once, for storage that is larger than
+  the homes; without `{user}` all accounts would share a directory, so that is refused.
+  Others may be able to write in the directories above. So the first one with the
+  username in its name must belong to the account before slaim makes, reads or runs
+  anything below it; also a link there must be the account's or root's. slaim makes
+  that one if there is none, but none above it. If it cannot, or it is somebody
+  else's, the account does not work on that partition, and its user is told why. The
+  free disk that is shown is that of the storage with the work directory.
 - An account is **checked** without submitting anything (`sbatch --test-only`):
   when it is saved, on demand, when a partition is added at its address, and
   every few minutes while it does not work. The result is per partition, as an
@@ -600,7 +610,7 @@ accounts there are personal.
 - That compute nodes do not see the work directory is found by the first task and
   told to its owner. No check can tell when that is mended, so the user's tasks
   stay away from the partition until they ask for one. The login node and the
-  compute nodes must share the home directories.
+  compute nodes must share the storage that it is on.
 
 ## Website
 
@@ -678,7 +688,7 @@ accounts there are personal.
   login and compute nodes share no storage, logins that need a second factor each
   time, jump hosts that want each user's own account, limits per user, and
   editing what else is set for a partition: its address, name in Slurm, jump
-  host, setup line and arguments for `sbatch`.
+  host, work directory, setup line and arguments for `sbatch`.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a

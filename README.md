@@ -215,7 +215,8 @@ again it is probed before it is used.
 On a Slurm cluster nobody runs programs on the nodes but through Slurm, and
 accounts are personal. slaim uses such a cluster as follows: one **partition**
 counts as one machine, and each user's tasks run there under that user's own
-account. The home directories must be on storage that the login node and the
+account. The tasks' files are in the home of that account, or where the admin says
+("Work directory" below). Either must be on storage that the login node and the
 compute nodes share. The nodes need no access to the head: slaim talks to the
 login node only.
 
@@ -229,7 +230,7 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Partition | Its name in Slurm. All of its nodes must have the same architecture: slaim goes by that of one of them. |
 | Max cores | A whole number: how many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. The limit is of this machine of slaim's: the same partition can be added again under another name, e.g. with other arguments for `sbatch`, and then each has its own. |
 | Max memory | The same for memory; may be left empty. |
-| Work directory | Relative to the home of each account. |
+| Work directory | Relative to the home of each account, or an absolute path with `{user}` in it, e.g. `/scratch/{user}/slaim`: slaim puts each account's username there, so that nobody has to set anything up. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. It must end with status 0: if not, slaim does nothing there, as Slurm's commands may be those of another cluster then. |
 | Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: slaim looks for its jobs only in the cluster that the login node belongs to or that the setup line chooses, and would take them for lost. |
 
@@ -238,6 +239,16 @@ line and the arguments for `sbatch` in particular. Max cores and max memory can 
 changed at any time, with "Limits" on the partition's page; to change the others,
 remove the partition and add it again. Several partitions of a cluster are added
 one by one.
+
+**Prefer scratch storage for the work directory** if the cluster has some for jobs.
+Homes often have a quota, which many tasks at once may use up, and then they fail.
+On the other hand, files on scratch storage may be cleared after some time, and then
+slaim can no longer show them. The first directory in the path that has the username
+in it must belong to the account, as somebody else could swap the files in theirs. If
+there is none, slaim makes it if the account may, but not the ones above it. If
+that fails, the Account page says so. A partition that is added again with another
+work directory leaves the files of its earlier tasks in the old one, where slaim does
+not find them any more.
 
 **Users connect their accounts** on the Account page, once for each cluster:
 their username there and, if the cluster needs it, the Slurm account that jobs
@@ -310,7 +321,8 @@ must be reached in the same way.
   partition's nodes and time limit: a user could have theirs say something wrong
   and disturb the scheduling for all, but not get into anybody's account.
 - What slaim keeps in an account, the input files and the tasks' directories, is
-  closed to the cluster's other users, also where they may enter the home.
+  closed to the cluster's other users, also where they may enter the home or the
+  directory that the work directory is in.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   counts as running. It is not run again. The same holds for a task whose
   submission got no answer, until slaim can ask Slurm whether it has it. If the
@@ -637,8 +649,9 @@ When a new file comes, those that no task has used for 14 days are deleted.
 A cancelled task gets SIGTERM with the next poll of its machine, which takes
 new tasks only after that. A process that ignores it is killed 5 s later, and
 may overlap with its replacement until then.
-On a Slurm cluster the directory is in the home of the task's owner, its job in
-Slurm is named after it, and `scancel` ends it.
+On a Slurm cluster the directory is in the account of the task's owner, in the
+home or where the partition's work directory is, its job in Slurm is named after it,
+and `scancel` ends it.
 A small wrapper records the exit code and samples the memory of the task's
 process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
 limits are not enforced, except by Slurm on clusters set up for it; the measured
