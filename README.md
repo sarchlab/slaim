@@ -5,7 +5,8 @@ members submit work through AI agents.
 
 - **One head, bare workers.** The head is one Node.js process. Workers are
   Linux or macOS machines reached over SSH; they need nothing installed
-  beyond sshd, a POSIX shell and common tools (curl, ps, tar).
+  beyond sshd, a POSIX shell and common tools (curl, ps, tar). Partitions of a
+  Slurm cluster can be used as well, by each user under their own account there.
 - **Agents are the users.** Work comes in through a REST API. The site serves
   an [llms.txt](src/instructions.ts) that tells a user's agent how to submit
   jobs, upload inputs and fetch outputs.
@@ -202,7 +203,74 @@ again every few minutes (Admin > Monitor), and "Probe" on the machine's page doe
 at once. A machine that stops answering is `unreachable`; when it answers
 again it is probed before it is used.
 
-### 5. Policy agent
+### 5. Slurm clusters
+
+On a Slurm cluster nobody runs programs on the nodes but through Slurm, and
+accounts are personal. slaim uses such a cluster as follows: one **partition**
+counts as one machine, and each user's tasks run there under that user's own
+account. The home directories must be on storage that the login node and the
+compute nodes share. The nodes need no access to the head: slaim talks to the
+login node only.
+
+An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
+
+| Field | Meaning |
+| --- | --- |
+| Name, labels | As of any machine. |
+| Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
+| Partition | Its name in Slurm. |
+| Max cores | How many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. |
+| Max memory | The same for memory; may be left empty. |
+| Work directory | Relative to the home of each account. |
+| Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |
+| Further arguments for `sbatch` | E.g. `--qos=low`. They come after slaim's own, so they win over them, e.g. `--time=60`. |
+
+To change them, remove the partition and add it again. Several partitions of a
+cluster are added one by one.
+
+**Users connect their accounts** on the Account page, once for each cluster:
+their username there and, if the cluster needs it, the Slurm account that jobs
+are charged to. slaim then shows a public key, which they add to
+`~/.ssh/authorized_keys` in that account. The key pair is theirs alone and is
+made on the head, where the private half stays; that it opens an account is
+the proof that the account is theirs, so no admin has to approve anything. The
+page says for each partition whether the account works, or what `ssh` or
+`sbatch` said. slaim looks at an account that does not work again every few
+minutes. The username is shown to its user and to admins only.
+
+A user without an account that works on a partition gets no tasks there. If an account
+stops working, its user's pending tasks go back to the global queue. While tasks
+of a user run on a cluster, the account there can neither be changed nor removed.
+
+The first connection to a login node trusts the host key that it shows, and
+later ones only that key. For these logins slaim uses the user's key and
+nothing else: neither the head's key nor an agent, and also not the head
+account's `~/.ssh/config` nor the extra arguments for `ssh` under Admin > SSH
+defaults, which could bring in other keys. The address must thus be one that
+the head reaches directly. Logins that ask for a second factor each time do
+not work.
+
+**What is different** from other machines:
+
+- A task is handed to Slurm with `sbatch`: one node, its cores rounded up, the
+  memory that the policy agent booked, and the partition's longest run time.
+  The task's page shows that it waits in Slurm, and then the node it runs on.
+- Slurm ends a task that uses more memory than was booked, or that runs into
+  the time limit. It goes back to the global queue with that reason in its history.
+- Load and free memory are not measured, and no memory is kept free.
+- The head asks Slurm about once a minute, for each user with tasks there, and
+  every few minutes what the partition is like (Admin > Monitor).
+- If the login node cannot be reached, what was handed to Slurm goes on and
+  counts as running. It is not run again. If the cluster is gone for good, cancel
+  its tasks, then remove the partition and confirm that slaim gives up on ending them.
+- As on any machine, all users of slaim can read the files in a task's directory.
+  That includes what the task links to: a symbolic link to a directory elsewhere
+  in the account opens that directory to them.
+- That the compute nodes do not see the work directory shows with the first task,
+  and is then said on the account's page.
+- GPUs of a partition are not used.
+
+### 6. Policy agent
 
 The agent is off until an admin gives it a model: Admin > Policy agent >
 Models. A model needs a provider and an API key, or a sign-in to ChatGPT (see
@@ -471,14 +539,15 @@ The data directory holds:
 | `config.json` | The file above. |
 | `slaim.db` | The SQLite database: jobs, machines, users, settings. |
 | `id_ed25519`, `id_ed25519.pub` | The head's SSH key pair. |
+| `user_keys/<user>/` | The SSH key pair of a user who has connected an account on a Slurm cluster. |
 | `host_keys/` | The SSH host keys of machines that joined with the join command, one file per address. |
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress. |
 
-This version of slaim keeps its database in schema version 12. It converts a
-`slaim.db` of version 11, the one before, when it starts: in place, all of it or
-nothing. Version 12 records which input files slaim is to deliver to a task;
-earlier tasks have none. Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
+This version of slaim keeps its database in schema version 13. It converts a
+`slaim.db` of version 12, the one before, when it starts: in place, all of it or
+nothing. Version 13 has partitions of Slurm clusters and users' accounts on them.
+Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
 the data directory first, with the head stopped, if you may want to go back. A
 database of any other version is refused and left as it is: start with a new
 data directory.
@@ -492,8 +561,8 @@ The Admin page, for admins only:
 | Users | Who may log in, who is an admin. Nobody can remove or demote themselves; another admin can. |
 | Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
-| Monitor | Poll interval (default 10 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state (5), minutes a job waits before the agent is told (60). |
-| SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` call. |
+| Monitor | Poll interval (default 10 s) and the one for Slurm clusters (60 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state, of partitions and of accounts that do not work (5), minutes a job waits before the agent is told (60). |
+| SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` call but those under users' own accounts. |
 | Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
 
 The policy agent cannot change these settings, apart from the global note on
@@ -512,9 +581,11 @@ When a new file comes, those that no task has used for 14 days are deleted.
 A cancelled task gets SIGTERM with the next poll of its machine, which takes
 new tasks only after that. A process that ignores it is killed 5 s later, and
 may overlap with its replacement until then.
+On a Slurm cluster the directory is in the home of the task's owner, its job in
+Slurm is named after it, and `scancel` ends it.
 A small wrapper records the exit code and samples the memory of the task's
 process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
-limits are not enforced; the measured peaks tell the policy agent what to book
+limits are not enforced, except by Slurm; the measured peaks tell the policy agent what to book
 for similar tasks. A tenth of each machine's memory is kept free: if a poll finds
 less, slaim stops one task there, the one started last that uses enough, and puts
 it back in the global queue, where the agent places it anew
@@ -529,7 +600,7 @@ nothing if `stderr` was empty or could not be read.
 
     npm run typecheck
     npm test                  # unit tests: fake executor, mock model, scripts on local sh
-    npm run test:integration  # Docker containers with sshd as workers; skipped without Docker
+    npm run test:integration  # Docker containers with sshd as workers, and one with Slurm; skipped without Docker
 
 Source layout:
 
@@ -540,7 +611,10 @@ Source layout:
 | `src/inputs.ts` | Brings tasks' input files to the machines where they start. |
 | `src/recurrence.ts` | When a repeating wake-up is due next, in local time. |
 | `src/monitor.ts` | Polls workers, each on its own: finished and lost tasks, memory peaks, load. |
-| `src/executor/` | What the head does on workers: `SshExecutor`, the sh scripts it runs, `FakeExecutor`. |
+| `src/partitions.ts` | The same for partitions of Slurm clusters, under each user's account; and whether these accounts work. |
+| `src/taskpolls.ts` | What both do with an answer: asks about tasks and records what became of them. |
+| `src/accounts.ts`, `src/keys.ts` | Under which account and with which SSH key slaim reaches a machine for a user. |
+| `src/executor/` | What the head does on workers: `SshExecutor`, the sh scripts it runs, those for Slurm (`slurm.ts`), `FakeExecutor`. |
 | `src/join.ts` | The join command's script, and the machines that ask to join. |
 | `src/policy/` | Events, when they start a run, batches and retries; the agent and its tools; how much work each machine has. |
 | `src/api.ts`, `src/auth.ts` | REST API, GitHub device flow and tokens. |

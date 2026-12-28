@@ -46,9 +46,12 @@ Items under **Deferred** are agreed to be left out of the first version.
 - On every worker, all tasks run as one service account. Its name is
   configurable (default `slaim`). Users need no account and no home directory
   on workers.
+- A partition of a **Slurm cluster** can take the place of a worker. There each
+  user's tasks run under that user's own account (see "Slurm clusters").
 - The head keeps everything it stores in one **data directory**, which it is
   started with (`slaim [dir]`, default: the current directory): the config
-  file, the database, its SSH key and, per user and job, the uploaded inputs
+  file, the database, its SSH key, those of the users who have connected an
+  account on a Slurm cluster and, per user and job, the uploaded inputs
   (`users/<user>/jobs/<job>/inputs/`).
 - **Configuration has two places.** `config.json` in the data directory holds
   only what must be known before the server can start: the admins' GitHub
@@ -105,8 +108,9 @@ Items under **Deferred** are agreed to be left out of the first version.
   that was not uploaded) and `cancelled`.
   Failed tasks are not retried; they are shown on the website and returned
   by the API. A running task whose machine becomes unreachable (or whose
-  process vanished, that could not be started, or that was stopped as its
-  machine ran short of memory) is queued again for a new attempt.
+  process vanished, that could not be started, that was stopped as its
+  machine ran short of memory, or that Slurm ended at a limit) is queued again
+  for a new attempt.
 - Each change of a task's state is kept for good in its **history**: when,
   which state, why (a fixed set of reasons), on which machine, in which run of
   the policy agent and with what reason of its own, how much memory was booked,
@@ -207,7 +211,8 @@ only to hardware safety.
 - Enqueue refuses, with the reason, what can never run on the machine: a job
   whose OS, architecture or labels it lacks, tasks that need more cores or
   GPUs than the machine has (with an admin's caps), a booking above the memory
-  it has for tasks, and a machine not probed yet. Of a job's tasks, those that fit go in and the agent is
+  it has for tasks, a partition of a Slurm cluster where the job's owner has no
+  account that works, and a machine not probed yet. Of a job's tasks, those that fit go in and the agent is
   told how many do not. Tasks that merely do not fit now are accepted; free
   disk changes, so it is checked only when a task is about to start. A job
   its owner holds is refused until they start it.
@@ -215,7 +220,7 @@ only to hardware safety.
 - An admin's **drain**: the machine starts nothing more; its pending tasks
   stay in its queue until the agent takes them back.
 - An **unreachable** machine keeps its pending tasks; its running tasks go
-  back to the global queue, and the agent is told. A machine that is
+  back to the global queue (but not those handed to Slurm), and the agent is told. A machine that is
   removed gives its pending tasks back to the global queue.
 
 ### Dispatcher
@@ -239,7 +244,8 @@ only to hardware safety.
 
 ### Memory
 
-- Limits are **not enforced** (no cgroups on macOS). Instead slaim measures:
+- Limits are **not enforced** (no cgroups on macOS), except by Slurm on its
+  clusters, where the reserve and the stops below do not apply. Instead slaim measures:
   the head records each task's peak memory, VmHWM from `/proc` on Linux,
   sampled RSS via `ps` on macOS.
 - **The policy agent decides** how much memory is booked for a task when it
@@ -371,7 +377,8 @@ only to hardware safety.
     of a machine's note, a wake-up.
   - Not before one minute after the last run began: a machine's queue ran
     empty while tasks wait in the global queue (told once, and not if the
-    agent emptied it), running tasks lost, tasks back in their queue instead
+    agent emptied it), running tasks lost, pending tasks sent back as their
+    owner's account on a Slurm cluster stopped working, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
     error, removed), long-waiting jobs, and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
@@ -472,6 +479,64 @@ only to hardware safety.
   queue), wait for running tasks, then remove; its pending tasks go back to
   the global queue.
 
+## Slurm clusters
+
+Nobody may run programs on the nodes of a Slurm cluster but through Slurm, and
+accounts there are personal.
+
+- **One partition is one machine**, with a queue like any other. Partitions of a
+  cluster are added one by one. What they have in common is the address of the
+  login node: a user's account belongs to that address.
+- An admin adds it by hand: name, address and port of the login node,
+  partition, the most cores that slaim may have there at a time (required),
+  optionally the most memory, work directory, labels, a line of shell that
+  makes Slurm's commands available, and further arguments for `sbatch`. These
+  settings cannot be edited: it is removed and added again.
+- **Accounts**: each user's tasks run under that user's own account, with their
+  own files. For each address a user enters their username there and, if the
+  cluster needs it, the Slurm account to charge. The head makes an SSH key pair
+  for each such user and keeps the private half; the user puts the public half
+  into their account. That the key opens an account proves that it is theirs, so
+  nobody approves anything. For such a login only this key is offered, and a
+  connection is shared only by commands with the same key.
+- An account is **checked** without submitting anything (`sbatch --test-only`):
+  when it is saved, on demand, when a partition is added at its address, and
+  every few minutes while it does not work. The result is per partition, as an
+  account may be allowed on one and not on another. A user without an account
+  that works on a partition gets no tasks there; when one stops working, the
+  user's pending tasks go back to the global queue, and the agent is told. A
+  start that fails is held against the user's account, not against the
+  partition.
+- An account cannot be changed or removed, nor its user, while tasks run or are
+  to be killed under it. Only kills can be given up, for a cluster that is gone.
+- The username on the cluster, and what ssh and Slurm say about the account, are
+  shown to its user and to admins only.
+- **Starting** a task means to submit it: one node, its cores rounded up, the
+  booked memory, the longest time that the partition allows. The partition's
+  core limit holds for all users' tasks together, those that wait in Slurm
+  included. Such a task counts as running, and is shown as waiting in Slurm
+  until it starts; then its node is known.
+- **Limits are hard** there: a task that uses more memory than booked, or runs
+  into the time limit, is ended by Slurm and goes back to the global queue with
+  that reason in its history.
+- Slurm hands out resources itself: load and free memory are not measured, and no
+  memory is reserved. A single task must fit on one node.
+- What has become of the tasks is asked about once a minute, as each user who has
+  some there, and at once if one is to be killed; what the partition is like,
+  every few minutes, through the account of any user. An answer that Slurm does
+  not give is never taken for "no such job".
+- While the login node cannot be reached, tasks handed to Slurm **count as
+  running** and are not run again; those that still wait in the partition's queue
+  go back to the global one, as no account works. The partition is
+  `unreachable`; before any account works it is `unprobed` and waits, which is
+  no failure.
+- A finished job leaves its exit code in a file, which may be seen late on
+  storage that nodes share: a task counts as lost only about two minutes after
+  Slurm stopped running it.
+- That compute nodes do not see the work directory is found by the first task and
+  told to its owner. The login node and the compute nodes must share the home
+  directories.
+
 ## Website
 
 - A fixed **instructions page** that tells users' agents how to submit work
@@ -492,13 +557,21 @@ only to hardware safety.
     are, and a paged, filtered table of its tasks ("pending on m1").
   - **Machines**: small multiples, one small tile per machine, about three
     in a row on a phone: its state, and its cores and memory over the last
-    6 hours, scheduled and measured, against what slaim may use. Sorted by
+    6 hours, scheduled and measured, against what slaim may use. Of a
+    partition of a Slurm cluster it shows slaim's cores there, running and
+    waiting in Slurm, against the limit, and how many of its nodes are idle;
+    not idle cores, which mislead where whole nodes go to one user. Sorted by
     name, status, cores, memory or queue; filtered by name or label.
   - **Machine**: one machine's cores and memory over the last 24 hours,
     scheduled and measured (sampled with the cluster's use, every 5 minutes,
     kept 7 days); its GPUs, disk, system, labels, address and note; its
     queue: pending tasks, the cores they declare, and how long the oldest
-    has waited; and, for admins, what can be done with it.
+    has waited; and, for admins, what can be done with it. Of a partition
+    also what Slurm says of it and how many users can use it; for admins, whose
+    accounts work.
+  - **Account**: the user's API tokens and, if there is a partition of a Slurm
+    cluster, their accounts there: username, Slurm account, the state on each
+    partition, and the public key to put there.
   - **Join**: where the join command's link leads: which machine asks to join,
     and an admin's buttons to add or refuse it. Made for a phone.
   - A **Go to** box: a job, a task or a machine by its id or name.
@@ -525,7 +598,7 @@ only to hardware safety.
   the same process. Database: SQLite.
 - Vercel AI SDK for the policy agent.
 - Tests: unit tests with a fake executor; integration tests in CI with
-  Docker containers running sshd as workers.
+  Docker containers running sshd as workers, and Slurm.
 - First deployment: head on marin-2, workers marin-3, marin-4 and marin-5,
   then manual testing.
 
@@ -535,6 +608,9 @@ only to hardware safety.
   queue's tasks greedily in order, with backfill; the policy agent can move
   a job that waits too long to the front.
 - Enforcing memory limits where the OS supports it.
+- On Slurm clusters: GPUs (a partition counts none), job arrays, clusters whose
+  login and compute nodes share no storage, logins that need a second factor each
+  time, limits per user, and editing a partition's settings.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a
