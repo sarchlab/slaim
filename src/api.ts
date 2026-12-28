@@ -190,6 +190,13 @@ function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultRe
 /** Shell text, on one line. */
 const shellLine = z.string().trim().min(1).regex(/^[^\r\n]*$/, "must be a single line");
 
+/** An IPv6 address stands in brackets. */
+const JUMP_HOST = /^(?:([\w.][\w.-]*)@)?(?:([\w.][\w.-]*)|\[([\w.:]+)\])(?::(\d{1,5}))?$/;
+const jumpHostSchema = z.string().regex(JUMP_HOST, "not of the form [user@]host[:port]").transform((text) => {
+  const [, user, host, ipv6, port] = JUMP_HOST.exec(text)!;
+  return { user, host: (host ?? ipv6)!, port: port ? Number(port) : null };
+});
+
 const machineSchema = z.strictObject({
   // Names stand in addresses, where "." and ".." mean something else. Neither a name, which is the default
   // host, nor a host starts with "-": ssh would take it for an option.
@@ -206,6 +213,8 @@ const machineSchema = z.strictObject({
   slurm: z
     .strictObject({
       partition: z.string().regex(/^[\w.-]+$/, "not a partition's name"),
+      /** Of the head itself, for a login node that it reaches only through another machine; the account is by default as on other machines. */
+      jumpHost: jumpHostSchema.optional(),
       setup: shellLine.optional(),
       sbatchArgs: shellLine.optional(),
     })
@@ -342,12 +351,19 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   /** A machine to register, with the SSH defaults of the moment for what is not given. */
   const newMachine = (m: z.infer<typeof machineSchema>): Parameters<Store["addMachine"]>[0] => {
     const defaults = settings.get("ssh");
+    const jumpHost = m.slurm?.jumpHost;
     return {
       name: m.name,
       host: m.host ?? m.name,
       port: m.port ?? null,
       sshUser: m.slurm ? null : (m.sshUser ?? defaults.user),
-      slurm: m.slurm ? { partition: m.slurm.partition, setup: m.slurm.setup ?? null, sbatchArgs: m.slurm.sbatchArgs ?? null, size: null } : null,
+      slurm: m.slurm ? {
+        partition: m.slurm.partition,
+        jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null,
+        setup: m.slurm.setup ?? null,
+        sbatchArgs: m.slurm.sbatchArgs ?? null,
+        size: null,
+      } : null,
       workDir: m.workDir ?? defaults.workDir,
       labels: m.labels,
       capCores: m.capCores ?? null,
@@ -1218,12 +1234,19 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   /**
    * Registers a machine and probes it; it is ready if the probe succeeds, else
    * `error` says why not. A partition of a Slurm cluster is probed through the
-   * accounts that users have there: without any it waits for one.
+   * accounts that users have there: without any it waits for one. As these are
+   * kept by its address, that must lead to one cluster only: whichever way it
+   * is reached for one partition, it is for all.
    */
   app.post("/api/admin/machines", async (c) => {
-    const m = parse(machineSchema, await json(c));
+    const m = newMachine(parse(machineSchema, await json(c)));
     if (store.getMachine(m.name)) throw new HTTPException(409, { message: `machine ${m.name} exists` });
-    store.addMachine(newMachine(m));
+    const other = m.slurm && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
+    if (other) {
+      const { jumpHost } = other.slurm;
+      throw new HTTPException(409, { message: `for ${other.name}, slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });
+    }
+    store.addMachine(m);
     if (m.slurm) await ctx.partitions.checkAll(store.getMachine(m.name)!);
     const probed = await probe(store.getMachine(m.name)!);
     machinesChanged();

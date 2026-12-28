@@ -17,6 +17,6 @@ export function targetFor(store: Store, keys: UserKeys, machine: Machine, user: 
   if (!machine.slurm) return targetOf(machine);
   const own = store.getSlurmAccount(user, addressKey(machine));
   if (!own) throw new Error(`${user} has connected no account at ${addressKey(machine)}`);
-  const { host, port, workDir, slurm: { size, ...slurm } } = machine;
-  return { host, port, user: own.username, workDir, keyPath: keys.path(user), slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes } };
+  const { host, port, workDir, slurm: { size, jumpHost, ...slurm } } = machine;
+  return { host, port, user: own.username, workDir, keyPath: keys.path(user), jumpHost, slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes } };
 }

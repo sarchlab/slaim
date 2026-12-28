@@ -18,7 +18,7 @@ export const busy = (over: Partial<Machine> = {}): Machine =>
 export const partition = (over: Partial<Machine> = {}): Machine =>
   machine({
     id: 9, name: "cluster", host: "login", sshUser: null, capCores: 64, arch: "x86_64", cores: 1280, memoryMb: 10_485_760, capacity: { cores: 64, memoryMb: 10_485_760, gpus: 0 },
-    slurm: { partition: "batch", setup: null, sbatchArgs: null, size: { nodes: 40, idleNodes: 5, largestNodes: [{ cores: 32, memoryMb: 262_144 }], maxMinutes: 2880 } },
+    slurm: { partition: "batch", jumpHost: null, setup: null, sbatchArgs: null, size: { nodes: 40, idleNodes: 5, largestNodes: [{ cores: 32, memoryMb: 262_144 }], maxMinutes: 2880 } },
     runningTasks: 3, usedCores: 12, usedMemoryMb: 24_576, scheduledMemoryMb: 24_576, inSlurm: { waitingTasks: 1, waitingCores: 4, accounts: { connected: 2, working: 1 } }, ...over,
   });
 

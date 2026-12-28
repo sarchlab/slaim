@@ -490,9 +490,16 @@ accounts there are personal.
   login node: a user's account belongs to that address.
 - An admin adds it by hand: name, address and port of the login node,
   partition, the most cores that slaim may have there at a time (required),
-  optionally the most memory, work directory, labels, a line of shell that
-  makes Slurm's commands available, and further arguments for `sbatch`. These
-  settings cannot be edited: it is removed and added again.
+  optionally the most memory, work directory, labels, a jump host, a line of
+  shell that makes Slurm's commands available, and further arguments for
+  `sbatch`. These settings cannot be edited: it is removed and added again. All
+  users can read them.
+- **Jump host**: if the head cannot reach the login node directly, it goes
+  through another machine, where it logs in as itself, with its own key and
+  everything that holds for its other logins. The user's key is offered to the
+  login node alone. That there is no way through is told as what it is, not as a
+  fault of the user's account. All partitions at one address are reached in the
+  same way.
 - **Accounts**: each user's tasks run under that user's own account, with their
   own files. For each address a user enters their username there and, if the
   cluster needs it, the Slurm account to charge. The head makes an SSH key pair
@@ -613,7 +620,8 @@ accounts there are personal.
 - Enforcing memory limits where the OS supports it.
 - On Slurm clusters: GPUs (a partition counts none), job arrays, clusters whose
   login and compute nodes share no storage, logins that need a second factor each
-  time, limits per user, and editing a partition's settings.
+  time, jump hosts that want each user's own account, limits per user, and
+  editing a partition's settings.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a

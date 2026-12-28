@@ -152,7 +152,7 @@ describe("the database's schema version", () => {
       ]);
       expect(store.taskHistory(2)).toMatchObject([{ state: "running", reason: "started", bookedMemoryMb: 250 }]);
       // A partition, which has no account of its own, can be added now.
-      const slurm = { partition: "batch", setup: null, sbatchArgs: null, size: null };
+      const slurm = { partition: "batch", jumpHost: null, setup: null, sbatchArgs: null, size: null };
       store.addMachine({ name: "cluster", host: "login", port: null, sshUser: null, slurm, workDir: "slaim", labels: [], capCores: 8, capMemoryMb: null, capGpus: null });
       expect(store.getMachine("cluster")).toMatchObject({ id: 4, sshUser: null, slurm });
       store.deleteMachine("m3");

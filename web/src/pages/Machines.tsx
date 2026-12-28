@@ -13,7 +13,7 @@ import { useQueryParams } from "../useQueryParams.ts";
 
 const ADMIN = "/api/admin/machines";
 
-const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", capCores: "", capMemoryGb: "", capGpus: "", partition: "", setup: "", sbatchArgs: "" };
+const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", capCores: "", capMemoryGb: "", capGpus: "", partition: "", jumpHost: "", setup: "", sbatchArgs: "" };
 type Field = keyof typeof BLANK;
 const optional = (text: string) => text.trim() || undefined;
 const optionalNumber = (text: string) => (text.trim() ? Number(text) : undefined);
@@ -33,7 +33,7 @@ function useMachineForm(slurm: boolean) {
         capCores: optionalNumber(form.capCores),
         capMemoryMb: form.capMemoryGb.trim() ? Number(form.capMemoryGb) * 1024 : undefined,
         capGpus: optionalNumber(form.capGpus),
-        slurm: slurm ? { partition: form.partition.trim(), setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
+        slurm: slurm ? { partition: form.partition.trim(), jumpHost: optional(form.jumpHost), setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
       }),
     success: (m) =>
       m.status === "ready" ? `${m.name} added and ready`
@@ -76,7 +76,8 @@ function AddPartition() {
             {field("workDir", "Work directory", join.data?.workDir)}
             {field("labels", "Labels", "comma separated")}
           </SimpleGrid>
-          <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm" w="100%">
+          <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm" w="100%">
+            {field("jumpHost", "Jump host, if the head cannot reach the login node", "[user@]host[:port]")}
             {field("setup", "Setup line: makes Slurm's commands available", "e.g. . /etc/profile; module load slurm")}
             {field("sbatchArgs", "Further arguments for sbatch", "e.g. --qos=low")}
           </SimpleGrid>

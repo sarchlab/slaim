@@ -218,6 +218,7 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | --- | --- |
 | Name, labels | As of any machine. |
 | Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
+| Jump host | `[user@]host[:port]` of a machine through which the head gets to the login node; only if it cannot reach that directly. |
 | Partition | Its name in Slurm. |
 | Max cores | How many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. |
 | Max memory | The same for memory; may be left empty. |
@@ -225,8 +226,9 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |
 | Further arguments for `sbatch` | E.g. `--qos=low`. They come after slaim's own, so they win over them, e.g. `--time=60`. |
 
-To change them, remove the partition and add it again. Several partitions of a
-cluster are added one by one.
+All users of slaim can read these settings: they must hold no secrets, the setup
+line and the arguments for `sbatch` in particular. To change them, remove the
+partition and add it again. Several partitions of a cluster are added one by one.
 
 **Users connect their accounts** on the Account page, once for each cluster:
 their username there and, if the cluster needs it, the Slurm account that jobs
@@ -247,9 +249,18 @@ The first connection to a login node trusts the host key that it shows, and
 later ones only that key. For these logins slaim uses the user's key and
 nothing else: neither the head's key nor an agent, and also not the head
 account's `~/.ssh/config` nor the extra arguments for `ssh` under Admin > SSH
-defaults, which could bring in other keys. The address must thus be one that
-the head reaches directly. Logins that ask for a second factor each time do
-not work.
+defaults, which could bring in other keys. Logins that ask for a second factor
+each time do not work.
+
+**Through a jump host** the head goes with a login of its own, one for all users.
+It logs in there as on any other machine: with its key, its `~/.ssh/config` and
+the extra arguments, and as the user of the SSH defaults if none is given. An
+admin puts `id_ed25519.pub` from the data directory into that account, which must
+be allowed to forward connections. The users' keys are for the login node behind
+it, and neither host is offered the key that is for the other. If there is no way
+through, the Account page says that the account is not at fault. A jump host that
+wants to see each user's own account does not work. All partitions at one address
+must be reached in the same way.
 
 **What is different** from other machines:
 
@@ -564,7 +575,7 @@ The Admin page, for admins only:
 | Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s) and the one for Slurm clusters (60 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state, of partitions and of accounts that do not work (5), minutes a job waits before the agent is told (60). |
-| SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` call but those under users' own accounts. |
+| SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` login but those to users' own accounts. |
 | Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
 
 The policy agent cannot change these settings, apart from the global note on

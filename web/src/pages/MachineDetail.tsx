@@ -181,10 +181,14 @@ function History({ machine: m }: { machine: Machine }) {
   );
 }
 
-/** What there is to know of a partition besides: Slurm's own limits, and how slaim gives it jobs. */
-function PartitionFacts({ slurm: { partition, setup, sbatchArgs, size: slurmSize }, inSlurm: { accounts } }: { slurm: NonNullable<Machine["slurm"]>; inSlurm: NonNullable<Machine["inSlurm"]> }) {
+/** The account and the address at which slaim logs in; without the account if each user has their own there. */
+const login = ({ user, host, port }: { user: string | null; host: string; port: number | null }) => `${user === null ? "" : `${user}@`}${host}${port ? `:${port}` : ""}`;
+
+/** What there is to know of a partition besides: Slurm's own limits, and how slaim gets to it and gives it jobs. */
+function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size: slurmSize }, inSlurm: { accounts } }: { slurm: NonNullable<Machine["slurm"]>; inSlurm: NonNullable<Machine["inSlurm"]> }) {
   return (
     <>
+      {jumpHost && <Fact label="Jump host" value={login(jumpHost)} />}
       <Fact label="Slurm partition" value={partition} />
       {slurmSize && (
         <>
@@ -260,7 +264,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
             <Fact label="Free disk" value={m.freeDiskMb == null ? "not measured" : size(m.freeDiskMb)} />
             <Fact label="System" value={m.os ? `${m.os} ${m.arch}` : "not probed"} />
             <Fact label="Labels" value={m.labels.join(", ") || "none"} />
-            <Fact label={m.slurm ? "Login node" : "Address"} value={`${m.sshUser === null ? "" : `${m.sshUser}@`}${m.host}${m.port ? `:${m.port}` : ""}`} />
+            <Fact label={m.slurm ? "Login node" : "Address"} value={login({ ...m, user: m.sshUser })} />
             {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} />}
             <Fact label="Work directory" value={`~/${m.workDir}`} />
             <Fact label="Last measured" value={ago(m.measuredAt) || "never"} />

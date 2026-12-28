@@ -1,14 +1,20 @@
 import type { Readable } from "node:stream";
 
-/** How to reach a worker over SSH, and where slaim keeps its files there. */
-export interface Target {
+/** An account on a machine, as ssh is given it. */
+export interface Login {
+  user: string;
   host: string;
   port: number | null;
-  user: string;
+}
+
+/** How to reach a worker over SSH, and where slaim keeps its files there. */
+export interface Target extends Login {
   /** Relative to the SSH user's home. */
   workDir: string;
   /** The private key of a slaim user, if this is their own account: it alone opens it. Without it, the head's key does. */
   keyPath?: string;
+  /** The head's own login on a machine from where that account can be reached, if the head cannot reach it directly. */
+  jumpHost?: Login | null;
   /** Tasks run there as jobs of Slurm, and the machine reached is only the cluster's login node. */
   slurm?: SlurmTarget;
 }
@@ -115,7 +121,7 @@ export interface PollResult {
  * the account and the host, so that neither the refusal of a jump host nor
  * anything that is said on the machine itself passes for it.
  */
-export const isRefused = ({ user, host }: Pick<Target, "user" | "host">, said: string): boolean => said.includes(`${user}@${host.toLowerCase()}: Permission denied (`);
+export const isRefused = ({ user, host }: Pick<Login, "user" | "host">, said: string): boolean => said.includes(`${user}@${host.toLowerCase()}: Permission denied (`);
 
 /** A partition cannot be used, whoever asks. Without what ssh says: everybody may read it. */
 export class PartitionError extends Error {}

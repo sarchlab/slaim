@@ -158,11 +158,12 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
     { user: "alice", address: "login:22", username: "ada", account: "lab-1", error: null, checkedAt: Date.now() },
     { user: "bob", address: "login:22", username: "bob", account: null, error: "Permission denied (publickey).", checkedAt: Date.now() },
   ];
-  serveMachines([partition({ slurm: { ...partition().slurm!, setup: "module load slurm" } })], { "GET /api/admin/machines/cluster/accounts": () => json(accounts) });
+  serveMachines([partition({ slurm: { ...partition().slurm!, jumpHost: { user: "slaim", host: "gate", port: 2222 }, setup: "module load slurm" } })], { "GET /api/admin/machines/cluster/accounts": () => json(accounts) });
   const { unmount } = renderApp(page(false, "cluster"), "/machines/cluster");
   expect((await fact("Cores")).textContent).toBe("12 / 64 scheduled8 running");
   expect((await fact("Running tasks")).textContent).toBe("3, 1 of them waiting in Slurm");
   expect((await fact("Login node")).textContent).toBe("login");
+  expect((await fact("Jump host")).textContent).toBe("slaim@gate:2222");
   expect((await fact("Slurm partition")).textContent).toBe("batch");
   expect((await fact("Nodes")).textContent).toBe("5 of 40 idle");
   expect((await fact("Largest task")).textContent).toBe("32 cores, 256.0 GB");

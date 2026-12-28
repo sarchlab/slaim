@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
-import { addressKey, type PartitionSize } from "./executor/types.ts";
+import { addressKey, type Login, type PartitionSize } from "./executor/types.ts";
 import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/events.ts";
 import { nextDue, type Repeat } from "./recurrence.ts";
 import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
@@ -376,6 +376,8 @@ export interface Token {
 export interface Partition {
   /** Its name in Slurm. */
   partition: string;
+  /** The login on another machine through which the head gets to the login node; null if it needs none. */
+  jumpHost: Login | null;
   /** A line of shell that makes Slurm's commands available; null if none is needed. */
   setup: string | null;
   /** Further arguments for `sbatch`; null for none. */

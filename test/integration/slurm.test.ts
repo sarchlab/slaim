@@ -25,11 +25,17 @@ const docker = async (...args: string[]) => (await run("docker", args)).stdout.t
 describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
   const dataDir = mkdtempSync("/tmp/slaim-it-");
   const network = `slaim-slurm-${process.pid}`;
-  /** The hosts of slurm.conf: `head`, where users log in and jobs run, and `apart`, a node with home directories of its own. */
+  /**
+   * The hosts of slurm.conf: `head`, where users log in and jobs run, and
+   * `apart`, a node with home directories of its own. From `apart` one gets to
+   * `head` by that name, which nobody knows outside of the containers' network.
+   */
   const containers = new Map<string, string>();
   const tokens = new Map<string, string>();
   let slaim: Slaim;
   let address: string;
+  /** Of `apart`. */
+  let gate: string;
 
   async function api(user: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
     if (!tokens.has(user)) {
@@ -49,21 +55,23 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     }
   }
 
-  /** Runs a script on the login node, as root. */
+  /** Run a script as root, on the login node or on the other host. */
   const onHead = (script: string) => docker("exec", containers.get("head")!, "sh", "-c", script);
+  const onApart = (script: string) => docker("exec", containers.get("apart")!, "sh", "-c", script);
+  /** Of an address `host:port`. */
+  const place = (address: string) => ({ host: address.split(":")[0]!, port: Number(address.split(":")[1]) });
 
   /** Adds a partition as a machine. The setup line is as noisy as those of real sites are, and would eat what comes on stdin. */
-  async function addPartition(name: string, partition: string, setup = "echo welcome; cat") {
-    const [host, port] = address.split(":");
-    const res = await api("admin", "POST", "/api/admin/machines", { name, host, port: Number(port), capCores: 64, slurm: { partition, setup } });
+  async function addPartition(name: string, partition: string, setup = "echo welcome; cat", at = address, jumpHost?: string) {
+    const res = await api("admin", "POST", "/api/admin/machines", { name, ...place(at), capCores: 64, slurm: { partition, setup, jumpHost } });
     expect(res.status).toBe(201);
     return res.body;
   }
 
   /** What `user` is told of an account: whether it works on a partition, or why not. */
   const access = async (user: string, machine = "batch") =>
-    (await api(user, "GET", "/api/slurm")).body.clusters[0].partitions.find((p: any) => p.machine === machine);
-  const connect = async (user: string, username: string) => (await api(user, "PUT", `/api/slurm/${address}`, { username })).body;
+    (await api(user, "GET", "/api/slurm")).body.clusters.flatMap((c: any) => c.partitions).find((p: any) => p.machine === machine);
+  const connect = async (user: string, username: string, at = address) => (await api(user, "PUT", `/api/slurm/${at}`, { username })).body;
   /** Puts the key that slaim shows a user into an account on the cluster. */
   async function installKey(user: string, username: string) {
     const { publicKey } = (await api(user, "GET", "/api/slurm")).body;
@@ -98,16 +106,16 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await docker("build", "-q", "-t", IMAGE, join(import.meta.dirname, "slurm"));
     await docker("network", "create", network);
     for (const host of ["head", "apart"]) {
-      containers.set(host, await docker("run", "-d", "--rm", "--network", network, "--hostname", host, "--network-alias", host, ...(host === "head" ? ["-p", "127.0.0.1::22"] : []), IMAGE));
+      containers.set(host, await docker("run", "-d", "--rm", "--network", network, "--hostname", host, "--network-alias", host, "-p", "127.0.0.1::22", IMAGE));
     }
-    address = (await docker("port", containers.get("head")!, "22")).split("\n")[0]!;
+    [address, gate] = await Promise.all(["head", "apart"].map(async (host) => (await docker("port", containers.get(host)!, "22")).split("\n")[0]!)) as [string, string];
     await vi.waitFor(async () => expect(await onHead("sinfo --noheader --format=%T | sort -u")).toBe("idle"), { timeout: 60_000, interval: 500 });
 
     const { keyPath, publicKey } = ensureHeadKey(dataDir);
     const executor = new SshExecutor({ keyPath, hostKeysDir: join(dataDir, "host_keys"), slurmGraceSeconds: 2 });
     // As the first connection would find it, which would leave it in the known hosts of whoever runs the tests.
-    const [host, port] = address.split(":");
-    executor.trustHostKey({ host: host!, port: Number(port) }, (await onHead("cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub")).trim());
+    const hostKey = (await onHead("cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub")).trim(); // of the image, so of both
+    for (const at of [address, gate, "head:22"]) executor.trustHostKey(place(at), hostKey);
     slaim = createSlaim(parseConfig({ auth: { admins: ["admin"], devMode: true } }), { dataDir, executor, headPublicKey: publicKey });
     slaim.settings.update("monitor", { pollIntervalSeconds: 0.5, slurmPollSeconds: 1, unreachableAfterPolls: 2, reprobeMinutes: 0.05 }, "admin");
     for (const user of ["alice", "bob"]) slaim.store.upsertUser(user, false);
@@ -234,5 +242,28 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(await lastReason(taskId)).toBe("start_failed");
     expect(await access("alice", "elsewhere")).toMatchObject({ works: false, error: expect.stringContaining("the compute nodes do not see the work directory") });
     expect(await access("alice")).toMatchObject({ works: true, error: null });
+  });
+
+  it("reaches a login node through a jump host, where the head logs in, and the user only behind it", async () => {
+    await addPartition("behind", "batch", undefined, "head:22", `gate@${gate}`);
+    // alice's key opens the account on the jump host, and is not offered there.
+    const { publicKey } = (await api("alice", "GET", "/api/slurm")).body;
+    const authorize = (key: string) => onApart(`install -d -m 700 -o gate -g gate /home/gate/.ssh && echo '${key}' > /home/gate/.ssh/authorized_keys && chown gate: /home/gate/.ssh/authorized_keys`);
+    await authorize(publicKey);
+    await connect("alice", "alice", "head:22");
+    expect(await access("alice", "behind")).toMatchObject({
+      works: false, error: expect.stringMatching(/^the head does not get through the jump host 127\.0\.0\.1 to head, .* gate@127\.0\.0\.1: Permission denied \(/),
+    });
+
+    await authorize(ensureHeadKey(dataDir).publicKey);
+    await api("alice", "POST", "/api/slurm/head:22/check");
+    expect(await access("alice", "behind")).toMatchObject({ works: true, error: null });
+    // The head's key opens this account too, and is not offered there either.
+    await connect("bob", "alice", "head:22");
+    expect(await access("bob", "behind")).toMatchObject({ works: false, error: expect.stringMatching(/^command on head failed .* alice@head: Permission denied \(/) });
+
+    const taskId = await start("alice", "behind", 'echo "$(whoami) at $(hostname)"');
+    expect(await waitFor(taskId, finished)).toMatchObject({ state: "succeeded", machine: "behind" });
+    expect(await stdout(taskId)).toBe("alice at head\n");
   });
 });

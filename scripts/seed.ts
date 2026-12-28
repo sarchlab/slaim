@@ -558,7 +558,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         for (const { name, partition, capCores, size } of PARTITIONS) {
           store.addMachine({
             name, host: LOGIN_NODE, port: null, sshUser: null, workDir: "slaim", labels: ["slurm"], capCores, capMemoryMb: null, capGpus: null,
-            slurm: { partition, setup: ". /etc/profile; module load slurm", sbatchArgs: null, size },
+            slurm: { partition, jumpHost: { user: "slaim", host: "gate.slurm.example", port: null }, setup: ". /etc/profile; module load slurm", sbatchArgs: null, size },
           });
           const [node] = size.largestNodes;
           store.updateMachine(name, {

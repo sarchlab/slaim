@@ -55,10 +55,30 @@ describe("adding a partition of a Slurm cluster", () => {
     await refused({ slurm: { partition: "a b" } }, /not a partition's name/);
     await refused({ slurm: { partition: "batch", setup: "one\ntwo" } }, /a single line/);
     await refused({ slurm: {} }, /partition/);
+    for (const jumpHost of ["-oProxyCommand=x", "a b", "$(id)", "me@-gate", "-l@gate", "gate:", "gate:22:22", "fe80::1", "a@b@gate", ""]) {
+      await refused({ slurm: { partition: "batch", jumpHost } }, /not of the form \[user@\]host\[:port\]/);
+    }
     const slurm = { partition: "batch", setup: ". /etc/profile; module load slurm", sbatchArgs: "--qos=low" };
     const { status, body } = await add(c, "cluster", "batch", { slurm });
     expect(status).toBe(201);
-    expect(body).toMatchObject({ sshUser: null, slurm: { ...slurm, size: null }, capCores: 8, status: "unprobed", error: null, inSlurm: { accounts: { connected: 0, working: 0 } } });
+    expect(body).toMatchObject({ sshUser: null, slurm: { ...slurm, jumpHost: null, size: null }, capCores: 8, status: "unprobed", error: null, inSlurm: { accounts: { connected: 0, working: 0 } } });
+  });
+
+  it("goes through a jump host if it has one, the same for all partitions at one address", async () => {
+    const c = testCluster();
+    c.executor.addCluster("login", { batch: {}, other: {} });
+    const added = async (name: string, jumpHost?: string, extra = {}) => (await add(c, name, "batch", { slurm: { partition: "batch", jumpHost }, ...extra })).body;
+    expect((await added("p1", "gate")).slurm.jumpHost).toEqual({ user: "slaim", host: "gate", port: null });
+    expect((await added("p2", "slaim@gate")).name).toBe("p2");
+    for (const other of [undefined, "me@gate", "gate:2222", "gate2"]) {
+      expect((await added("p3", other)).error).toBe("for p1, slaim reaches login:22 through slaim@gate:22: it must be the same for all partitions at one address");
+    }
+    // Another port is another address.
+    expect((await added("p4", "me.too@[fe80::1]:2222", { port: 2222 })).slurm.jumpHost).toEqual({ user: "me.too", host: "fe80::1", port: 2222 });
+
+    const target = vi.spyOn(c.executor, "checkAccess");
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
+    expect(target.mock.calls[0]![0]).toMatchObject({ user: "ada", host: "login", keyPath: keyOf(c, "alice"), jumpHost: { user: "slaim", host: "gate", port: null } });
   });
 
   it("waits, which is no failure, until somebody has an account there that works", async () => {
