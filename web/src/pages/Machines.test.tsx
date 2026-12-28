@@ -216,8 +216,8 @@ test("machines over SSH and Slurm partitions stand in sections of their own, onc
   const section = (title: string) => within(screen.getByRole("heading", { name: title }).closest("section")!);
   expect(section("Machines over SSH").getByText("measured")).toBeTruthy();
   expect(section("Machines over SSH").queryByText(/Slurm/)).toBeNull();
-  expect(section("Slurm partitions").getByText("those running; below, all cores taken")).toBeTruthy();
-  expect(section("Slurm partitions").getByText("full height is slaim's limit; below, the whole partition")).toBeTruthy();
+  expect(section("Slurm partitions").getByText("of these, running")).toBeTruthy();
+  expect(section("Slurm partitions").getByText("second chart: cores taken by everybody, of the whole partition")).toBeTruthy();
   expect(section("Slurm partitions").getByText(/Slurm ends those that use more memory/)).toBeTruthy();
 
   // A kind of which nothing matches is left out; the other keeps its heading.

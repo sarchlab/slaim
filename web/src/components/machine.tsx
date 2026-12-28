@@ -3,7 +3,7 @@ import { withQuery } from "../api/client.ts";
 import { SAMPLE_MS, useApiQuery } from "../api/hooks.ts";
 import type { Machine, MachineHistory, MachineUse } from "../api/types.ts";
 import { cores, count, memory, memoryShare, num, plural } from "../format.ts";
-import type { CapacityData } from "./charts.tsx";
+import { CapacityKey, type CapacityData } from "./charts.tsx";
 
 export const MACHINES = "/api/machines";
 /** What a change of a machine makes stale: its state shows on the Cluster page, in the job lists and in the task lists. */
@@ -40,6 +40,14 @@ export function expectedStarts(m: Machine): { hour: number; longest: number | nu
   const size = statusOf(m) === "ready" ? m.slurm?.size : null;
   return size?.hourStartsAt == null ? null : { hour: size.hourStartsAt, longest: size.longestStartsAt };
 }
+
+/** What the marks on a partition's two charts are (`chartsOf`). */
+export const PartitionKey = () => (
+  <>
+    <CapacityKey line="slaim's cores" area="of these, running" />
+    <span className="muted">second chart: cores taken by everybody, of the whole partition</span>
+  </>
+);
 
 /** The use of all machines over the last `hours`, or of one. Read a little more often than it is sampled, so that the latest sample is never two intervals old, which would look like a gap. */
 export const useMachineHistory = (hours: number, machine?: string) => useApiQuery<MachineHistory>(withQuery(`${MACHINES}/history`, { hours, machine }), { poll: 0.8 * SAMPLE_MS });

@@ -56,7 +56,7 @@ const machineOf = (task: Task): string => {
 /** Slurm's words for why a task waits there, those that most tasks get. */
 const REASONS: Record<string, string> = {
   Priority: "others are ahead of it",
-  Resources: "it is first in line, but not enough is free",
+  Resources: "what it needs is not free now",
 };
 
 function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {

@@ -9,7 +9,7 @@ import { Fact, Notice, Page, QueryError, Section, StateChip } from "../component
 import { CapacityChart, CapacityKey } from "../components/charts.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { SegmentBar } from "../components/marks.tsx";
 import { AccessState } from "../components/SlurmAccounts.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
@@ -173,7 +173,7 @@ function History({ machine: m }: { machine: Machine }) {
   return (
     <Section title={`Last ${HOURS} hours`}>
       {history.error && <Notice tone="warning" title="Could not load the history">{history.error.message}</Notice>}
-      <div className="keys" style={{ margin: 0 }}>{m.slurm ? <CapacityKey line="slaim's cores" area="those running; below, all cores taken" /> : <CapacityKey />}</div>
+      <div className="keys" style={{ margin: 0 }}>{m.slurm ? <PartitionKey /> : <CapacityKey />}</div>
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl">
         {chartsOf(m, history.data, HOURS).map(({ data, label, format, read }) => <CapacityChart key={label} {...data} label={label} format={format} read={read} />)}
       </SimpleGrid>

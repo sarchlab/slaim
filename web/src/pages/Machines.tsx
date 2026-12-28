@@ -7,7 +7,7 @@ import type { JoinInfo, Machine, MachineHistory, MemoryGroup, User } from "../ap
 import { CopyBlock, Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { CapacityKey, CapacityPlot } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, machinePath, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { by, cores, count, memory, num, plural, size, sizeRange, type SizeRange } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
@@ -188,8 +188,7 @@ const KINDS = [
   {
     title: "Machines over SSH",
     slurm: false,
-    marks: <CapacityKey />,
-    height: "full height is the capacity slaim may use",
+    marks: <><CapacityKey /><span className="muted">full height is the capacity slaim may use</span></>,
     about: `Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
       The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
       A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
@@ -198,8 +197,7 @@ const KINDS = [
   {
     title: "Slurm partitions",
     slurm: true,
-    marks: <CapacityKey line="slaim's cores" area="those running; below, all cores taken" />,
-    height: "full height is slaim's limit; below, the whole partition",
+    marks: <PartitionKey />,
     about: `“Starts” is when Slurm expects to start a new small task of up to an hour; usually it is sooner.
       Tasks go to Slurm from the partition's queue, in its order as they fit, and none while it is draining.
       Slurm ends those that use more memory than was booked if the cluster enforces it.`,
@@ -207,12 +205,11 @@ const KINDS = [
 ];
 
 /** The tiles of machines of one kind, between what the marks on them are and how such machines work. */
-const Tiles = ({ machines, history, marks, height, about }: { machines: Machine[]; history: MachineHistory | undefined; marks: ReactNode; height: string; about: string }) => (
+const Tiles = ({ machines, history, marks, about }: { machines: Machine[]; history: MachineHistory | undefined; marks: ReactNode; about: string }) => (
   <div>
     <div className="keys" style={{ margin: "0 0 14px" }}>
       <span className="muted">Last {HOURS} hours</span>
       {marks}
-      <span className="muted">{height}</span>
     </div>
     <div className="tiles">
       {machines.map((m) => <Tile key={m.id} machine={m} history={history} />)}

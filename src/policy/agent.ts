@@ -113,9 +113,9 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   they asked for (askedMinutes), how long they waited (waitedMinutes), and how long that was expected to
   take when they were handed over. Where the wait is long, prefer other machines for what is urgent.
 - query_machine, query_job and query_task tell what Slurm says of tasks that wait there: why
-  (slurmReason, e.g. Priority: others are ahead; Resources: first in line, not enough is free), and
-  within how many minutes it expects to start them, usually too late as well. If tasks have waited long
-  in Slurm, look whether another machine would start them sooner: then take them back (dequeue with
+  (slurmReason, e.g. Priority: others are ahead; Resources: what it needs is not free now), and within
+  how many minutes it expects to start them, usually too late as well. If tasks have waited long in
+  Slurm, look whether another machine would start them sooner: then take them back (dequeue with
   waitingInSlurm) and place them there. Otherwise leave them: they would lose their place in Slurm's
   queue.
 - Slurm ends a task that uses more memory than its booking (memory_limit) if the cluster enforces it:
