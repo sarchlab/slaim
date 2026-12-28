@@ -17,8 +17,8 @@ const other = "users/alice/jobs/3/8-0";
  * they were called with, and say what the test has them say. The real Slurm is
  * for the integration tests.
  */
-function cluster(slurm: Partial<SlurmTarget> = {}) {
-  const executor = new LocalExecutor({ slurmGraceSeconds: 60 });
+function cluster(slurm: Partial<SlurmTarget> = {}, timeoutMs?: number) {
+  const executor = new LocalExecutor({ slurmGraceSeconds: 60, timeoutMs });
   const bin = tempDir();
   const command = (name: string, script: string) => {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
@@ -481,6 +481,59 @@ describe("asking Slurm about tasks", () => {
     await c.start();
     c.command("squeue", "echo 'Unable to contact slurm controller' >&2; exit 1");
     await expect(c.poll([attempt])).rejects.toThrow("Unable to contact slurm controller");
+  });
+
+  it("fails if the list cannot be read to its end, which is not to pass for no jobs either", async () => {
+    const c = cluster();
+    await c.start();
+    c.queue([attempt, "RUNNING"], [other, "RUNNING"]);
+    for (const read of ["", "RUNNING|1:00|N/A|None\\n", "RUNNING|1:00|N/A|None\\nRUNN"]) {
+      // It works where the script looks at the environment.
+      c.command("awk", `[ "$1" != -F= ] || exec /usr/bin/awk "$@"; printf '${read}'; exit 1`);
+      await expect(c.poll([attempt, other])).rejects.toThrow("exit 1");
+      await expect(c.poll([other], [attempt])).rejects.toThrow("exit 1");
+    }
+    expect(c.has(".slaim/ended", other)).toBe(false);
+  });
+
+  it("finds each task's own job, whatever else is listed, and in whatever order", async () => {
+    const c = cluster();
+    c.target.workDir = "sl.im";
+    const [first, tenth, missing, killed] = ["7-1", "7-10", "9-0", "5-0"].map((t) => `users/a.b-c/jobs/3/${t}`) as [string, string, string, string];
+    const reason = "  a\\tb | $1 & %s |";
+    const list = [
+      "a job of the user's own|RUNNING|1:00|N/A|None",
+      "|RUNNING|1:00|N/A|None",
+      "",
+      `slxim/${missing}|RUNNING|1:00|N/A|None`, // which the name would match as a pattern
+      `my sl.im/${missing}|RUNNING|1:00|N/A|None`,
+      `sl.im/${missing}/x|RUNNING|1:00|N/A|None`,
+      `sl.im/${tenth}|RUNNING|0:10|N/A|None`,
+      `sl.im/${killed}|COMPLETED|0:05|N/A|None`,
+      `sl.im/${first}|PENDING|0:00|N/A|${reason}`,
+      `sl.im/${first}|FAILED|0:01|N/A|None`, // of two with the same name the first counts
+    ];
+    writeFileSync(join(c.executor.home, "list"), `${list.join("\n")}\n`);
+    c.command("squeue", 'cat "$HOME/list"');
+    // One that is to be killed may still be watched.
+    const { tasks, undelivered } = await c.poll([first, missing, killed, tenth], [missing, killed, tenth]);
+    expect(tasks.get(first)).toMatchObject({ state: "waiting", reason });
+    expect(tasks.get(tenth)).toMatchObject({ state: "running", ranMs: 10_000 });
+    expect([tasks.size, undelivered]).toEqual([2, []]);
+    const ended = (dir: string) => readFileSync(join(c.executor.home, "sl.im", dir, ".slaim/ended"), "utf8");
+    expect([missing, killed].map(ended)).toEqual(["-|-\n", "COMPLETED|0:05\n"]);
+    expect(c.calls()).toEqual([expect.stringContaining(`[--name=sl.im/${tenth}]`)]);
+  });
+
+  // A search of the whole list for each task takes minutes here, and a poll that is not done in time says nothing at all.
+  it("is done soon also if there are many tasks and a long list", { timeout: 40_000 }, async () => {
+    const c = cluster({}, 30_000);
+    const dirs = Array.from({ length: 2000 }, (_, i) => `users/alice/jobs/${i % 7}/${i}-0`);
+    const [watched, killed] = [dirs.filter((_, i) => i % 10 === 0), dirs.filter((_, i) => i % 10 === 5)];
+    c.queue(...dirs.map((dir, i): [string, string] => [dir, killed.includes(dir) ? "COMPLETED" : i % 20 ? "RUNNING" : "PENDING"]).reverse());
+    const { tasks, undelivered } = await c.poll(watched, killed);
+    expect([...tasks].map(([dir, { state }]) => [dir, state])).toEqual(watched.map((dir, i) => [dir, i % 2 ? "running" : "waiting"]));
+    expect([undelivered, c.calls()]).toEqual([[], []]);
   });
 
   it("waits a while for the exit code of a job that is over, as other nodes may see a new file late", async () => {
