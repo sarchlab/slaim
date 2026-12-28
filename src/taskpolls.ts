@@ -79,11 +79,13 @@ export class TaskPolls {
     // A partition is not measured.
     if (load1 !== null) this.store.updateMachine(machine.name, { load1, freeMemoryMb, freeDiskMb, measuredAt: issuedAt });
     const running: Answer["running"] = [];
+    const unreached = new Set(result.unreached);
     for (const before of watched) {
       const status = result.tasks.get(dirOf(before));
       // The task may have been cancelled or lost while the poll was under way.
       const task = this.store.getTask(before.id)!;
       if (task.state !== "running" || task.attempt !== before.attempt) continue;
+      if (unreached.has(dirOf(before))) continue;
       if (!status) {
         // Nothing can be said of it yet, not even that it still waits in Slurm.
         this.store.recordSlurmWait(task.id, null);

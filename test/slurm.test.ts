@@ -512,6 +512,32 @@ describe("tasks on a partition", () => {
     expect(await task(c, 2)).toMatchObject({ state: "running" });
   });
 
+  it("stay as they are if a poll has no time for them, and come first in the next ones, so that each has its turn", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(5));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const dirs = [1, 2, 3, 4, 5].map((id) => dir(`${id}-0`));
+    c.executor.task(dirs[4]!)!.status = { state: "waiting", peakMemoryMb: null, reason: "Priority" };
+    await pass(c, MINUTE);
+    const poll = c.executor.poll.bind(c.executor);
+    const asked: string[] = [];
+    // It gets to two of them each time, but for the third time, when there is no answer at all.
+    vi.spyOn(c.executor, "poll").mockImplementation(async (target, watch, kill) => {
+      asked.push(watch.map((d) => dirs.indexOf(d) + 1).join(" "));
+      if (asked.length === 3) throw new Error("ssh to login timed out");
+      return { ...(await poll(target, watch.slice(0, 2), kill)), unreached: watch.slice(2) };
+    });
+    c.executor.finish(dirs[4]!, 0);
+    await pass(c, MINUTE);
+    expect(await task(c, 5)).toMatchObject({ state: "running", waitsInSlurm: true, slurmReason: "Priority" });
+    for (let i = 0; i < 4; i++) await pass(c, MINUTE);
+    expect(asked).toEqual(["1 2 3 4 5", "3 4 5 1 2", "5 1 2 3 4", "5 1 2 3 4", "2 3 4 1"]);
+    expect(await task(c, 5)).toMatchObject({ state: "succeeded", attempt: 0 });
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
+  });
+
   it("keep a kill of which nobody can be sure yet, and are not asked about any more often for it", async () => {
     const c = await withPartition();
     await connect(c, "alice");

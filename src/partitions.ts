@@ -3,7 +3,7 @@ import { ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, ty
 import { PartitionError, addressKey, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
 import type { PolicyEvent } from "./policy/events.ts";
-import { DIRECTORY_NOT_SEEN, type TaskPolls } from "./taskpolls.ts";
+import { DIRECTORY_NOT_SEEN, dirOf, type TaskPolls } from "./taskpolls.ts";
 
 /**
  * Whether what is wrong with an account is that it did not take the user's
@@ -27,8 +27,8 @@ const keyIsRefused = ({ host }: Machine, { username: user }: SlurmAccount, error
  * on without its login node, so no task is lost by that.
  */
 export class Partitions {
-  /** When a user's tasks on a partition were last asked about, how often in a row without an answer, and which kills are left from then; by `keyOf`. */
-  private polled = new Map<string, { at: number; failures: number; undelivered: string[] }>();
+  /** When a user's tasks on a partition were last asked about, how often in a row without an answer, and which tasks and kills are left from then; by `keyOf`. */
+  private polled = new Map<string, { at: number; failures: number; unreached: string[]; undelivered: string[] }>();
   /** The first two of what the partition is, by machine id. */
   private probed = new Map<number, { at: number; failures: number }>();
   /** What is being done, by what it is: nothing is begun again before it is over. */
@@ -112,19 +112,24 @@ export class Partitions {
     const access = this.access(machine, user);
     if (!access || keyIsRefused(machine, access, access.error)) return false;
     const key = keyOf(machine, user);
-    const { at, failures, undelivered } = this.polled.get(key) ?? { at: 0, failures: 0, undelivered: [] };
+    const last = this.polled.get(key) ?? { at: 0, failures: 0, unreached: [], undelivered: [] };
     const now = Date.now();
-    if (now - at < this.pollMs() && (failures > 0 || business.kills.every((dir) => undelivered.includes(dir)))) return false;
-    this.polled.set(key, { at: now, failures, undelivered });
+    if (now - last.at < this.pollMs() && (last.failures > 0 || business.kills.every((dir) => last.undelivered.includes(dir)))) return false;
+    this.polled.set(key, { ...last, at: now });
+    // First those that the last poll did not get to, in its order: so each has its turn, however slow the cluster is.
+    const place = new Map(last.unreached.map((dir, i) => [dir, i]));
+    const rank = (dir: string) => place.get(dir) ?? place.size;
+    business.watched.sort((a, b) => rank(dirOf(a)) - rank(dirOf(b)));
     const answer = await this.taskPolls.send(machine, this.target(machine, user), business, () => this.store.isRegistered(machine));
     if (!answer) return false;
     if (!("error" in answer)) {
-      this.polled.set(key, { at: now, failures: 0, undelivered: answer.result.undelivered ?? [] });
+      const { unreached = [], undelivered = [] } = answer.result;
+      this.polled.set(key, { at: now, failures: 0, unreached, undelivered });
       return true;
     }
     // Read anew: a check may have succeeded meanwhile.
     const inARow = (this.polled.get(key)?.failures ?? 0) + 1;
-    this.polled.set(key, { at: now, failures: inARow, undelivered });
+    this.polled.set(key, { ...last, at: now, failures: inARow });
     // Their tasks go on there; only no more of them start.
     if (inARow >= this.options().unreachableAfterPolls && this.store.hasSlurmAccess(machine, user)) this.store.setSlurmAccess(machine, user, answer.error.message);
     return false;
