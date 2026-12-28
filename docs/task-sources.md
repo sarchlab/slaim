@@ -28,8 +28,8 @@ Four words are used all the time:
 - A **job** puts runs together that belong together: they have the same files,
   such as the program, and people see them as one thing in slaim.
 - A **lease** is the time for which you promise a run to slaim. slaim keeps renewing
-  it while it has the run. When a lease is over, you may give the work out again, as
-  a new run. Until you do, the run is still slaim's.
+  it while it has the run. When a lease is over, you may mark the run as lost, and give
+  the work out again as a new run. Until you mark it, the run is still slaim's.
 - A **task** is what you call your own piece of work. slaim knows nothing of it.
   One task has one run if all goes well, and more if some fail.
 
@@ -252,7 +252,7 @@ another token or checks it, to see whether address and token are right, and afte
 report that got no answer. Answer as always: `{ "gone": [] }`.
 
 The answer has one field, `gone`, which is required: a list of the ids of those runs
-that are not slaim's any more, because you gave the work out again, because you do not
+that are not slaim's any more, because you have marked them as lost, because you do not
 want them any more, or because you do not know them. slaim cancels them and does not
 report them. This is also how you cancel a run.
 
@@ -260,11 +260,11 @@ If a call fails, slaim asks again after 1 minute, then 2, 4, and then every 5
 minutes. So your service can be away for half an hour before the first lease is over.
 
 **When a lease is over**, slaim goes on with the run all the same: only `gone` ends it.
-If your service was away for an hour, the work of that hour need not be lost. Until you
-have given the work out again, take a late renewal like any other, and a late report,
-too. slaim does its part: after an interruption, on whichever side, it renews what it has
-before it asks for more work. So you can wait for the next `claim` to look for runs
-whose lease is over.
+If your service was away for an hour, the work of that hour need not be lost. The run is
+slaim's until you mark it as lost, and the place to do that is the beginning of `claim`.
+Until then, take a late renewal like any other, and a late report, too. slaim does its
+part: after an interruption, on whichever side, it renews what it has before it asks
+for more work.
 
 ### report: this is what came of it
 
@@ -309,7 +309,7 @@ What slaim does with your answer:
 | Status | |
 | --- | --- |
 | 200 to 299 | Done. The body does not matter. |
-| 409 or 410 | The run is not slaim's any more. It forgets it. The body does not matter. |
+| 409 or 410 | The run is not slaim's any more, as you have marked it as lost or do not want it. slaim forgets it. The body does not matter. |
 | any other | It reports this run again after 1 minute, then 2, 4, 8, and then every 15 minutes, for as long as it takes. |
 | no answer | It calls `renew` with no runs. If you answer that, it takes the failure to be about this run, e.g. a report too large for your host, and does as in the line above. If not, it reports all runs that have ended again, after 1 minute, then 2, 4, and then every 5 minutes. |
 
@@ -327,12 +327,13 @@ What slaim does with your answer:
    a query that is safe.
 4. **Never use a run id again.** slaim takes each id once and ignores it from then
    on.
-5. **Give up on lost runs.** When a lease is over, mark the run as lost, and give the
-   task out as a new run. Do so at the beginning of each `claim`, and not earlier:
-   until then, slaim may still come back with the run, as said under
-   [renew](#renew-these-are-still-mine).
-6. **Then say so.** If slaim still comes with a run that you have given up, name it in
-   `gone`, and answer its report with 409.
+5. **Give up on lost runs.** At the beginning of each `claim`, mark all runs as lost
+   whose lease is over. Their tasks can then be given out as new runs, by this claim or
+   a later one. Do not mark them earlier: until then, slaim may still come back with
+   them, as said under [renew](#renew-these-are-still-mine).
+6. **Then say so.** If slaim still comes with a run that you have marked as lost, name it
+   in `gone`, and answer its report with 409, also if its task was not given out again
+   yet.
 7. **Limit the tries.** A run that always fails would come back for ever. Count
    the runs of a task and stop after, say, three. After `cancelled`, do not try
    again at all: somebody wanted it to stop.

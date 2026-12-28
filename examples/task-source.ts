@@ -96,7 +96,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
   }
 
   const calls = {
-    /** Gives out open tasks, each as a new run. */
+    /** Gives out open tasks, each as a new run. Before that, it marks the runs as lost whose lease is over: only from then on they are not slaim's any more. */
     claim({ max, leaseSeconds }: { max: number; leaseSeconds: number }) {
       const now = Date.now();
       const lost = db.prepare("UPDATE run SET state = 'lost' WHERE state = 'claimed' AND leaseUntil < ? RETURNING task").all(now) as { task: number }[];
@@ -111,7 +111,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
       return { status: 200, body: { jobs: Object.fromEntries(runs.map(({ job }) => [job, jobs[job]])), runs } };
     },
 
-    /** Keeps runs for slaim, and names those that are not slaim's any more. One whose lease is over is still slaim's, as long as `claim` has not given it up: why throw its work away? */
+    /** Keeps runs for slaim, and names those that are not slaim's any more. One whose lease is over is still slaim's, as long as `claim` has not marked it as lost: why throw its work away? */
     renew({ leaseSeconds, runs }: { leaseSeconds: number; runs: { id: string }[] }) {
       const keep = db.prepare("UPDATE run SET leaseUntil = ? WHERE id = ? AND state = 'claimed'");
       const gone = runs.filter(({ id }) => keep.run(Date.now() + leaseSeconds * 1000, id).changes === 0).map(({ id }) => id);
