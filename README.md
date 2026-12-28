@@ -153,6 +153,13 @@ later, use "SSH settings" on the machine's page. That works only while the machi
 idle: drain it and wait for its tasks. The machine is then probed with the new
 values; files of earlier tasks stay where they were written.
 
+How much slaim may use of a machine can be changed at any time, with "Limits" on
+the machine's page (`PUT /api/admin/machines/<name>/limits` with `capCores`,
+`capMemoryMb` and `capGpus`, each a number, or null for all there is). It counts
+at once, and the policy agent is told. A lower limit stops nothing: running tasks
+go on, and new ones start once there is room below it. Pending tasks that are too
+large for it go back to the global queue.
+
 The head uses the system `ssh`, so host aliases from the head account's
 `~/.ssh/config` and Tailscale names work as machine addresses.
 
@@ -227,8 +234,10 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: slaim looks for its jobs only in the cluster that the login node belongs to or that the setup line chooses, and would take them for lost. |
 
 All users of slaim can read these settings: they must hold no secrets, the setup
-line and the arguments for `sbatch` in particular. To change them, remove the
-partition and add it again. Several partitions of a cluster are added one by one.
+line and the arguments for `sbatch` in particular. Max cores and max memory can be
+changed at any time, with "Limits" on the partition's page; to change the others,
+remove the partition and add it again. Several partitions of a cluster are added
+one by one.
 
 **Users connect their accounts** on the Account page, once for each cluster:
 their username there and, if the cluster needs it, the Slurm account that jobs
@@ -400,7 +409,7 @@ run starts depends on what happened:
 | | What happened | The next run starts |
 | --- | --- | --- |
 | At once | A new job, the start of a held one, a new session, a message, the end of a session, a global note or a machine's note changed by an admin, a wake-up | at once, or right after the present run |
-| Soon | A machine's queue ran empty while tasks wait in the global queue; a machine's status changed; tasks were lost, or came back to their queue instead of starting; a job waited long in machines' queues; tasks were added to an open job while the queue of a machine is empty | one minute after the last run began, at the earliest |
+| Soon | A machine's queue ran empty while tasks wait in the global queue; a machine's status or limits changed; tasks were lost, or came back to their queue instead of starting; a job waited long in machines' queues; tasks were added to an open job while the queue of a machine is empty | one minute after the last run began, at the earliest |
 | Routine | Tasks ended; tasks were added to an open job | 10 minutes after the last run began, at the earliest ("Minutes between routine runs" on Admin > Policy agent) |
 
 After a longer quiet time every one of them starts a run at once. A longer

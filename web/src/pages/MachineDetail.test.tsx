@@ -99,6 +99,50 @@ test("an admin changes a machine's SSH settings; the server's refusal is shown",
   expect(writes.at(-1)).toEqual({ path: "POST /api/admin/machines/marin-1/ssh", body: { sshUser: "runner", workDir: "work/slaim" } });
 });
 
+test("an admin changes a machine's limits, of which those there are now are filled in; what is left empty is none", async () => {
+  const limited = machine({ capCores: 6, capMemoryMb: 5000, gpus: 2 });
+  let refuse = true;
+  const writes = serveMachines([limited], { "PUT /api/admin/machines/marin-1/limits": () => (refuse ? json({ error: "expected number, received string" }, 400) : json(limited)) });
+  renderApp(page(true), "/machines/marin-1");
+  await openAction("Limits");
+  const dialog = within(await screen.findByRole("dialog"));
+  const fields = ["Max cores", "Max memory (GB)", "Max GPUs"].map((label) => dialog.getByLabelText(label) as HTMLInputElement);
+  expect(fields.map((f) => f.value)).toEqual(["6", "4.8828125", ""]);
+  expect(dialog.getByText(/If you lower a limit, running tasks go on\./)).toBeTruthy();
+
+  // Text that is no number must not pass for none, which would lift the limit.
+  await userEvent.clear(fields[0]!);
+  await userEvent.type(fields[0]!, "4o");
+  await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("expected number, received string")).toBeTruthy();
+  expect(writes.at(-1)!.body).toEqual({ capCores: "4o", capMemoryMb: 5000, capGpus: null });
+
+  refuse = false;
+  await userEvent.clear(fields[0]!);
+  await userEvent.type(fields[2]!, "1");
+  await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Limits of marin-1 saved")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writes.at(-1)!.body).toEqual({ capCores: null, capMemoryMb: 5000, capGpus: 1 });
+});
+
+test("a partition's limits are its cores, which must be given, and its memory", async () => {
+  const writes = serveMachines([partition({ name: "marin-1" })], { "PUT /api/admin/machines/marin-1/limits": () => json(partition()) });
+  renderApp(page(true), "/machines/marin-1");
+  await openAction("Limits");
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.queryByLabelText("Max GPUs")).toBeNull();
+  const max = dialog.getByLabelText("Max cores") as HTMLInputElement;
+  const save = dialog.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  expect(max.value).toBe("64");
+  await userEvent.clear(max);
+  expect(save.disabled).toBe(true);
+  await userEvent.type(max, "450");
+  await userEvent.type(dialog.getByLabelText("Max memory (GB)"), "2");
+  await userEvent.click(save);
+  await waitFor(() => expect(writes.at(-1)?.body).toEqual({ capCores: 450, capMemoryMb: 2048, capGpus: null }));
+});
+
 test("an admin edits the machine's note", async () => {
   const noted = machine({ note: "only from 8 pm" });
   const writes = serveMachines([noted], { "PUT /api/admin/machines/marin-1/note": () => json(noted) });

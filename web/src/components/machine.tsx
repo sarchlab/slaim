@@ -1,4 +1,5 @@
 /** What the pages that show machines share. */
+import { TextInput } from "@mantine/core";
 import { withQuery } from "../api/client.ts";
 import { SAMPLE_MS, useApiQuery } from "../api/hooks.ts";
 import type { Machine, MachineHistory, MachineUse } from "../api/types.ts";
@@ -13,6 +14,30 @@ export const MACHINE_CHANGED = [MACHINES, "/api/jobs", "/api/tasks", "/api/clust
 export const machinePath = (name: string): string => `/machines/${name}`;
 
 export const statusOf = (m: Machine): string => (m.status !== "ready" ? m.status : m.draining ? "draining" : "ready");
+
+/** How much slaim may use of a machine at most, as an admin enters it; an empty field sets no limit. */
+export const NO_LIMITS = { capCores: "", capMemoryGb: "", capGpus: "" };
+export type LimitsForm = typeof NO_LIMITS;
+
+/** The fields for these. A partition's GPUs are not used, and its cores must be given. */
+export function LimitFields({ slurm, form, onChange }: { slurm: boolean; form: LimitsForm; onChange: (change: Partial<LimitsForm>) => void }) {
+  const field = (key: keyof LimitsForm, label: string, placeholder = "all") => (
+    <TextInput label={label} placeholder={placeholder} value={form[key]} inputMode="decimal" onChange={(e) => onChange({ [key]: e.currentTarget.value })} />
+  );
+  return (
+    <>
+      {field("capCores", "Max cores", slurm ? "" : "all")}
+      {field("capMemoryGb", "Max memory (GB)")}
+      {!slurm && field("capGpus", "Max GPUs")}
+    </>
+  );
+}
+
+/** What was entered there, as the server takes it; what is left empty is not set. Text that is no number is for the server to refuse. */
+export function limitsOf({ capCores, capMemoryGb, capGpus }: LimitsForm) {
+  const number = (text: string, factor = 1) => (!text.trim() ? undefined : Number.isFinite(Number(text)) ? Number(text) * factor : text);
+  return { capCores: number(capCores), capMemoryMb: number(capMemoryGb, 1024), capGpus: number(capGpus) };
+}
 
 /**
  * A machine's use now, as the history has it for earlier times. What it

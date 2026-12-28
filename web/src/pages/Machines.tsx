@@ -7,13 +7,13 @@ import type { JoinInfo, Machine, MachineHistory, MemoryGroup, User } from "../ap
 import { CopyBlock, Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { CapacityKey, CapacityPlot } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, machinePath, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, LimitFields, limitsOf, MACHINE_CHANGED, MACHINES, machinePath, NO_LIMITS, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { by, cores, count, memory, num, plural, size, sizeRange, type SizeRange } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const ADMIN = "/api/admin/machines";
 
-const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", capCores: "", capMemoryGb: "", capGpus: "", partition: "", jumpHost: "", setup: "", sbatchArgs: "" };
+const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", ...NO_LIMITS, partition: "", jumpHost: "", setup: "", sbatchArgs: "" };
 type Field = keyof typeof BLANK;
 const optional = (text: string) => text.trim() || undefined;
 const optionalNumber = (text: string) => (text.trim() ? Number(text) : undefined);
@@ -30,9 +30,7 @@ function useMachineForm(slurm: boolean) {
         sshUser: optional(form.sshUser),
         workDir: optional(form.workDir),
         labels: form.labels.split(",").map((l) => l.trim()).filter(Boolean),
-        capCores: optionalNumber(form.capCores),
-        capMemoryMb: form.capMemoryGb.trim() ? Number(form.capMemoryGb) * 1024 : undefined,
-        capGpus: optionalNumber(form.capGpus),
+        ...limitsOf(form),
         slurm: slurm ? { partition: form.partition.trim(), jumpHost: optional(form.jumpHost), setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
       }),
     success: (m) =>
@@ -51,13 +49,14 @@ function useMachineForm(slurm: boolean) {
       onChange={(e) => setForm({ ...form, [key]: e.currentTarget.value })}
     />
   );
-  return { form, field, pending: add.isPending, submit: (e: React.FormEvent) => (e.preventDefault(), add.mutate(undefined, { onSuccess: () => setForm(BLANK) })) };
+  const limits = <LimitFields slurm={slurm} form={form} onChange={(change) => setForm({ ...form, ...change })} />;
+  return { form, field, limits, pending: add.isPending, submit: (e: React.FormEvent) => (e.preventDefault(), add.mutate(undefined, { onSuccess: () => setForm(BLANK) })) };
 }
 
 /** A partition of a Slurm cluster is known by its login node; the accounts are its users'. */
 function AddPartition() {
   const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
-  const { form, field, pending, submit } = useMachineForm(true);
+  const { form, field, limits, pending, submit } = useMachineForm(true);
   return (
     <>
       <Text size="sm">
@@ -72,8 +71,7 @@ function AddPartition() {
             {field("host", "Login node", "defaults to the name")}
             {field("port", "Port", "22", true)}
             {field("partition", "Partition")}
-            {field("capCores", "Max cores", "", true)}
-            {field("capMemoryGb", "Max memory (GB)", "all", true)}
+            {limits}
             {field("workDir", "Work directory", join.data?.workDir)}
             {field("labels", "Labels", "comma separated")}
           </SimpleGrid>
@@ -104,7 +102,7 @@ function AddMachine() {
 
 function AddOverSsh() {
   const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
-  const { form, field, pending, submit } = useMachineForm(false);
+  const { form, field, limits, pending, submit } = useMachineForm(false);
   return (
     <>
       <Text size="sm">
@@ -135,9 +133,7 @@ function AddOverSsh() {
                 {field("sshUser", "SSH user", join.data?.sshUser)}
                 {field("workDir", "Work directory", join.data?.workDir)}
                 {field("labels", "Labels", "comma separated")}
-                {field("capCores", "Max cores", "all", true)}
-                {field("capMemoryGb", "Max memory (GB)", "all", true)}
-                {field("capGpus", "Max GPUs", "all", true)}
+                {limits}
               </SimpleGrid>
               <Button type="submit" disabled={!form.name.trim()} loading={pending}>Add and probe</Button>
             </Stack>

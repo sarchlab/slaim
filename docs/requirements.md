@@ -385,7 +385,8 @@ only to hardware safety.
     owner's account on a Slurm cluster stopped working, such an account that
     works now if its user has queued tasks, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
-    error, removed), long-waiting jobs (also those with a task that has waited
+    error, removed), an admin's change of how much of a machine slaim may use,
+    long-waiting jobs (also those with a task that has waited
     long in Slurm), and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
   - Not before 10 minutes after the last run began (a setting): tasks that
@@ -479,6 +480,9 @@ only to hardware safety.
   directory default to the admin console's SSH defaults.
 - A machine's SSH user and work directory can be changed only while no task
   runs on it (drain it first); the machine is then probed again.
+- How much of a machine slaim may use can be changed at any time, and counts at
+  once. A lower limit stops nothing: running tasks go on, and nothing new starts
+  until there is room below it.
 - The head probes OS, arch, cores, memory, disk, GPUs and required tools, and
   marks the machine ready.
 - Removing a machine: mark it draining (it starts nothing more from its
@@ -497,7 +501,8 @@ accounts there are personal.
   partition, the most cores that slaim may have there at a time (required),
   optionally the most memory, work directory, labels, a jump host, a line of
   shell that makes Slurm's commands available, and further arguments for
-  `sbatch`. These settings cannot be edited: it is removed and added again. All
+  `sbatch`. Of these settings only the most cores and memory can be changed, like
+  the limits of any machine; for the others it is removed and added again. All
   users can read them.
 - **Jump host**: if the head cannot reach the login node directly, it goes
   through another machine, where it logs in as itself, with its own key and
@@ -672,7 +677,8 @@ accounts there are personal.
 - On Slurm clusters: GPUs (a partition counts none), job arrays, clusters whose
   login and compute nodes share no storage, logins that need a second factor each
   time, jump hosts that want each user's own account, limits per user, and
-  editing a partition's settings.
+  editing what else is set for a partition: its address, name in Slurm, jump
+  host, setup line and arguments for `sbatch`.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a
