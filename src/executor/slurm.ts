@@ -84,11 +84,11 @@ function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memory
  * that does not see it can write nothing there: a job that failed without
  * having left a node's name failed for that. Outside of the homes it may see
  * another there, on a disk of its own where somebody else has made it: what is in
- * that one must not run.
+ * that one must not run, nor what a link in it leads to.
  */
-const batch = ({ ownDir }: SlurmTarget) => `
+const batch = (workDir: string, { ownDir }: SlurmTarget) => `
 #!/bin/sh
-cd "$1" ${ownDir ? "&& [ -O . ] " : ""}|| exit 1
+${ownDir ? `${requireOwn(ownDir, workDir)}\ncd "$1" && [ -O . ] || exit 1` : 'cd "$1" || exit 1'}
 echo "\${SLURMD_NODENAME:-$(hostname)}" > .slaim/node
 [ ! -e .slaim/killed ] && [ ! -e .slaim/refused ] || exit 0
 ps -o pgid= -p $$ | tr -d ' ' > .slaim/pgid
@@ -114,7 +114,7 @@ const requireOwn = (ownDir: string, workDir: string) => {
  */
 const claim = (ownDir: string, workDir: string) => {
   const dir = sq(ownDir);
-  return `[ -d ${dir} ] || mkdir -m 700 ${dir} || [ -d ${dir} ] && ${requireOwn(ownDir, workDir)}`;
+  return `{ [ -d ${dir} ] || mkdir -m 700 ${dir} || [ -d ${dir} ]; } && ${requireOwn(ownDir, workDir)}`;
 };
 
 /** The start of a script that reads what a task has left. In a directory of somebody else's, links could have it read other files of the account. */
@@ -143,7 +143,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     // For its owner only in any case: it holds the job's token.
     `mkdir -p -m 700 ${taskRoot(workDir)}/${sq(spec.runDir)}/.slaim`,
     prepare(workDir, spec),
-    heredoc(".slaim/batch.sh", batch(slurm)),
+    heredoc(".slaim/batch.sh", batch(workDir, slurm)),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
     `${sbatch(slurm, spec, spec.minutes)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
