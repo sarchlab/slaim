@@ -101,7 +101,8 @@ Items under **Deferred** are agreed to be left out of the first version.
   that is shown in the job's conversation, and stands in for the name, cut
   short, only where a job has none.
 - Task states: `queued` (in the global queue), `pending` (in a machine's
-  queue), `running`, `succeeded`, `failed` (non-zero exit) and `cancelled`.
+  queue), `running`, `succeeded`, `failed` (non-zero exit, or an input file
+  that was not uploaded) and `cancelled`.
   Failed tasks are not retried; they are shown on the website and returned
   by the API. A running task whose machine becomes unreachable (or whose
   process vanished, that could not be started, or that was stopped as its
@@ -119,7 +120,7 @@ Items under **Deferred** are agreed to be left out of the first version.
   same poll that sees the exit: up to the last 500 bytes, decoded as UTF-8
   (bytes that are not valid UTF-8 are replaced), or null if stderr was empty
   or could not be read. Failures of a job are grouped by exit code and the
-  last line of that preview.
+  last line of that preview; those of tasks that did not run, by the reason.
 - The API's lists are paged (`limit`, `offset`, and the total in an
   `X-Total-Count` header) and filtered on the server: jobs by state or a group
   of states (unfinished, finished, with failures), user, label, text and
@@ -128,16 +129,40 @@ Items under **Deferred** are agreed to be left out of the first version.
 
 ## Files
 
-There is no shared file system and no automatic sync. slaim follows the
-"input pull, output stays" model.
+There is no shared file system and no automatic sync. slaim delivers inputs;
+outputs stay where they are written.
 
 - **Inputs**: a user uploads input files for a job to the head over HTTPS with
-  their token. When a task starts, it pulls what it needs from the head with
-  a per-job token (e.g. `curl "$SLAIM_URL/..."`). The task decides what to
-  pull, because the same job may land on macOS arm64 and Linux x86; slaim
-  exposes the worker's OS and arch (e.g. `SLAIM_OS`, `SLAIM_ARCH`) so the
-  task can fetch the matching binary. Tasks may also fetch inputs elsewhere
-  (git clone, any URL).
+  their token. A task names those it needs (`inputs`: names in its directory,
+  each with a path among the job's uploads); a job can name them for all its
+  tasks. As the same job may land on macOS arm64 and Linux x86, `{os}` and
+  `{arch}` in a path stand for the worker's.
+  - A job whose tasks have inputs is submitted with `hold`, as files can only
+    be uploaded once it exists. What can never work on a machine, e.g. a name
+    that is too long, is refused when it is submitted; so are two names that
+    differ only in upper and lower case, which macOS does not tell apart.
+  - Before a task starts, the head sends the files that the worker lacks, over
+    the SSH connection that it has to it anyway. The worker keeps them in
+    `~/<work directory>/cache/`, by content: a file goes to a worker once,
+    whatever job or path it comes from, and never twice at the same time. The
+    start gives the task copies of its own, which are executable.
+  - A file is in the cache whole or not at all. A transfer that breaks is
+    tried again a few times; then the start has failed, as if its command could
+    not be sent. While files travel the task counts as running and holds what is
+    booked for it; polls and other starts go on, and cancelling it frees the
+    machine at once. If the machine has too little free memory for the task by
+    the time they are there, or the head stops before that, which breaks the
+    transfer off, the task goes back to its place in the machine's queue.
+  - A task whose file was not uploaded fails without having run, and says which
+    path is missing. The machine is not blamed. The same goes for a path that
+    would leave the job's uploads by what a worker reports as its OS or
+    architecture: workers are not trusted with that, as any task can tamper with
+    the account it runs under.
+  - When a worker gets a new file, it deletes those that no start has used for
+    14 days. There is no size limit and nothing to set.
+  - A task can also fetch inputs itself, for when it knows only as it runs what
+    it needs: from the head with a per-job token (`curl "$SLAIM_URL/..."`), or
+    from elsewhere (git clone, any URL).
 - **Outputs** stay on the worker in the task's directory,
   `~/<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
   for a task's files through the API, the head reads them from the worker

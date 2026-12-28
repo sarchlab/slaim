@@ -16,12 +16,13 @@ function what(e: TaskEvent): string {
     case "machine_removed": return `Back in the global queue, as ${e.machine} was removed`;
     case "too_large": return `Back in the global queue, as ${e.machine} can no longer hold it`;
     case "started": return `Started on ${e.machine}`;
-    case "start_not_sent": return `Back in the queue of ${e.machine}, which stopped taking tasks before the start was sent`;
+    case "start_not_sent": return `Back in the queue of ${e.machine}, which could no longer take it when the start was to be sent`;
     case "start_failed": return `Could not be started on ${e.machine}; back in the global queue`;
     case "low_memory": return `Stopped, as ${e.machine} ran short of memory; back in the global queue`;
     case "machine_lost": return `Lost, as ${e.machine} stopped answering; back in the global queue`;
     case "process_gone": return `Lost, as its process on ${e.machine} was gone; back in the global queue`;
     case "exited": return `Exited on ${e.machine} with code ${e.exitCode}`;
+    case "input_missing": return `Failed without having run on ${e.machine}, as an input file was missing`;
     case "cancelled": return "Cancelled";
   }
 }

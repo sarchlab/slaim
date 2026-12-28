@@ -126,6 +126,8 @@ export interface Job {
   defaultResources: Partial<Resources>;
   /** The same for a task's `estimateMinutes`. */
   defaultEstimateMinutes: number | null;
+  /** The same for each name in a task's `inputs`. */
+  defaultInputs: Record<string, string>;
   /** When the job last began to have pending tasks, or last had one started if that is later. */
   waitingSince: number;
   longWaitNotifiedAt: number | null;
@@ -155,9 +157,15 @@ export interface Task extends Resources {
   env: Record<string, string>;
   /** How long it takes, as its owner expects; null if they did not say. It limits nothing. */
   estimateMinutes: number | null;
+  /**
+   * The files that slaim puts in its directory before it starts: by their
+   * names there, their paths among the job's uploads, in which `{os}` and
+   * `{arch}` stand for the machine's.
+   */
+  inputs: Record<string, string>;
   /** Names the program: tasks that differ only in argument values share it. */
   fingerprint: string;
-  /** Names the exact command and environment. */
+  /** Names the exact command, environment and inputs. */
   commandKey: string;
   state: TaskState;
   /** Of a pending task the machine in whose queue it is; of a running or finished one, where it ran last. */
@@ -167,6 +175,7 @@ export interface Task extends Resources {
   /** Of a pending task: when it was put in the machine's queue. */
   enqueuedAt: number | null;
   attempt: number;
+  /** Null until it exited; also in a task that failed without having run, as an input file was missing. */
   exitCode: number | null;
   peakMemoryMb: number | null;
   placedAt: number | null;
@@ -174,7 +183,7 @@ export interface Task extends Resources {
   finishedAt: number | null;
   /** The last bytes of the task's stderr, read when it exited; null before that. */
   stderrTail: string | null;
-  /** The last non-empty line of `stderrTail`: failures with the same exit code and line are grouped. */
+  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and line are grouped. */
   errorLine: string | null;
   /** Of a failed task: its failure group's key. */
   failureKey: string | null;
@@ -185,7 +194,7 @@ export interface Task extends Resources {
 /** Why a task's state changed. */
 export type TaskEventReason =
   | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "started" | "start_not_sent"
-  | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "exited" | "cancelled";
+  | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "exited" | "input_missing" | "cancelled";
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
 export interface TaskEvent {
@@ -218,10 +227,11 @@ export interface TaskEvent {
 /** The groups the job list offers as filters, with how many jobs each holds. */
 export type JobCounts = Record<"unfinished" | "running" | "pending" | "queued" | "idle" | "held" | "failures" | "finished", number>;
 
-/** Failed tasks of a job that exited the same way. */
+/** Failed tasks of a job that exited the same way, or did not run for the same reason. */
 export interface FailureGroup {
   /** Names the group in a task filter (`failure=`), without its line. */
   key: string;
+  /** Null if they did not run. */
   exitCode: number | null;
   errorLine: string | null;
   tasks: number;

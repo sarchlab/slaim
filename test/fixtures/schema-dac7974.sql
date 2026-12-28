@@ -78,10 +78,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that
-  failureKey TEXT                  -- of a failed task: names its group, by exit code and that line
+  failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
+  bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
--- to learn a program's memory use in it (Store.programMemory).
+-- what its tasks were seen to use (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS tasks_job_state ON tasks(jobId, state, fingerprint, memoryMb, peakMemoryMb, cores, gpus, diskMb);
 CREATE INDEX IF NOT EXISTS tasks_job_finished ON tasks(jobId, finishedAt);
 CREATE INDEX IF NOT EXISTS tasks_state_finished ON tasks(state, finishedAt);
@@ -90,11 +91,31 @@ CREATE INDEX IF NOT EXISTS tasks_machine_state ON tasks(machine, state);
 CREATE INDEX IF NOT EXISTS tasks_queued ON tasks(jobId, idx) WHERE state = 'queued';
 CREATE INDEX IF NOT EXISTS tasks_pending ON tasks(machine, queuePos, jobId, cores, enqueuedAt) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS tasks_fingerprint ON tasks(fingerprint, finishedAt);
--- The peaks of exact commands that ran to the end (Store.commandPeaks).
-CREATE INDEX IF NOT EXISTS tasks_completed_command ON tasks(commandKey, finishedAt, jobId, state, peakMemoryMb)
-  WHERE state = 'succeeded' AND peakMemoryMb > 0;
--- How long they took, also those too short for a peak (Store.expected); apart from the above, so that looking for a peak need not pass over many without one.
+-- How long exact commands took that ran to the end (Store.expected).
 CREATE INDEX IF NOT EXISTS tasks_succeeded_command ON tasks(commandKey, finishedAt, startedAt) WHERE state = 'succeeded';
+CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one row for good; none for what came before they were recorded
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  taskId INTEGER NOT NULL REFERENCES tasks(id),
+  jobId INTEGER NOT NULL,          -- its job, to find a job's by
+  attempt INTEGER NOT NULL,        -- which it is about: of one that ended, that one
+  at INTEGER NOT NULL,
+  state TEXT NOT NULL,             -- the state it entered, see TaskState
+  reason TEXT NOT NULL,            -- see TASK_EVENT_REASONS
+  machine TEXT,                    -- where it was put, ran or waited
+  runId INTEGER REFERENCES agent_runs(id), -- the run in which the policy agent did it, if it did
+  agentReason TEXT,                -- why, in the agent's words
+  bookedMemoryMb REAL,             -- for it there
+  memoryMb REAL,                   -- what it used at that moment, if it was stopped for memory
+  peakMemoryMb REAL,               -- the most it was seen to use in this attempt
+  freeMemoryMb REAL,               -- as the machine last measured; this and the next one if it began or ceased to run
+  runningTasks INTEGER,            -- slaim's on that machine, itself among them
+  ranMs INTEGER,                   -- since its start was confirmed
+  exitCode INTEGER
+);
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
+-- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
+CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'too_large');
+CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason = 'low_memory';
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
   first INTEGER NOT NULL DEFAULT 1,

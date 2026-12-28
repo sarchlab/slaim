@@ -4,15 +4,16 @@
  * shown on the website.
  */
 /**
- * The command of the documented upload-and-run example: pull the binary that
- * matches the worker, make it executable, run it. The integration tests run
- * exactly this, so the documentation cannot drift from what works.
+ * The task of the documented upload-and-run example: slaim puts the binary
+ * that matches the worker in its directory, and it runs that. The integration
+ * tests run exactly this, so the documentation cannot drift from what works.
  */
-export const PULL_AND_RUN_EXAMPLE =
-  `curl -fsS -H "Authorization: Bearer $SLAIM_JOB_TOKEN" -o sim "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/bin/sim-$SLAIM_OS-$SLAIM_ARCH" && chmod +x sim && ./sim --size 64 > result.txt`;
+export const INPUTS_EXAMPLE = { inputs: { sim: "bin/sim-{os}-{arch}" }, command: "./sim --size 64 > result.txt" };
+
+/** How a task fetches one of its job's inputs itself, as documented; the integration tests run this too. */
+export const PULL_EXAMPLE = `curl -fsS -H "Authorization: Bearer $SLAIM_JOB_TOKEN" -o in.txt "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/data/in.txt"`;
 
 export function instructions(url: string): string {
-  const example = JSON.stringify(PULL_AND_RUN_EXAMPLE).replaceAll("`", "\\`");
   return `# slaim
 
 > slaim is a job scheduler for a small cluster. You submit jobs (lists of
@@ -164,10 +165,11 @@ dashboard.
 ## 3. Input files
 
 There is no shared file system. To run your own program, upload it (and any
-data) to the head as job inputs, and let each task pull what it needs:
+data) to the head as job inputs, and name in \`inputs\` what each task needs.
+slaim puts these files in the task's directory before its command runs:
 
 1. Submit the job with \`"hold": true\`, so that no task starts before the
-   inputs are there. Each task's command pulls, then runs:
+   inputs are there; without it a job whose tasks have \`inputs\` is refused:
 
        curl -X POST ${url}/api/jobs \\
          -H "Authorization: Bearer $SLAIM_TOKEN" -H "Content-Type: application/json" \\
@@ -179,8 +181,9 @@ data) to the head as job inputs, and let each task pull what it needs:
          "name": "cache sweep",
          "hold": true,
          "resources": {"cores": 1, "memoryMb": 2000},
+         "inputs": ${JSON.stringify(INPUTS_EXAMPLE.inputs)},
          "tasks": [
-           {"command": ${example}}
+           {"command": ${JSON.stringify(INPUTS_EXAMPLE.command)}}
          ]
        }
 
@@ -196,16 +199,34 @@ data) to the head as job inputs, and let each task pull what it needs:
 
        curl -X POST -H "Authorization: Bearer $SLAIM_TOKEN" ${url}/api/jobs/<id>/start
 
-Every task runs with \`/bin/sh\` in its own empty directory on a worker and
-has these environment variables:
+- \`inputs\` maps the name of a file in the task's directory, which may be in a
+  subdirectory (\`"data/in.txt"\`), to its path among the job's uploads. In the
+  path, \`{os}\` ("linux" or "macos") and \`{arch}\` ("x86_64" or "arm64")
+  stand for those of the worker.
+- The job's \`inputs\` apply to each of its tasks, also to those added later. A
+  task can have its own, which are added to the job's, or for the same name
+  replace it, e.g. \`{"command": "./sim in.txt", "inputs": {"in.txt": "data/7.txt"}}\`.
+- A worker keeps the files it was sent, so one that many tasks and jobs need
+  there is sent once. Each task gets a copy of its own, which is executable and
+  which it may change.
+- A task that is about to start fails without having run if one of its files was
+  not uploaded: \`exitCode\` is null then, and \`errorLine\` names the path. Upload
+  the files of an open job's next batch before you add the batch.
+
+Every task runs with \`/bin/sh\` in its own directory on a worker, which is empty
+but for its inputs, and has these environment variables:
 
 - \`SLAIM_URL\`, \`SLAIM_JOB_ID\`, \`SLAIM_TASK_ID\`, \`SLAIM_TASK_INDEX\`
   (position in the job's task list, from 0)
 - \`SLAIM_JOB_TOKEN\`: a token that can read this job's inputs, nothing else
-- \`SLAIM_OS\` ("linux" or "macos") and \`SLAIM_ARCH\` ("x86_64" or "arm64")
-  of the worker, so the task can fetch the matching binary
+- \`SLAIM_OS\` and \`SLAIM_ARCH\` of the worker, with the values that \`{os}\`
+  and \`{arch}\` have
 
-Tasks may also fetch inputs from anywhere else (git clone, any URL). Workers
+A task that can tell only while it runs which file it needs may fetch it itself:
+
+    ${PULL_EXAMPLE}
+
+It may also fetch files from anywhere else (git clone, any URL). Workers
 have only standard tools: sh, curl, tar and the like.
 
 ## 4. Watch a job
@@ -215,7 +236,9 @@ The policy agent moves tasks from there into machines' queues, where they
 are \`pending\`, and may take them back. Each machine starts the tasks in
 its queue in their order as they fit; a task that fits goes before one
 ahead of it that does not fit yet. Then a task is \`running\`, and at last
-\`succeeded\`, \`failed\` (non-zero exit) or \`cancelled\`. A running task
+\`succeeded\`, \`failed\` (non-zero exit, or an input file is missing) or
+\`cancelled\`. A task counts as running from when its inputs are sent to the
+machine; \`startedAt\` is null until its command has started. A running task
 whose machine became unreachable, or ran short of memory, is queued again, for
 a new attempt (\`GET /api/tasks/<taskId>/history\` tells what happened); failed
 tasks are not retried (submit them again if you want).
@@ -235,13 +258,14 @@ tasks are not retried (submit them again if you want).
   waits for an answer to a question in the job's session (section 7).
 - \`GET /api/jobs/<id>/summary\`: counts by task state, finished tasks per
   10 minutes, an estimate of the time left, and failures grouped by exit code
-  and the last line of stderr: the 20 largest groups, each with a \`key\`,
+  and the last line of stderr (those that did not run have \`exitCode\` null,
+  and why in place of that line): the 20 largest groups, each with a \`key\`,
   and \`otherFailures\` counting the groups and failed tasks past those.
 - \`GET /api/jobs/<id>/tasks?state=failed&limit=1000&offset=0\`: the tasks,
   with \`state\` as above and \`machine\`: for a pending task the machine in
   whose queue it waits, else where it runs or ran. A finished task has \`stderrTail\` (a text preview of its stderr: up to
   the last 500 bytes, decoded as UTF-8; null if stderr was empty or could
-  not be read) and \`errorLine\` (the last line of that, or null); a failed one has \`failureKey\`.
+  not be read) and \`errorLine\` (the last line of that, or null; why, if it failed without having run); a failed one has \`failureKey\`.
   More filters: \`exitCode=<n>\`, \`failure=<key>\` (one failure group, by
   its key from the summary), \`machine=<name>\` (tasks pending
   on, running on or finished on that machine), \`q=<text in the command or
@@ -399,7 +423,7 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
 - \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
   first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
   dequeued, machine_removed, too_large, started, start_not_sent, start_failed,
-  low_memory, machine_lost, process_gone, exited, cancelled), \`machine\`,
+  low_memory, machine_lost, process_gone, exited, input_missing, cancelled), \`machine\`,
   \`attempt\`, and what was known then of its memory and the machine's
 - \`GET /api/agent/runs?job=<jobId>\`: the policy agent's runs that were woken
   by an event about the job or changed something about it, newest first;

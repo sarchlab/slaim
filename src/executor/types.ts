@@ -23,11 +23,26 @@ export interface ProbeResult {
   missingTools: string[];
 }
 
+/** A file as machines keep it in their caches: known by what is in it, whatever it is called. */
+export interface CachedFile {
+  /** SHA-256 of its content, in hex. */
+  hash: string;
+  size: number;
+}
+
+/** An input file of a task: its name in the task's directory, and the `CachedFile` it is a copy of. */
+export interface TaskInput {
+  name: string;
+  hash: string;
+}
+
 export interface TaskSpec {
   /** Directory of this task attempt, relative to the worker's work directory. */
   runDir: string;
   command: string;
   env: Record<string, string>;
+  /** Copied from the worker's cache, where they must be, before the command runs (default: none). */
+  inputs?: TaskInput[];
 }
 
 export type TaskStatus = (
@@ -73,6 +88,18 @@ export interface Executor {
    * and if it says no, nothing is sent and the result is false.
    */
   startTask(target: Target, spec: TaskSpec, stillWanted?: () => boolean): Promise<boolean>;
+  /**
+   * The hashes of those of the files that are not in the worker's cache. The
+   * others are marked as used now. The question may have to wait for its turn;
+   * if `signal` is aborted by then, it is not sent, and the call rejects.
+   */
+  missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]>;
+  /**
+   * Puts a file in the worker's cache, whole or not at all, and deletes what
+   * no start has used there for long. Rejects if `signal` breaks it off, or if
+   * it makes no progress for as long as a command may take.
+   */
+  putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void>;
   /**
    * One round trip per worker: kills the task attempts in `kill`, then
    * reports the status and the memory use of those in `watch`, and the

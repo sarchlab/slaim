@@ -122,8 +122,8 @@ function Tasks({ job, p, groups, mayChange }: { job: Job; p: Params; groups: Fai
           <span>
             {group ? (
               <>
-                Failures with exit {group.exitCode} and{" "}
-                {group.errorLine === null ? "nothing on stderr" : <>last line <span className="mono" title={group.errorLine}>{shorten(group.errorLine)}</span></>}
+                {group.exitCode === null ? "Failures without having run: " : <>Failures with exit {group.exitCode} and{" "}</>}
+                {group.errorLine === null ? "nothing on stderr" : <>{group.exitCode !== null && "last line "}<span className="mono" title={group.errorLine}>{shorten(group.errorLine)}</span></>}
               </>
             ) : (
               "One group of failures"
@@ -159,13 +159,13 @@ function Failures({ progress, p }: { progress: JobProgress; p: Params }) {
   return (
     <section className="section">
       <h2>Failures, grouped</h2>
-      <p className="sub">By exit code and last line of stderr.</p>
+      <p className="sub">By exit code and last line of stderr, or by why they did not run.</p>
       <div className="rule-list">
         {progress.failureGroups.map((g) => (
           <div key={g.key} className="group-row">
             <span className="n">{count(g.tasks)}</span>
             <span style={{ minWidth: 0 }}>
-              exit {g.exitCode}
+              {g.exitCode === null ? "did not run" : `exit ${g.exitCode}`}
               <br />
               <span className="mono muted" style={{ overflowWrap: "anywhere" }} title={g.errorLine ?? undefined}>{g.errorLine === null ? "no output on stderr" : shorten(g.errorLine)}</span>
             </span>

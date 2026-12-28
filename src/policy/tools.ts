@@ -521,7 +521,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       }),
     }),
     query_job: tool({
-      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took and what memory its tasks used at most, both by program, and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs).`,
+      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took and what memory its tasks used at most, both by program, and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs). A failed task without an exitCode never ran: one of its input files was not uploaded.`,
       inputSchema: z.object({
         jobId: z.number().int(),
         taskState: z.enum(TASK_STATES).optional(),

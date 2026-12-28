@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import type { OutputFile, PollResult, ProbeResult, TaskSpec, TaskStatus } from "./types.ts";
+import { posix } from "node:path";
+import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskStatus } from "./types.ts";
 
 /**
  * The POSIX sh scripts that slaim runs on workers, and parsers for their
@@ -15,11 +16,15 @@ import type { OutputFile, PollResult, ProbeResult, TaskSpec, TaskStatus } from "
  *   .slaim/ident      the wrapper's start time, to tell it from a later process with its pid
  *   .slaim/exit_code  written when the task ends
  *   .slaim/peak_kb    peak memory of the process group, sampled by the wrapper
+ *
+ * `$HOME/<workDir>/cache/` holds the input files that the head has sent, each
+ * under the SHA-256 of its content. Tasks get copies.
  */
 
 export const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 const taskRoot = (workDir: string) => `"$HOME"/${sq(workDir)}`;
+const cacheDir = (workDir: string) => `${taskRoot(workDir)}/cache`;
 
 function heredoc(path: string, content: string): string {
   const delimiter = `SLAIM_${randomBytes(8).toString("hex")}`;
@@ -139,6 +144,11 @@ export function startScript(workDir: string, spec: TaskSpec): string {
     `d=${taskRoot(workDir)}/${sq(spec.runDir)}`,
     `mkdir -p "$d/.slaim"`,
     `cd "$d"`,
+    // Before anything runs: if a copy fails, so does the start.
+    ...(spec.inputs ?? []).flatMap(({ name, hash }) => [
+      `mkdir -p ${sq(`./${posix.dirname(name)}`)}`,
+      `cp ${cacheDir(workDir)}/${hash} ${sq(`./${name}`)}`,
+    ]),
     heredoc(".slaim/env.sh", env),
     heredoc(".slaim/command.sh", spec.command),
     heredoc(".slaim/wrapper.sh", WRAPPER),
@@ -147,6 +157,58 @@ export function startScript(workDir: string, spec: TaskSpec): string {
     `echo $! > .slaim/pid`,
     `ident $! > .slaim/ident || true`,
   ].join("\n");
+}
+
+/**
+ * Prints the hashes of the files that are not in the cache, one per line, and
+ * marks the others as used by their modification time: first, so that they are
+ * not deleted for their age once they are said to be there. One of another
+ * size is not the file: a crash of the machine may have cut it short.
+ */
+export const missingInputsScript = (workDir: string, files: CachedFile[]) => `
+mkdir -p ${cacheDir(workDir)} && cd ${cacheDir(workDir)} || exit 1
+has() {
+  touch -c "$1"
+  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]
+}
+${files.map(({ hash, size }) => `has ${hash} ${size} || echo ${hash}`).join("\n")}
+`.trim();
+
+/** An input file that no start has used for this many days is deleted from a cache when another one is added. */
+export const CACHE_DAYS = 14;
+
+/** A pattern for `find`: this many hex digits. */
+const hex = (digits: number) => "[0-9a-f]".repeat(digits);
+
+/**
+ * Puts what comes on stdin in the cache. Unlike the other scripts it must be
+ * given to the shell as an argument: a shell that reads its script from stdin
+ * may read some of the data with it. As the login shell of the account, which
+ * may be any, takes that argument apart first, it is all on one line.
+ *
+ * It arrives under a name of its own and is moved into place only if it is
+ * complete: when the connection breaks, the data merely ends. What such a
+ * transfer leaves, if it could not even clean up, goes with the old files.
+ */
+export function putInputScript(workDir: string, { hash, size }: CachedFile): string {
+  const part = `${hash}.${randomBytes(8).toString("hex")}.part`;
+  const [anyFile, anyPart] = [`./${hex(64)}`, `./${hex(64)}.${hex(16)}.part`];
+  return [
+    "set -eu",
+    `mkdir -p ${cacheDir(workDir)}`,
+    `cd ${cacheDir(workDir)}`,
+    `trap "rm -f ${part}" EXIT`,
+    // PIPE: once the connection is broken nobody reads stderr either, and saying there what is wrong would
+    // end the shell on the spot, without the trap above.
+    `trap "exit 1" HUP INT TERM PIPE`,
+    `cat > ${part}`,
+    `if [ $(wc -c < ${part}) -ne ${size} ]; then echo "only part of the file arrived" >&2; exit 1; fi`,
+    // Uploads say nothing of modes, and a program must be executable.
+    `chmod 755 ${part}`,
+    `mv -f ${part} ${hash}`,
+    // Only what slaim itself has put there, by its names: the directory may have been there before, and hold other files.
+    `find . -type f -mtime +${CACHE_DAYS} "(" -path "${anyFile}" -o -path "${anyPart}" ")" -exec rm -f {} + || true`,
+  ].join("; ");
 }
 
 const METRICS = `

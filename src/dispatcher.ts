@@ -1,5 +1,6 @@
-import { limits, reservedMemoryMb, runDir, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
-import type { Executor, Target } from "./executor/types.ts";
+import { limits, reservedMemoryMb, runDir, type Job, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
+import type { Executor, Target, TaskInput } from "./executor/types.ts";
+import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { isTooLarge, schedule, type MachineState, type SchedulerInput, type SchedulerParams } from "./scheduler.ts";
 
@@ -52,30 +53,38 @@ export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput
 
 /**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
- * records that and starts them on their workers. A start that fails sends
- * the task back to the global queue, as does a machine that has become too
- * small for a task in its queue, and the policy agent is told.
+ * records that, brings their input files to their workers and starts them
+ * there. A start that fails sends the task back to the global queue, as does
+ * a machine that has become too small for a task in its queue, and the policy
+ * agent is told.
  */
 export class Dispatcher {
   /**
-   * Task attempts whose start command is on its way to a worker, by run
-   * directory. A task can be lost and placed again while an earlier start
-   * is still under way; each attempt has its own entry.
+   * Task attempts whose start is under way, by run directory. A task can be
+   * lost and placed again while an earlier start is still under way; each
+   * attempt has its own entry.
    */
   private starting = new Map<string, { machine: string; done: Promise<void> }>();
+  /** Those of them whose input files are still on their way, so that the start command has not been sent. */
+  private delivering = new Set<string>();
   private paused = false;
 
   private store: Store;
   private executor: Executor;
+  private inputs: InputDelivery;
   private publicUrl: string;
   /** Called in one transaction with the change it reports. */
   private emit: (event: PolicyEvent) => void;
+  /** Asks for a scheduling pass soon, one for all who ask until then: a pass reads all pending tasks. */
+  private requestPass: () => void;
 
-  constructor(store: Store, executor: Executor, publicUrl: string, emit: (event: PolicyEvent) => void) {
+  constructor(store: Store, executor: Executor, inputs: InputDelivery, publicUrl: string, emit: (event: PolicyEvent) => void, requestPass: () => void) {
     this.store = store;
     this.executor = executor;
+    this.inputs = inputs;
     this.publicUrl = publicUrl;
     this.emit = emit;
+    this.requestPass = requestPass;
   }
 
   /**
@@ -116,11 +125,13 @@ export class Dispatcher {
 
   /**
    * Stops starting tasks, for good: the head is shutting down. Start commands
-   * already sent are seen through; starts not sent yet are given up, and
-   * their tasks go back to their machines' queues for the next run of the head.
+   * already sent are seen through; starts not sent yet are given up, also
+   * while input files are on their way, and their tasks go back to their
+   * machines' queues for the next run of the head.
    */
   pause(): void {
     this.paused = true;
+    this.inputs.stop();
   }
 
   /**
@@ -132,7 +143,16 @@ export class Dispatcher {
     return this.starting.has(dir);
   }
 
-  /** How many starts are on their way to this machine. */
+  /**
+   * True while the start of this task attempt still waits for its input
+   * files: nothing of it runs on the worker, and nothing will if the task is
+   * cancelled or lost by the time they are there.
+   */
+  isDelivering(dir: string): boolean {
+    return this.delivering.has(dir);
+  }
+
+  /** How many starts are under way to this machine. */
   startingOn(machine: string): number {
     return [...this.starting.values()].filter((s) => s.machine === machine).length;
   }
@@ -142,9 +162,27 @@ export class Dispatcher {
     while (this.starting.size > 0) await Promise.all([...this.starting.values()].map((s) => s.done));
   }
 
+  /**
+   * The machine's copies of a task's input files, sent there first if need
+   * be: see `InputDelivery.deliver`. In their paths, `{os}` and `{arch}` stand
+   * for the machine's.
+   */
+  private async deliver(dir: string, job: Job, task: Task, target: Target, os: string, arch: string): Promise<TaskInput[]> {
+    const paths = Object.entries(task.inputs).map(([name, path]) => [name, path.replaceAll("{os}", () => os).replaceAll("{arch}", () => arch)]);
+    this.delivering.add(dir);
+    try {
+      return await this.inputs.deliver(target, job, Object.fromEntries(paths));
+    } finally {
+      this.delivering.delete(dir);
+    }
+  }
+
   private async start(task: Task, machine: Machine): Promise<void> {
     const job = this.store.getJob(task.jobId)!;
     const dir = runDir(job, task);
+    const target = targetOf(machine);
+    const os = machine.os ?? "";
+    const arch = machine.arch ?? "";
     const current = () => {
       const now = this.store.getTask(task.id);
       return now?.state === "running" && now.attempt === task.attempt;
@@ -154,13 +192,34 @@ export class Dispatcher {
       const now = this.store.getMachine(machine.name);
       return now?.id === machine.id && now.status === "ready" && !now.draining;
     };
+    /**
+     * What the scheduler went by can be different as well once input files are there: too little memory may be
+     * free for the task now, or an attempt may have to be killed first. The scheduler would not start it then.
+     */
+    const hasRoom = () => {
+      const now = this.store.getMachine(machine.name)!;
+      return now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
+    };
+    /**
+     * Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
+     * If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
+     * may have taken back what it saw pending there.
+     */
+    const putBack = () =>
+      this.store.transaction(() => {
+        if (this.store.putBack(task) && !takes()) this.emit({ type: "tasks_returned", jobId: task.jobId, machine: machine.name, tasks: 1 });
+      });
+    /** Whether the start command may have been sent, so that something of the attempt may be on the machine. */
+    let sending = false;
     try {
+      const inputs = Object.keys(task.inputs).length > 0 ? await this.deliver(dir, job, task, target, os, arch) : [];
+      sending = true;
       // A start can wait for a connection to its worker. If the task was
       // cancelled by the time its turn comes, the machine no longer takes
-      // tasks, or the head is shutting down (the task could not fetch its
-      // inputs), nothing is sent.
+      // tasks or has no room for this one, or the head is shutting down (the
+      // task could not fetch anything from it), nothing is sent.
       const sent = await this.executor.startTask(
-        targetOf(machine),
+        target,
         {
           runDir: dir,
           command: task.command,
@@ -171,22 +230,26 @@ export class Dispatcher {
             SLAIM_TASK_ID: String(task.id),
             SLAIM_TASK_INDEX: String(task.idx),
             SLAIM_JOB_TOKEN: job.token,
-            SLAIM_OS: machine.os ?? "",
-            SLAIM_ARCH: machine.arch ?? "",
+            SLAIM_OS: os,
+            SLAIM_ARCH: arch,
           },
+          inputs,
         },
-        () => !this.paused && current() && takes(),
+        () => !this.paused && current() && takes() && hasRoom(),
       );
-      if (!sent) {
-        // Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
-        // If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
-        // may have taken back what it saw pending there.
-        this.store.transaction(() => {
-          if (this.store.putBack(task) && !takes()) this.emit({ type: "tasks_returned", jobId: task.jobId, machine: machine.name, tasks: 1 });
+      if (!sent) return putBack();
+    } catch (e) {
+      if (e instanceof InputMissing) {
+        const failed = this.store.transaction(() => {
+          if (!this.store.failUnstarted(task, e.message)) return false;
+          this.emit({ type: "tasks_finished", jobId: task.jobId, machine: machine.name, succeeded: 0, failed: 1, cancelled: 0 });
+          return true;
         });
+        // Nothing is wrong with the machine: the next in its queue may have the room.
+        if (failed) this.requestPass();
         return;
       }
-    } catch (e) {
+      if (!sending && this.paused) return putBack(); // broken off by `pause`
       const message = `starting task ${task.id} failed: ${(e as Error).message}`;
       console.error(`${machine.name}: ${message}`);
       // The start may have half happened, so whatever is left of it is
@@ -194,10 +257,10 @@ export class Dispatcher {
       // the policy agent to place anew; if it was cancelled or lost
       // meanwhile, it is left alone.
       this.store.transaction(() => {
-        const lost = this.store.loseTask(task, "start_failed", { kill: true });
+        const lost = this.store.loseTask(task, "start_failed", { kill: sending });
         if (lost) this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
-        if (!lost) this.store.addKill(machine.name, dir);
+        if (!lost && sending) this.store.addKill(machine.name, dir);
         // The machine takes no more tasks until a probe of it succeeds, so a
         // machine that cannot start tasks is not tried over and over. The
         // agent is told, as by the monitor (a draining machine stays

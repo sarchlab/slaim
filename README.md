@@ -94,9 +94,9 @@ tailnet with HTTPS using [Tailscale Serve](https://tailscale.com/kb/1312/serve):
     tailscale serve --bg 8420
 
 This makes it reachable at `https://<head>.<tailnet>.ts.net` for devices on
-the tailnet only. Set `publicUrl` in `config.json` to that URL: workers use it
-to pull inputs, and it appears in the instructions and the join command. A
-reverse proxy works as well. Do not expose slaim to the internet.
+the tailnet only. Set `publicUrl` in `config.json` to that URL: it appears in
+the instructions and the join command, and tasks that fetch inputs themselves
+use it. A reverse proxy works as well. Do not expose slaim to the internet.
 
 ### 3. Login
 
@@ -475,11 +475,10 @@ The data directory holds:
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress. |
 
-This version of slaim keeps its database in schema version 10. It converts a
-`slaim.db` of version 9, the one before, when it starts: in place, all of it or
-nothing. Version 10 records how much of the policy agent's input came from the
-provider's cache and what its runs cost, which is not known of earlier runs. Everything else stays as it
-was. The slaim that wrote it cannot open the file any more after that, so copy
+This version of slaim keeps its database in schema version 12. It converts a
+`slaim.db` of version 11, the one before, when it starts: in place, all of it or
+nothing. Version 12 records which input files slaim is to deliver to a task;
+earlier tasks have none. Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
 the data directory first, with the head stopped, if you may want to go back. A
 database of any other version is refused and left as it is: start with a new
 data directory.
@@ -506,6 +505,10 @@ Each task runs as `sh` in its own directory on a worker,
 `~/<workDir>/users/<user>/jobs/<job>/<task>-<attempt>/` (`<workDir>` is the
 machine's work directory, `slaim` by default), with `stdout` and `stderr`
 captured there.
+The input files that a task names (`inputs`) are put there first. The head sends
+them over SSH to the machine's cache, `~/<workDir>/cache/`, where they are kept
+by their content, so that each goes to a machine once; every task gets a copy.
+When a new file comes, those that no task has used for 14 days are deleted.
 A cancelled task gets SIGTERM with the next poll of its machine, which takes
 new tasks only after that. A process that ignores it is killed 5 s later, and
 may overlap with its replacement until then.
@@ -534,6 +537,7 @@ Source layout:
 | --- | --- |
 | `src/scheduler.ts` | The deterministic dispatcher's rule, a pure function from the machines' queues to the tasks that start. |
 | `src/dispatcher.ts` | Feeds it from the database and starts those tasks. |
+| `src/inputs.ts` | Brings tasks' input files to the machines where they start. |
 | `src/recurrence.ts` | When a repeating wake-up is due next, in local time. |
 | `src/monitor.ts` | Polls workers, each on its own: finished and lost tasks, memory peaks, load. |
 | `src/executor/` | What the head does on workers: `SshExecutor`, the sh scripts it runs, `FakeExecutor`. |

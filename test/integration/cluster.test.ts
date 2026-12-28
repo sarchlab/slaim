@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -6,12 +7,12 @@ import { promisify } from "node:util";
 import { serve, type ServerType } from "@hono/node-server";
 import type { LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSlaim, type Slaim } from "../../src/app.ts";
 import { parseConfig } from "../../src/config.ts";
 import type { Store } from "../../src/db.ts";
 import { SshExecutor } from "../../src/executor/ssh.ts";
-import { PULL_AND_RUN_EXAMPLE } from "../../src/instructions.ts";
+import { INPUTS_EXAMPLE, PULL_EXAMPLE } from "../../src/instructions.ts";
 import { ensureHeadKey } from "../../src/keys.ts";
 import { matches } from "../../src/scheduler.ts";
 import { NO_GAPS } from "../helpers.ts";
@@ -277,14 +278,14 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
     head.slaim.settings.update("ssh", { extraArgs }, "admin");
   });
 
-  it("runs a job end to end: upload inputs, pull them in the task, fetch outputs", async () => {
+  it("runs a job end to end: upload inputs, fetch them in the task as the instructions say, fetch outputs", async () => {
     const job = await api("POST", "/api/jobs", {
       name: "e2e",
       hold: true,
       resources: { cores: 1, memoryMb: 100 },
       tasks: [
         {
-          command: `curl -fsS -H "Authorization: Bearer $SLAIM_JOB_TOKEN" -o in.txt "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/data/in.txt" &&
+          command: `${PULL_EXAMPLE} &&
             tr a-z A-Z < in.txt > out.txt && mkdir -p deep/er && echo nested > deep/er/file &&
             echo "$GREETING from task $SLAIM_TASK_ID (index $SLAIM_TASK_INDEX) on $SLAIM_OS/$SLAIM_ARCH"`,
           env: { GREETING: "it's \"hello\"" },
@@ -316,21 +317,29 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
     expect(listing).not.toContain(".slaim");
   });
 
-  it("runs the upload-and-run example of the instructions as written", async () => {
-    const job = await api("POST", "/api/jobs", {
-      name: "cache sweep",
-      hold: true,
-      resources: { cores: 1, memoryMb: 2000 },
-      tasks: [{ command: PULL_AND_RUN_EXAMPLE }],
-    });
-    expect(job.status).toBe(201);
+  it("runs the upload-and-run example of the instructions as written; a second job with the same program needs no transfer", async () => {
+    const sent = vi.spyOn(executor, "putInput");
+    onTestFinished(() => sent.mockRestore());
     const { arch } = (await api("GET", "/api/machines")).body[0];
     const program = '#!/bin/sh\necho "simulated with $*"\n';
-    expect((await api("PUT", `/api/jobs/${job.body.id}/inputs/bin/sim-linux-${arch}`, program)).status).toBe(201);
-    await api("POST", `/api/jobs/${job.body.id}/start`);
-    const [task] = (await api("GET", `/api/jobs/${job.body.id}/tasks`)).body;
-    expect(await waitFor(task.id, finished)).toMatchObject({ state: "succeeded" });
-    expect((await api("GET", `/api/tasks/${task.id}/files/result.txt`)).body).toBe("simulated with --size 64\n");
+    for (let i = 0; i < 2; i++) {
+      const job = await api("POST", "/api/jobs", {
+        name: "cache sweep",
+        hold: true,
+        resources: { cores: 1, memoryMb: 2000 },
+        inputs: INPUTS_EXAMPLE.inputs,
+        tasks: [{ command: INPUTS_EXAMPLE.command }],
+      });
+      expect(job.status).toBe(201);
+      expect((await api("PUT", `/api/jobs/${job.body.id}/inputs/bin/sim-linux-${arch}`, program)).status).toBe(201);
+      await api("POST", `/api/jobs/${job.body.id}/start`);
+      const [task] = (await api("GET", `/api/jobs/${job.body.id}/tasks`)).body;
+      expect(await waitFor(task.id, finished)).toMatchObject({ state: "succeeded", machine: "w1", attempt: 0 });
+      expect((await api("GET", `/api/tasks/${task.id}/files/result.txt`)).body).toBe("simulated with --size 64\n");
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+    const hash = createHash("sha256").update(program).digest("hex");
+    expect(await docker("exec", workers[0]!.container, "ls", "/home/slaim/slaim/cache")).toBe(hash);
   });
 
   it("records the failure of a task whose environment breaks PATH, once", async () => {

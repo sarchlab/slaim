@@ -56,10 +56,12 @@ const machineOf = (task: Task): string => {
 function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
   // Reading from the worker costs an SSH round trip, so a running task's output is refreshed at the slow rate.
   const live = task.state === "running";
-  // Files exist once the task was started on a machine; they stay on that machine.
-  const started = task.machine !== null && task.state !== "queued" && task.state !== "pending";
+  // Files exist once the task was started on a machine; they stay on that machine. Until its start is confirmed there may
+  // be none: its input files can take a while to get there.
+  const started = task.machine !== null && task.state !== "queued" && task.state !== "pending" && !(task.state === "running" && task.startedAt === null);
   const files = useApiQuery<FileEntry[]>(`/api/tasks/${task.id}/files`, { poll: live ? POLL.slow : POLL.never, enabled: started, scope: runScope(task) });
   const env = Object.entries(task.env);
+  const inputs = Object.entries(task.inputs);
   return (
     <Stack gap="md">
       <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
@@ -77,6 +79,12 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <Title order={5} mb={4}>Command</Title>
         <CopyBlock value={task.command} label="Copy command" />
       </div>
+      {task.state === "failed" && task.exitCode === null && (
+        <div>
+          <Title order={5} mb={4}>Why it failed</Title>
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>It did not run: {task.errorLine}.</Text>
+        </div>
+      )}
       <TaskHistory task={task} />
       {task.stderrTail && (
         <div>
@@ -89,6 +97,13 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <div>
           <Title order={5} mb={4}>Environment</Title>
           <Code block className="mono mono-block">{env.map(([key, value]) => `${key}=${value}`).join("\n")}</Code>
+        </div>
+      )}
+      {inputs.length > 0 && (
+        <div>
+          <Title order={5} mb={4}>Input files</Title>
+          <Text size="xs" c="dimmed" mb={4}>By their names in the task's directory, where slaim puts them: their paths among the job's inputs.</Text>
+          <Code block className="mono mono-block">{inputs.map(([name, path]) => `${name}: ${path}`).join("\n")}</Code>
         </div>
       )}
       {started ? (
