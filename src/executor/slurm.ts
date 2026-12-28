@@ -1,4 +1,4 @@
-import { LEFT_BEHIND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
+import { LEFT_BEHIND, NOT_FOUND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
 import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
@@ -94,20 +94,29 @@ exec /bin/sh .slaim/wrapper.sh
 `.trim();
 
 /**
- * Makes sure that a directory outside of the home is the account's own. Where
- * anybody may write, somebody else may have made it, or a link in its place, and
- * could then swap what slaim keeps there; only a link that root made is the
- * cluster's. The directory is made if there is none, but not those above it: they
- * are for all accounts, and one that this account made would be closed to the others.
+ * Ends the script unless a directory outside of the home is the account's own.
+ * Where anybody may write, somebody else may have made it, or a link in its
+ * place, and could then swap what slaim keeps there; only a link that root made is
+ * the cluster's.
+ */
+const requireOwn = (ownDir: string, workDir: string) => {
+  const dir = sq(ownDir);
+  const why = `${ownDir} must be a directory that belongs to this account, as slaim keeps its files in ${workDir}: it is somebody else's, or there is none and it could not be made`;
+  return `[ -O ${dir} ] && { [ ! -L ${dir} ] || [ -n "$(find ${dir} -prune "(" -user 0 -o -user "$(id -u)" ")")" ]; } || { echo ${sq(why)} >&2; exit 1; }`;
+};
+
+/**
+ * The same, but makes the directory first if there is none. Not those above it:
+ * they are for all accounts, and one that this account made would be closed to the
+ * others. Another script may make it at the same moment.
  */
 const claim = (ownDir: string, workDir: string) => {
   const dir = sq(ownDir);
-  const why = `${ownDir} must be a directory that belongs to this account, as slaim keeps its files in ${workDir}: it is somebody else's, or there is none and it could not be made`;
-  return [
-    `[ -d ${dir} ] || mkdir -m 700 ${dir} || [ -d ${dir} ]`, // another script may just have made it
-    `[ -O ${dir} ] && { [ ! -L ${dir} ] || [ -n "$(find ${dir} -prune "(" -user 0 -o -user "$(id -u)" ")")" ]; } || { echo ${sq(why)} >&2; exit 1; }`,
-  ].join(" && ");
+  return `[ -d ${dir} ] || mkdir -m 700 ${dir} || [ -d ${dir} ] && ${requireOwn(ownDir, workDir)}`;
 };
+
+/** The start of a script that reads what a task has left. In a directory of somebody else's, links could have it read other files of the account. */
+export const beforeReading = (workDir: string, { ownDir }: SlurmTarget) => (ownDir ? `[ -e ${sq(ownDir)} ] || exit ${NOT_FOUND}; ${requireOwn(ownDir, workDir)}; ` : "");
 
 /**
  * Makes the directories that hold all that slaim has in an account, the input

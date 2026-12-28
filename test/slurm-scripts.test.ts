@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, 
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
 import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
@@ -380,21 +380,23 @@ describe("what slaim keeps in an account", () => {
     };
     const signal = new AbortController().signal;
     /** All that slaim does with files there. */
-    const uses: [string, (c: ReturnType<typeof outside>) => Promise<unknown>][] = [
+    const writes: [string, (c: ReturnType<typeof outside>) => Promise<unknown>][] = [
       ["check", (c) => c.executor.checkAccess(c.target)],
       ["poll", (c) => c.poll([], [attempt])],
       ["start", (c) => c.start()],
       ["inputs", (c) => c.executor.missingInputs(c.target, [file], signal)],
       ["input", (c) => c.executor.putInput(c.target, file, Readable.from([Buffer.from("abc")]), signal)],
+    ];
+    const reads: typeof writes = [
       ["list", (c) => c.executor.listFiles(c.target, attempt)],
       ["read", (c) => c.executor.readFile(c.target, attempt, "stdout")],
       ["archive", (c) => c.executor.archive(c.target, attempt)],
     ];
 
     it("is for its owner only too, and nothing of it is in the home", async () => {
-      for (const [name, use] of uses) {
+      for (const [name, write] of writes) {
         const c = outside();
-        await use(c);
+        await write(c);
         expect([name, ...[c.own, `${c.own}/work`, c.workDir, `${c.workDir}/cache`, `${c.workDir}/users`].map(mode)]).toEqual([name, 0o700, 0o700, 0o700, 0o700, 0o700]);
         expect(existsSync(join(c.executor.home, "slaim"))).toBe(false);
       }
@@ -416,14 +418,37 @@ describe("what slaim keeps in an account", () => {
       expect(await text((await c.executor.readFile(c.target, attempt, "stdout"))!)).toBe(`abc${dir}\n`);
     });
 
-    it("is not used below a directory of somebody else's, nor made below one that is not there", async () => {
-      // `/usr` is root's. Links are for the integration tests, but for the account's own.
-      for (const own of ["/usr", join(tempDir(), "nobody has made this", "ada")]) {
-        for (const [name, use] of uses) {
-          const c = outside(own);
-          await expect(use(c), name).rejects.toThrow(`${own} must be a directory that belongs to this account, as slaim keeps its files in ${c.workDir}: it is somebody else's, or there is none and it could not be made`);
-          expect(c.calls()).toEqual([]);
+    const notOwn = (c: ReturnType<typeof outside>) => `${c.own} must be a directory that belongs to this account, as slaim keeps its files in ${c.workDir}: it is somebody else's, or there is none and it could not be made`;
+
+    // `/usr` is root's. Links are for the integration tests, but for the account's own.
+    it.skipIf(process.getuid!() === 0)("is not used below a directory of somebody else's", async () => {
+      for (const [name, use] of [...writes, ...reads]) {
+        const c = outside("/usr");
+        await expect(use(c), name).rejects.toThrow(notOwn(c));
+        expect(c.calls()).toEqual([]);
+      }
+      // Also if it has become theirs since the file was found there.
+      const c = outside("/usr");
+      vi.spyOn(c.executor as unknown as { exists: () => Promise<boolean> }, "exists").mockResolvedValue(true);
+      for (const read of [c.executor.readFile(c.target, attempt, "stdout"), c.executor.archive(c.target, attempt)]) {
+        await expect(text((await read)!)).rejects.toThrow(notOwn(c));
+      }
+    });
+
+    it("is not made to read there, in the home either", async () => {
+      for (const [name, read] of reads) {
+        for (const c of [outside(), outside(join(tempDir(), "nobody has made this", "ada")), Object.assign(cluster(), { own: "", workDir: "" })]) {
+          expect(await read(c), name).toBeNull();
+          expect([existsSync(c.own), existsSync(join(c.executor.home, "slaim"))]).toEqual([false, false]);
         }
+      }
+    });
+
+    it("is not made below a directory that is not there, but may be a link of the account's own", async () => {
+      for (const [name, write] of writes) {
+        const c = outside(join(tempDir(), "nobody has made this", "ada"));
+        await expect(write(c), name).rejects.toThrow(notOwn(c));
+        expect(c.calls()).toEqual([]);
       }
       const c = outside();
       const elsewhere = tempDir();
