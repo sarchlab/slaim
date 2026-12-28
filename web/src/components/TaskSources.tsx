@@ -56,7 +56,9 @@ function Source({ source }: { source: TaskSource }) {
   const path = `${SOURCES}/${source.id}`;
   const check = useAction({
     run: () => api<TaskSource>("POST", `${path}/check`),
-    success: ({ errors }) => (errors.claim ? `“${name}” does not work: see why below` : `“${name}” answers as it should`),
+    // It is asked for a renewal; what else had failed is not known to be mended before it is tried again, which slaim now does.
+    success: ({ errors }) =>
+      errors.renew ? `“${name}” does not work: see why below` : Object.keys(errors).length > 0 ? `“${name}” answers: slaim now tries again what had failed` : `“${name}” answers as it should`,
     invalidates: CHANGED,
   });
   const pause = useAction({

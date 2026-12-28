@@ -49,6 +49,18 @@ test("what is wrong with a source is shown, by the call that failed, and checked
   expect(await screen.findByText("works")).toBeTruthy();
 });
 
+test.each<[string, TaskSource["errors"], TaskSource["errors"], string]>([
+  ["fails, though all was well before", {}, { renew: "it answered 401" }, "“Pool” does not work: see why below"],
+  ["goes well, though an older error is not mended yet", { claim: "it answered 503" }, { claim: "it answered 503" }, "“Pool” answers: slaim now tries again what had failed"],
+])("a check that %s is told as such", async (_, before, after, told) => {
+  let now = source({ errors: before });
+  serveMachines([], { "GET /api/sources": () => json([now]), "POST /api/sources/1/check": () => json((now = source({ errors: after }))) });
+  renderApp(<TaskSources />);
+  await userEvent.click(await button("Check Pool now"));
+  expect(await screen.findByText(told)).toBeTruthy();
+  expect(await screen.findByText("does not work")).toBeTruthy();
+});
+
 test("a source is paused, renamed without its token, and removed after a warning", async () => {
   let now = [source()];
   const writes = serveMachines([], {
