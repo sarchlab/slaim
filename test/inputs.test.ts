@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commandKey, contentHash, type Task } from "../src/db.ts";
-import { dir, job, testCluster, type TestCluster } from "./helpers.ts";
+import { anySize, dir, job, testCluster, type TestCluster } from "./helpers.ts";
 
 /** Submits a held job of alice's, uploads its files and starts it; its tasks are then in the global queue. */
 async function submit(c: TestCluster, body: Record<string, unknown>, files: Record<string, string> = {}): Promise<number> {
@@ -209,10 +209,9 @@ describe("delivery of inputs", () => {
     const other = await submit(c, job(1));
     c.enqueue(id, "m1");
     c.enqueue(other, "m1");
-    await c.slaim.dispatcher.settled(); // no poll was needed
+    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"])); // no poll was needed
     const why = "no input file bin/sim-linux-x86_64 was uploaded for the job";
     expect(tasksOf(c, id)).toMatchObject([1, 2, 3].map(() => ({ state: "failed", machine: null, exitCode: null, startedAt: null, stderrTail: null, errorLine: why, attempt: 0 })));
-    expect(statesOf(c, other)).toEqual(["running"]);
     expect(c.slaim.store.getMachine("m1")).toMatchObject({ status: "ready", error: null });
     expect(worker(c).tasks.size).toBe(1);
 
@@ -225,6 +224,19 @@ describe("delivery of inputs", () => {
     expect(group.body).toHaveLength(3);
     expect((await c.api("alice", "GET", `/api/jobs/${id}`)).body.state).toBe("failed");
     expect((await c.api("alice", "GET", "/api/tasks/1/files")).status).toBe(404);
+  });
+
+  it("needs few scheduling passes for many tasks that fail for lack of a file, and the task behind them starts without a poll", async () => {
+    const c = testCluster();
+    await c.addMachine("m1", { cores: 100 });
+    const id = await submit(c, job(200, { resources: { cores: 1, memoryMb: 1 }, inputs: { a: "a" } }));
+    const other = await submit(c, job(1));
+    c.slaim.store.enqueue({ machine: "m1", jobId: id, count: 200, fit: anySize });
+    const passes = vi.spyOn(c.slaim.dispatcher, "schedule");
+    c.enqueue(other, "m1");
+    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]));
+    await vi.waitFor(() => expect(c.slaim.store.countTasks({ jobId: id, state: "failed" })).toBe(200));
+    expect(passes.mock.calls.length).toBeLessThan(40);
   });
 
   it("sends no other file of the head to a machine that reports a path as its architecture", async () => {

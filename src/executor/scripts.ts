@@ -194,7 +194,9 @@ export function putInputScript(workDir: string, { hash, size }: CachedFile): str
     `mkdir -p ${cacheDir(workDir)}`,
     `cd ${cacheDir(workDir)}`,
     `trap "rm -f ${part}" EXIT`,
-    `trap "exit 1" HUP INT TERM`,
+    // PIPE: once the connection is broken nobody reads stderr either, and saying there what is wrong would
+    // end the shell on the spot, without the trap above.
+    `trap "exit 1" HUP INT TERM PIPE`,
     `cat > ${part}`,
     `if [ $(wc -c < ${part}) -ne ${size} ]; then echo "only part of the file arrived" >&2; exit 1; fi`,
     // Uploads say nothing of modes, and a program must be executable.

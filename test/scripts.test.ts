@@ -1,10 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { describe, expect, it, vi } from "vitest";
+import { putInputScript } from "../src/executor/scripts.ts";
 import { SshExecutor } from "../src/executor/ssh.ts";
 import type { Target, TaskStatus } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
@@ -355,6 +357,20 @@ describe("input files on this machine", () => {
     expect(await executor.missingInputs(here, [file])).toEqual([file.hash]);
     await put(executor, content);
     expect(readFileSync(join(executor.dir("cache"), file.hash), "utf8")).toBe("0123456789");
+  });
+
+  it("leave nothing behind when the connection breaks, and with it whoever reads what the script says", async () => {
+    const executor = new LocalExecutor();
+    const script = putInputScript(here.workDir, { hash: "a".repeat(64), size: 10 });
+    const child = spawn("sh", ["-c", script], { env: { ...process.env, HOME: executor.home } });
+    const exited = once(child, "exit");
+    child.stderr.destroy();
+    await once(child.stderr, "close");
+    child.stdin.write("01234");
+    await vi.waitFor(() => expect(cached(executor)).toHaveLength(1));
+    child.stdin.end();
+    expect(await exited).toEqual([1, null]);
+    expect(cached(executor)).toEqual([]);
   });
 
   it("can be broken off while they are sent", async () => {

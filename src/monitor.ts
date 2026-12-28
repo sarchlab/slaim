@@ -176,7 +176,8 @@ export class Monitor {
   /**
    * Asks for a scheduling pass as soon as the last one allows, e.g. after the
    * policy agent changed a machine's queue. Requests until then share it, so a
-   * run that changes many queues costs one pass. Resolves when it has run.
+   * run that changes many queues costs one pass, as do many tasks that fail at
+   * once for lack of an input file. Resolves when it has run.
    */
   requestSchedule(): Promise<void> {
     return this.requestPass(0);

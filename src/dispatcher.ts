@@ -75,13 +75,16 @@ export class Dispatcher {
   private publicUrl: string;
   /** Called in one transaction with the change it reports. */
   private emit: (event: PolicyEvent) => void;
+  /** Asks for a scheduling pass soon, one for all who ask until then: a pass reads all pending tasks. */
+  private requestPass: () => void;
 
-  constructor(store: Store, executor: Executor, inputs: InputDelivery, publicUrl: string, emit: (event: PolicyEvent) => void) {
+  constructor(store: Store, executor: Executor, inputs: InputDelivery, publicUrl: string, emit: (event: PolicyEvent) => void, requestPass: () => void) {
     this.store = store;
     this.executor = executor;
     this.inputs = inputs;
     this.publicUrl = publicUrl;
     this.emit = emit;
+    this.requestPass = requestPass;
   }
 
   /**
@@ -229,12 +232,13 @@ export class Dispatcher {
       if (!sent) return putBack();
     } catch (e) {
       if (e instanceof InputMissing) {
-        this.store.transaction(() => {
-          if (!this.store.failUnstarted(task, e.message)) return;
+        const failed = this.store.transaction(() => {
+          if (!this.store.failUnstarted(task, e.message)) return false;
           this.emit({ type: "tasks_finished", jobId: task.jobId, machine: machine.name, succeeded: 0, failed: 1, cancelled: 0 });
+          return true;
         });
         // Nothing is wrong with the machine: the next in its queue may have the room.
-        this.schedule();
+        if (failed) this.requestPass();
         return;
       }
       if (!sending && this.paused) return putBack(); // broken off by `pause`

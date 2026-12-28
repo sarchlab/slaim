@@ -58,7 +58,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const { executor } = deps;
 
   const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
-  const dispatcher = new Dispatcher(store, executor, inputs, config.publicUrl, (e) => policy.emit(e));
+  const dispatcher = new Dispatcher(store, executor, inputs, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
   const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
