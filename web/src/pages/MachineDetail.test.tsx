@@ -166,7 +166,7 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   expect((await fact("Jump host")).textContent).toBe("slaim@gate:2222");
   expect((await fact("Slurm partition")).textContent).toBe("batch");
   expect((await fact("Nodes")).textContent).toBe("5 of 40 idle");
-  expect((await fact("Largest task")).textContent).toBe("32 cores, 256.0 GB");
+  expect((await fact("Largest nodes")).textContent).toBe("32 cores, 256.0 GB");
   expect((await fact("Longest run")).textContent).toBe("2 d");
   expect((await fact("Users who can use it")).textContent).toBe("1, and 1 whose account does not work there");
   expect((await fact("Setup line")).textContent).toBe("module load slurm");

@@ -193,7 +193,7 @@ function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size:
       {slurmSize && (
         <>
           <Fact label="Nodes" value={`${count(slurmSize.idleNodes)} of ${count(slurmSize.nodes)} idle`} />
-          <Fact label="Largest task" value={slurmSize.largestNodes.map((n) => `${plural(n.cores, "core")}, ${memory(n.memoryMb)}`).join("; or ")} />
+          <Fact label="Largest nodes" value={slurmSize.largestNodes.map((n) => `${plural(n.cores, "core")}, ${memory(n.memoryMb)}`).join("; or ")} />
           <Fact label="Longest run" value={slurmSize.maxMinutes === null ? "no limit" : duration(slurmSize.maxMinutes * 60_000)} />
         </>
       )}
