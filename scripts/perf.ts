@@ -21,11 +21,12 @@ import { createSlaim } from "../src/app.ts";
 import { parseConfig } from "../src/config.ts";
 import { schedulerInput } from "../src/dispatcher.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
+import { UserKeys } from "../src/keys.ts";
 import { agentTools, concernedWith, snapshot } from "../src/policy/tools.ts";
 import { work } from "../src/policy/work.ts";
 import { fingerprint, schedule } from "../src/scheduler.ts";
 import { machineViews } from "../src/views.ts";
-import { BIG_TASKS, seed } from "./seed.ts";
+import { addSlurmCluster, BIG_TASKS, seed } from "./seed.ts";
 
 const RUNS = Number(process.env.RUNS ?? 30);
 const TARGET_MS = 200;
@@ -169,7 +170,8 @@ console.log(
 // request after the other: one of them waits for the tool call and the pass,
 // which hold up the head. In-process requests issued as the tool returns run
 // before the pass begins.
-for (const m of slaim.store.listMachines()) executor.addWorker(m.host, { cores: m.cores ?? 1, memoryMb: m.memoryMb ?? 1 });
+addSlurmCluster(executor, (user) => new UserKeys(dataDir).ensure(user).keyPath);
+for (const m of slaim.store.listMachines()) if (!m.slurm) executor.addWorker(m.host, { cores: m.cores ?? 1, memoryMb: m.memoryMb ?? 1 });
 const ready = slaim.store.listMachines().filter((m) => m.status === "ready" && !m.draining && m.labels.includes("epyc")).map((m) => m.name);
 const entries = Array.from({ length: 200 }, (_, i) => ({ machine: ready[i % ready.length]!, jobId: big, count: 100 }));
 const runId = slaim.store.startAgentRun({ eventIds: [], provider: "perf", model: "perf", instructions: "", prompt: "" });
