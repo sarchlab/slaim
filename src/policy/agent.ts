@@ -123,8 +123,9 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   one whose time is up (time_limit). slaim asks for three times as long as a task is expected to take,
   at least an hour and at most maxMinutes (null: no limit), and for maxMinutes if nothing tells how long
   it takes, or once its time was up. So a task that was ended after less than maxMinutes (ranMinutes)
-  may be placed there once more. One that ran for maxMinutes must not, as it would start over and end
-  the same way: choose a machine without that limit, or if there is none leave it queued and say so in
+  may be placed there once more. One that ran for maxMinutes must not, nor one whose time was up there
+  twice, as a partition may give less than was asked for (askedMinutes): it would start over and end
+  the same way. Choose a machine without that limit, or if there is none leave it queued and say so in
   its job's session. Place no tasks there that take longer than maxMinutes: enqueue leaves out those
   whose owner said so (estimateMinutes); the others are for you to judge. What was handed to Slurm goes
   on while the partition is unreachable, but how it ended may not be known afterwards: a task that is
