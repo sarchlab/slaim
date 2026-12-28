@@ -69,8 +69,8 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
-  const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets(), ...store.listSources().map((s) => s.token)];
-  /** Takes out the API keys, and the tokens of task sources, of this moment, also once they have been replaced, and those there are when it is used. */
+  const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
+  /** Takes out the API keys of this moment, also once they have been replaced, and those there are when it is used. */
   const currentRedactor = (): Redact => {
     const atStart = apiKeys();
     return (value) => redactor([...atStart, ...apiKeys()])(value);

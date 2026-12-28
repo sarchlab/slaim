@@ -10,6 +10,7 @@ import { hashToken } from "../src/auth.ts";
 import { isOwnNetwork, Outside } from "../src/outside.ts";
 import { offeredJobSchema, offeredRunSchema } from "../src/sources.ts";
 import { dir, job, tempDir, testCluster, type TestCluster } from "./helpers.ts";
+import { call, say, scripted } from "./model.ts";
 
 const TOKEN = "pool-token-123456";
 const MINUTE = 60_000;
@@ -940,6 +941,41 @@ describe("a source's token", () => {
     expect(await jobs(c)).toHaveLength(1);
     const bearer = `Bearer ${TOKEN}`;
     expect(seen).toEqual({ "/pool/renew": bearer, "/pool/claim": bearer, "/pool/a": bearer, "elsewhere/a": undefined, "/other/b": undefined, "elsewhere/c": undefined, "/poolside/d": undefined });
+  });
+
+  it("is not sent after a redirect of a file that comes once the source was removed", async () => {
+    let hold: ServerResponse | undefined;
+    const asked: string[] = [];
+    const service = await serve((req, res) => {
+      asked.push(req.url!);
+      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: { ...program, url: `${service}/a` } } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
+      else if (req.url === "/a") hold = res;
+      else res.end('{"gone":[]}');
+    });
+    const c = head();
+    await add(c, service);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(hold).toBeDefined());
+    await c.api("alice", "DELETE", "/api/sources/1");
+    hold!.writeHead(302, { location: "/b" }).end();
+    await c.slaim.sources.settled();
+    expect(asked).toEqual(["/renew", "/claim", "/a"]);
+  });
+
+  it("changes nothing for the policy agent, which is told nothing of sources: a user could choose a word that it needs", async () => {
+    const service = await serve((req, res) => (req.url === "/renew" ? res.end('{"gone":[]}') : res.writeHead(500).end("no luck")));
+    const model = scripted(call(["query_state", {}], ["query_job", { jobId: 1 }]), say("Looked."));
+    const c = head({ model });
+    await c.addMachine("m1");
+    expect((await c.api("alice", "POST", "/api/sources", { name: "Pool", url: service, token: "memoryMb" })).status).toBe(201);
+    await look(c);
+    expect((await views(c))[0].errors.claim).toContain("no luck");
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    await c.slaim.policy.idle();
+    expect(model.doGenerateCalls).toHaveLength(2);
+    const { prompt } = model.doGenerateCalls[1]!;
+    for (const { role, content } of prompt.filter((m) => m.role !== "assistant" && m.role !== "user")) expect(JSON.stringify(content), role).toContain("memoryMb");
+    expect(JSON.stringify(prompt)).not.toMatch(/\[API key\]|no luck/);
   });
 
   it("is not sent after a redirect of a call, and is in nothing that slaim says", async () => {

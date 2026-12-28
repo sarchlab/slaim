@@ -653,8 +653,8 @@ fetches it. The service implements three calls, which
 - **Safety**: only `https`, and no address in the head's own network, for the source
   as for files, nor by a redirect: the address that is really connected to counts. The
   token goes only to addresses below the base address, and calls follow no
-  redirects. It is in no log, error or answer, and not in what the policy agent sees.
-  Dev mode allows `http` and all addresses.
+  redirects. It is in no log, error or answer. The policy agent is told nothing of
+  sources, only of their jobs. Dev mode allows `http` and all addresses.
 
 ## Website
 

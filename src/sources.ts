@@ -508,9 +508,8 @@ export class Sources {
     const pauses = [...(this.ctx.fetchPausesMs ?? FETCH_PAUSES_MS)];
     for (;;) {
       try {
-        goOn();
         const hash = createHash("sha256");
-        const body = await this.open(source, text);
+        const body = await this.open(source, text, goOn);
         await pipeline(body, async function* (chunks: AsyncIterable<Buffer>) {
           for await (const chunk of chunks) {
             goOn();
@@ -532,7 +531,8 @@ export class Sources {
     }
   }
 
-  private async open(source: Source, text: string): Promise<Readable | Buffer[]> {
+  /** `goOn` is called before each request, also after a redirect, and throws if there is to be none. */
+  private async open(source: Source, text: string, goOn: () => void): Promise<Readable | Buffer[]> {
     if (/^data:/i.test(text)) {
       const answer = await fetch(text).catch(() => {
         throw new Error("not a valid data: address");
@@ -543,7 +543,7 @@ export class Sources {
     const headers = (url: URL): Record<string, string> =>
       url.origin === base.origin && url.pathname.startsWith(base.pathname) ? { authorization: `Bearer ${source.token}` } : {};
     const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(FETCH_MS)]);
-    const answer: Answer = await this.outside.get(this.outside.url(text), headers, signal);
+    const answer: Answer = await this.outside.get(this.outside.url(text), (to) => (goOn(), headers(to)), signal);
     if (answer.statusCode === 200) return answer.body;
     await answer.body.dump();
     throw new Error(`the answer was ${answer.statusCode}`);
