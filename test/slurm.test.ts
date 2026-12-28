@@ -408,6 +408,61 @@ describe("tasks on a partition", () => {
     expect(c.login.killed).toEqual([dir("2-0")]);
   });
 
+  // "alice" comes before "bob" wherever one follows the other.
+  it.each(["checkAccess", "probe", "poll"] as const)("do not wait for another user's account that does not answer: %s", async (method) => {
+    const c = await withPartition();
+    for (const [i, user] of ["alice", "bob"].entries()) {
+      await connect(c, user);
+      await c.api(user, "POST", "/api/jobs", job(1));
+      c.enqueue(i + 1, "cluster");
+    }
+    await c.tick();
+    // Only an account that did not work is checked again.
+    if (method === "checkAccess") c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", "sbatch: error: Unable to contact slurm controller");
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const real = c.executor[method].bind(c.executor) as (...args: unknown[]) => Promise<never>;
+    const holding = vi.fn();
+    vi.spyOn(c.executor, method as "poll").mockImplementation(async (target, ...args) => {
+      if (target.user === "alice-hpc") await (holding(), held);
+      return real(target, ...args);
+    });
+    const passed = pass(c, 5 * MINUTE);
+    await vi.waitFor(() => expect(holding).toHaveBeenCalled());
+
+    await c.api("bob", "POST", "/api/jobs/2/cancel");
+    await vi.waitFor(() => expect(c.login.killed).toEqual([dir("2-0", 2, "bob")]));
+    expect(holding).toHaveBeenCalledTimes(1);
+    // The head does not go down in the middle of it.
+    let stopped = false;
+    const stopping = c.slaim.monitor.stop().then(() => (stopped = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
+    go();
+    await Promise.all([stopping, passed]);
+  });
+
+  it("make room for the next as soon as it is known that they are over, however long the answer took", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 8, memoryMb: 1000 } }));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    c.executor.finish(dir("1-0"), 0);
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const poll = c.executor.poll.bind(c.executor);
+    const spy = vi.spyOn(c.executor, "poll").mockImplementation(async (...args) => (await held, poll(...args)));
+    const passed = pass(c, MINUTE);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await c.slaim.monitor.requestSchedule(); // so that the pass that this tick began with is over
+    expect(await task(c, 2)).toMatchObject({ state: "pending" });
+    go();
+    await passed;
+    expect(await task(c, 1)).toMatchObject({ state: "succeeded" });
+    expect(await task(c, 2)).toMatchObject({ state: "running" });
+  });
+
   it("keep a kill of which nobody can be sure yet, and are not asked about any more often for it", async () => {
     const c = await withPartition();
     await connect(c, "alice");

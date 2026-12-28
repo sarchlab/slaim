@@ -19,7 +19,8 @@ const keyIsRefused = ({ host }: Machine, { username: user }: SlurmAccount, error
  * with the account that they have connected. So each user's tasks are asked
  * about apart; whether their account works on a partition is found out, and
  * held against them alone (`slurm_access`); and what the partition is, slaim
- * asks through whichever account gets an answer.
+ * asks through whichever account gets an answer. All this goes on side by side:
+ * an account that is slow to answer, or does not, holds up nobody else's tasks.
  *
  * A partition is `unprobed` until one does. Later, if none does for a while,
  * it is `unreachable`: it starts nothing new, but what was handed to Slurm runs
@@ -30,8 +31,8 @@ export class Partitions {
   private polled = new Map<string, { at: number; failures: number; undelivered: string[] }>();
   /** The first two of what the partition is, by machine id. */
   private probed = new Map<number, { at: number; failures: number }>();
-  /** The accounts that are being checked, by user and address. */
-  private checking = new Set<string>();
+  /** What is being done, by what it is: nothing is begun again before it is over. */
+  private doing = new Map<string, Promise<void>>();
 
   private store: Store;
   private executor: Executor;
@@ -57,8 +58,24 @@ export class Partitions {
     this.options = options;
   }
 
-  /** Does what is due on a partition: each part has its own interval. */
-  async poll(machine: Machine): Promise<void> {
+  /** What `poll` has begun and is not over yet. */
+  underWay = (): Promise<void>[] => [...this.doing.values()];
+
+  /**
+   * Begins what is due on a partition: each part has its own interval, and
+   * `over` is called after each. Resolves when all that is under way by then
+   * is over; the next call need not wait for that.
+   */
+  async poll(machine: Machine, over: () => void): Promise<void> {
+    /** Begins something, unless it is under way. */
+    const begin = (what: string, work: () => Promise<unknown>) => {
+      if (this.doing.has(what)) return;
+      const done = work().catch((e) => console.error(`${what} failed:`, e)).then(() => {
+        this.doing.delete(what);
+        over();
+      });
+      this.doing.set(what, done);
+    };
     const accounts = this.store.slurmAccess(machine);
     // Nobody can kill what ran under an account that was removed all the same.
     const owners = new Set(accounts.map((a) => userKey(a.user)));
@@ -67,16 +84,20 @@ export class Partitions {
       if (machine.status !== "unprobed" || machine.error !== null) this.store.updateMachine(machine.name, { status: "unprobed", error: null });
       return;
     }
-    const answers = await Promise.all(
-      accounts.map(async (a) => {
-        await this.checkIfDue(a, machine);
-        return this.pollTasks(machine, a.user);
-      }),
-    );
+    const here = `${machine.name} (machine ${machine.id})`; // another may have its name later
+    for (const { user, address } of accounts) {
+      const isDue = (m: Machine) => this.checkIsDue(m, user);
+      // With the cluster's other partitions where it is due, so that a login that is refused is tried only once.
+      if (isDue(machine)) begin(`checking ${user}'s account at ${address}`, () => this.check(user, this.store.partitionsAt(address).filter(isDue), isDue));
+      begin(`asking about ${user}'s tasks on ${here}`, async () => {
+        // Once more for what is to be killed since.
+        if (await this.pollTasks(machine, user)) await this.pollTasks(machine, user);
+      });
+    }
     const last = this.probed.get(machine.id);
     const settled = machine.status === "ready" && last?.failures === 0;
-    const back = machine.status === "unreachable" && answers.includes(true);
-    if (!last || back || Date.now() - last.at >= (settled ? this.options().reprobeMinutes * 60_000 : this.pollMs())) await this.probe(machine);
+    if (!last || Date.now() - last.at >= (settled ? this.options().reprobeMinutes * 60_000 : this.pollMs())) begin(`probing ${here}`, () => this.probe(machine));
+    await Promise.all(this.underWay());
   }
 
   private pollMs = () => this.options().slurmPollSeconds * 1000;
@@ -97,36 +118,30 @@ export class Partitions {
     this.polled.set(key, { at: now, failures, undelivered });
     const answer = await this.taskPolls.send(machine, this.target(machine, user), business, () => this.store.isRegistered(machine));
     if (!answer) return false;
-    const failed = "error" in answer;
-    this.polled.set(key, { at: now, failures: failed ? failures + 1 : 0, undelivered: failed ? undelivered : (answer.result.undelivered ?? []) });
+    if (!("error" in answer)) {
+      this.polled.set(key, { at: now, failures: 0, undelivered: answer.result.undelivered ?? [] });
+      return true;
+    }
+    // Read anew: a check may have succeeded meanwhile.
+    const inARow = (this.polled.get(key)?.failures ?? 0) + 1;
+    this.polled.set(key, { at: now, failures: inARow, undelivered });
     // Their tasks go on there; only no more of them start.
-    if (failed && failures + 1 >= this.options().unreachableAfterPolls && this.store.hasSlurmAccess(machine, user)) this.store.setSlurmAccess(machine, user, answer.error.message);
-    return !failed;
+    if (inARow >= this.options().unreachableAfterPolls && this.store.hasSlurmAccess(machine, user)) this.store.setSlurmAccess(machine, user, answer.error.message);
+    return false;
   }
 
   private access = (machine: Machine, user: string): SlurmAccess | undefined => this.store.slurmAccess(machine).find((a) => a.user === user);
 
   /**
-   * Checks an account again whose tasks may not start on the partition, now
-   * and then, and one that was not checked there yet. Not if the compute nodes
-   * did not see the work directory: no check can tell whether they do now, so
-   * the user has to say when it is worth another task.
+   * Whether it is time to check an account: one that was not checked on the
+   * partition yet, and now and then one whose tasks may not start there. Not if
+   * the compute nodes did not see the work directory: no check can tell whether
+   * they do now, so the user has to say when it is worth another task.
    */
-  private async checkIfDue({ user, address }: SlurmAccess, machine: Machine): Promise<void> {
-    const isDue = (m: Machine) => {
-      const a = this.access(m, user);
-      if (!a || a.error === DIRECTORY_NOT_SEEN(m)) return false;
-      return a.checkedAt === null || (a.error !== null && Date.now() - a.checkedAt >= this.options().reprobeMinutes * 60_000);
-    };
-    const key = `${user} ${address}`;
-    if (this.checking.has(key) || !isDue(machine)) return;
-    this.checking.add(key);
-    try {
-      // With the cluster's other partitions where it is due, so that a login that is refused is tried only once.
-      await this.check(user, this.store.partitionsAt(address).filter(isDue), isDue);
-    } finally {
-      this.checking.delete(key);
-    }
+  private checkIsDue(machine: Machine, user: string): boolean {
+    const a = this.access(machine, user);
+    if (!a || a.error === DIRECTORY_NOT_SEEN(machine)) return false;
+    return a.checkedAt === null || (a.error !== null && Date.now() - a.checkedAt >= this.options().reprobeMinutes * 60_000);
   }
 
   /**

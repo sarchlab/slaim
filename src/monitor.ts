@@ -145,8 +145,11 @@ export class Monitor {
     clearTimeout(this.due?.timer);
     this.due?.resolve();
     this.due = null;
-    while (this.polls.size > 0) await Promise.allSettled([...this.polls.values()].map((p) => p.next ?? p.current));
+    while (this.underWay().length > 0) await Promise.all(this.underWay());
   }
+
+  /** The polls that are not over yet, and what else goes on at partitions; whether they succeed does not matter here. */
+  private underWay = (): Promise<void>[] => [...[...this.polls.values()].map((p) => (p.next ?? p.current).catch(() => {})), ...this.partitions.underWay()];
 
   /**
    * Polls every machine and lets the scheduler run. The scheduler does not
@@ -169,6 +172,12 @@ export class Monitor {
    */
   private requestPoll(machine: Machine): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    if (machine.slurm) {
+      // That does several things at once, and sees to it that none of them overlaps itself. A pass is due also if there is nothing to do.
+      const passSoon = () => void this.requestPass(PASS_DELAY_MS);
+      passSoon();
+      return this.partitions.poll(machine, passSoon);
+    }
     const running = this.polls.get(machine.id);
     if (!running) {
       const current = this.pollMachine(machine).finally(() => {
@@ -200,9 +209,7 @@ export class Monitor {
 
   /** Resolves when no poll is under way and no scheduling pass is due: for tests and measurements. */
   async settled(): Promise<void> {
-    while (this.due || this.polls.size > 0) {
-      await Promise.all([this.due?.done, ...[...this.polls.values()].map((p) => (p.next ?? p.current).catch(() => {}))]);
-    }
+    while (this.due || this.underWay().length > 0) await Promise.all([this.due?.done, ...this.underWay()]);
   }
 
   /**
@@ -327,7 +334,6 @@ export class Monitor {
   }
 
   private async pollMachine(machine: Machine): Promise<void> {
-    if (machine.slurm) return this.partitions.poll(machine);
     const business = this.taskPolls.business(machine);
     const applies = this.issue(machine);
     const answer = await this.taskPolls.send(machine, targetOf(machine), business, applies);
