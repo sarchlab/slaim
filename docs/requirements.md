@@ -378,7 +378,8 @@ only to hardware safety.
   - Not before one minute after the last run began: a machine's queue ran
     empty while tasks wait in the global queue (told once, and not if the
     agent emptied it), running tasks lost, pending tasks sent back as their
-    owner's account on a Slurm cluster stopped working, tasks back in their queue instead
+    owner's account on a Slurm cluster stopped working, such an account that
+    works now if its user has queued tasks, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
     error, removed), long-waiting jobs, and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
@@ -504,7 +505,8 @@ accounts there are personal.
   every few minutes while it does not work. The result is per partition, as an
   account may be allowed on one and not on another. A user without an account
   that works on a partition gets no tasks there; when one stops working, the
-  user's pending tasks go back to the global queue, and the agent is told. A
+  user's pending tasks go back to the global queue, and the agent is told. The
+  agent is also told when one begins to work while its user has queued tasks. A
   start that fails is held against the user's account, not against the
   partition.
 - An account cannot be changed or removed, nor its user, while tasks run or are

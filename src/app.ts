@@ -100,7 +100,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   });
   const monitorOptions = () => settings.get("monitor");
   const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e));
-  const partitions = new Partitions(store, executor, taskPolls, target, monitorOptions);
+  const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
   const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
   const closing = new AbortController();
   const auth = new Auth(store, config.auth, deps.fetch);

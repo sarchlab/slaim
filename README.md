@@ -236,7 +236,8 @@ made on the head, where the private half stays; that it opens an account is
 the proof that the account is theirs, so no admin has to approve anything. The
 page says for each partition whether the account works, or what `ssh` or
 `sbatch` said. slaim looks at an account that does not work again every few
-minutes. The username is shown to its user and to admins only.
+minutes, and tells the policy agent when it does. The username is shown to its
+user and to admins only.
 
 A user without an account that works on a partition gets no tasks there. If an account
 stops working, its user's pending tasks go back to the global queue. While tasks

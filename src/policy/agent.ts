@@ -33,7 +33,8 @@ standalone session, a message, the end of a lasting session, a change of the glo
 machine's note, a wake-up you scheduled.
 Soon, but at most once a minute, by: a machine whose queue ran empty while tasks wait in the global
 queue (queue_empty); a machine that became ready, draining, unreachable or in error, or was removed
-(machine_changed); tasks that were lost (tasks_lost); a running task that was stopped as its machine
+(machine_changed); a user with queued tasks whose account on a Slurm cluster has begun to work
+(account_works); tasks that were lost (tasks_lost); a running task that was stopped as its machine
 ran short of memory, or by Slurm as it used more than was booked (tasks_stopped); pending tasks that
 their machine can no longer hold, and that are queued again (tasks_too_large); pending tasks whose
 owner's account on a Slurm cluster no longer works, queued again as well (tasks_shut_out); tasks that

@@ -545,6 +545,7 @@ export type PolicyEvent =
   | { type: "tasks_stopped"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_shut_out"; jobId: number; machine: string; tasks: number }
+  | { type: "account_works"; user: string; machine: string }
   | { type: "machine_changed"; machine: string; status: string }
   | { type: "queue_empty"; machine: string }
   | { type: "job_waiting_long"; jobId: number }

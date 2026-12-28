@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ownerOf, userKey, type Machine, type SlurmAccess, type Store } from "./db.ts";
 import { PartitionError, addressKey, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
+import type { PolicyEvent } from "./policy/events.ts";
 import { DIRECTORY_NOT_SEEN, type TaskPolls } from "./taskpolls.ts";
 
 /**
@@ -37,13 +38,22 @@ export class Partitions {
   private taskPolls: TaskPolls;
   /** How a machine is reached for a user (see `targetFor`). */
   private target: (machine: Machine, user: string) => Target;
+  private emit: (event: PolicyEvent) => void;
   private options: () => MonitorOptions;
 
-  constructor(store: Store, executor: Executor, taskPolls: TaskPolls, target: (machine: Machine, user: string) => Target, options: () => MonitorOptions) {
+  constructor(
+    store: Store,
+    executor: Executor,
+    taskPolls: TaskPolls,
+    target: (machine: Machine, user: string) => Target,
+    emit: (event: PolicyEvent) => void,
+    options: () => MonitorOptions,
+  ) {
     this.store = store;
     this.executor = executor;
     this.taskPolls = taskPolls;
     this.target = target;
+    this.emit = emit;
     this.options = options;
   }
 
@@ -129,10 +139,20 @@ export class Partitions {
       // If the user has changed the account meanwhile, that has a check of its own.
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
       if (!this.store.isRegistered(m)) continue;
-      this.store.setSlurmAccess(m, user, error);
+      this.store.transaction(() => {
+        const worked = this.store.hasSlurmAccess(m, user);
+        this.store.setSlurmAccess(m, user, error);
+        if (error === null && !worked) this.announce(m, user);
+      });
       if (error === null) this.polled.delete(keyOf(m, user)); // what failed before says nothing any more
       if (isRefused(error)) refused = error;
     }
+  }
+
+  /** Tells the policy agent that a user's account works on a partition now, if tasks of theirs wait for a machine. One that is yet to become ready tells of itself. */
+  private announce({ name }: Machine, user: string): void {
+    const { status, draining } = this.store.getMachine(name)!;
+    if (status === "ready" && !draining && this.store.hasQueuedTasks(user)) this.emit({ type: "account_works", user, machine: name });
   }
 
   /** A user has connected an account or asks how it is: checks it on all partitions of the cluster, and probes those that nobody could before. */

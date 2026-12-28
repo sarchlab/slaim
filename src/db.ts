@@ -2026,9 +2026,13 @@ export class Store {
     );
   }
 
-  /** Whether tasks wait in the global queue that may be put in a machine's queue: of a job that its owner does not hold. */
-  hasQueuedTasks(): boolean {
-    return !!this.get("SELECT 1 FROM jobs WHERE held = 0 AND EXISTS (SELECT 1 FROM tasks WHERE jobId = jobs.id AND state = 'queued') LIMIT 1");
+  /** Whether tasks wait in the global queue, of this user if one is given, that may be put in a machine's queue: of a job that its owner does not hold. */
+  hasQueuedTasks(user?: string): boolean {
+    return !!this.get(
+      `SELECT 1 FROM jobs WHERE held = 0 AND (?1 IS NULL OR user = ?1 COLLATE NOCASE)
+         AND EXISTS (SELECT 1 FROM tasks WHERE jobId = jobs.id AND state = 'queued') LIMIT 1`,
+      user ?? null,
+    );
   }
 
   /** How many queued tasks of a job, within the range of indices, need more than any of `fit` allows, with `memoryMb` booked for each as for `enqueue`. */

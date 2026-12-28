@@ -485,4 +485,28 @@ describe("the policy agent", () => {
     expect(ofJob).toMatchObject({ job: { waitingInSlurm: 1 }, tasks: [{ index: 0, waitsInSlurm: true }, { index: 1, runningForMs: 0 }] });
     expect(ofTask).toMatchObject({ taskId: 1, state: "running", waitsInSlurm: true });
   });
+
+  it("is told when an account begins to work, if its user has tasks that wait for a machine", async () => {
+    const c = await withPartition();
+    await add(c, "second", "other");
+    const told = vi.spyOn(c.slaim.store, "addAgentEvent");
+    const events = () => told.mock.calls.map(([event]) => event).filter((e) => e.type === "account_works" || e.type === "machine_changed");
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    await c.api("carol", "POST", "/api/jobs", job(1, { hold: true }));
+    // The first account that works makes the partitions ready, of which the agent is told anyway.
+    await connect(c, "bob");
+    expect(events()).toEqual(["cluster", "second"].map((machine) => ({ type: "machine_changed", machine, status: "ready" })));
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    for (const user of ["alice", "carol", "dave"]) await connect(c, user);
+    const alices = ["cluster", "second"].map((machine) => ({ type: "account_works", user: "alice", machine }));
+    expect(events().slice(2)).toEqual(alices);
+    // It works still, which is nothing new; and one of them takes nothing now.
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    await c.api("admin", "POST", "/api/admin/machines/second/drain", {});
+    c.login.reachable = false;
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    c.login.reachable = true;
+    await pass(c, 5 * MINUTE);
+    expect(events().filter((e) => e.type === "account_works")).toEqual([...alices, alices[0]]);
+  });
 });

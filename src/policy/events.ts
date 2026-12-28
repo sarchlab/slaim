@@ -32,6 +32,8 @@ export type PolicyEvent =
   | { type: "tasks_too_large"; jobId: number; machine: string; tasks: number }
   // Pending tasks of a user whose account on the partition of a Slurm cluster does not work any more: they are in the global queue again.
   | { type: "tasks_shut_out"; jobId: number; machine: string; tasks: number }
+  // The account of a user with queued tasks has begun to work on a partition of a Slurm cluster that takes tasks: theirs may be put there now.
+  | { type: "account_works"; user: string; machine: string }
   // `status` as the agent sees it: "ready", "draining", "unreachable", "error", or "removed".
   | { type: "machine_changed"; machine: string; status: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
@@ -71,6 +73,7 @@ export function urgency(event: PolicyEvent, queueIsEmpty: () => boolean): "now" 
       return "now";
     case "queue_empty":
     case "machine_changed":
+    case "account_works":
     case "tasks_lost":
     case "tasks_returned":
     case "tasks_stopped":
@@ -104,7 +107,7 @@ export function addCounts<T extends CountEvent>(a: T, b: T): T {
 export const outlastsOff = (event: PolicyEvent): boolean =>
   [
     "global_note_changed", "session_ended", "wakeup_due", "message_posted", "machine_note_changed",
-    "job_started", "machine_changed", "queue_empty",
+    "job_started", "machine_changed", "account_works", "queue_empty",
   ].includes(event.type) || isCount(event);
 
 /**
