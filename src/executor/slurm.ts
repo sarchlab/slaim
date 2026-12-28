@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { LEFT_BEHIND, NOT_FOUND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
 import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
@@ -191,6 +192,8 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * e.g. because the account may store nothing more.
  */
 export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
+  // A line that is in no job's name, whatever users call their jobs: it is another one each time.
+  const end = `end-${randomBytes(8).toString("hex")}`;
   return `
 ${setUp(slurm)}
 ${IN_UTC}
@@ -220,17 +223,18 @@ over() {
   case "$state" in -|${OVER.join("|")}) true ;; *) false ;; esac
 }
 # In one pass over the list: with many jobs and tasks, a search of it in the shell for each task takes longer than a
-# poll may. awk reads the names of the tasks' jobs, an empty line and the list, all on stdin, as arguments have a limit.
-# It prints what the list has of each, in the order in which the loops look. If it fails, they find too few lines, and
-# the script fails too.
-printf '%s\\n' ${[...kill, ...watch].map((t) => sq(`${workDir}/${t}`)).join(" ")} '' "$jobs" | LC_ALL=C awk -F'|' '
+# poll may. awk reads the names of the tasks' jobs, an empty line, the list and a last line, all on stdin, as arguments
+# have a limit. It prints what the list has of each, in the order in which the loops look, but nothing before that last
+# line: a job that is not in a list that was cut off may still run. If the loops find too few lines, the script fails.
+printf '%s\\n' ${[...kill, ...watch].map((t) => sq(`${workDir}/${t}`)).join(" ")} '' "$jobs" ${end} | LC_ALL=C awk -F'|' '
   !listed { if ($0 == "") listed = 1; else names[++n] = $0; next }
   NF > 1 && !($1 in rows) { rows[$1] = substr($0, length($1) + 2) }
-  END { for (i = 1; i <= n; i++) print ((names[i] in rows) ? rows[names[i]] : "-|-||") }
+  $0 == "${end}" { for (i = 1; i <= n; i++) print ((names[i] in rows) ? rows[names[i]] : "-|-||") }
 ' | {
   for t in ${kill.map(sq).join(" ")}; do
     look
-    over || scancel --user="$me" --name="$root/$t" || exit 1
+    # On stdin are the lines for the other tasks, which a site's own scancel may read.
+    over || scancel --user="$me" --name="$root/$t" < /dev/null || exit 1
     [ "$state" != - ] || [ -e "$t/.slaim/killed" ] || echo "unmarked $t"
   done
   for t in ${watch.map(sq).join(" ")}; do

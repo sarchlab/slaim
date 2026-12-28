@@ -483,6 +483,40 @@ describe("asking Slurm about tasks", () => {
     await expect(c.poll([attempt])).rejects.toThrow("Unable to contact slurm controller");
   });
 
+  it("cancels all also if a site's scancel reads what is on its stdin", async () => {
+    for (const reads of ["read -r line", "cat > /dev/null"]) {
+      const c = cluster();
+      const dirs = ["1-0", "2-0", "3-0"].map((t) => `users/alice/jobs/1/${t}`);
+      c.queue(...dirs.map((dir): [string, string] => [dir, "RUNNING"]), [attempt, "PENDING"], [other, "RUNNING"]);
+      c.command("scancel", `${reads}; echo "$*" >> "$(dirname "$0")/log"`);
+      const { tasks } = await c.poll([attempt, other], dirs);
+      expect(c.calls()).toEqual(dirs.map((dir) => expect.stringContaining(`--name=slaim/${dir}`)));
+      expect([...tasks]).toMatchObject([[attempt, { state: "waiting" }], [other, { state: "running" }]]);
+    }
+  });
+
+  it("fails if the list is cut off on its way, as a job that is not in what is left may still run", async () => {
+    const c = cluster();
+    await c.start();
+    await c.start({ runDir: other });
+    // What would pass for the end of a task that Slurm may have killed for its memory.
+    writeFileSync(join(c.executor.dir(other), ".slaim/exit_code"), "0\n");
+    c.queue([attempt, "RUNNING"], [other, "RUNNING"]);
+    const { length } = c.calls();
+    /** awk gets only what this lets through of two names, an empty line, two jobs and the last line, and then what looks like the end. */
+    const cutOff = (by: string) => c.command("awk", `[ "$1" != -F= ] || exec /usr/bin/awk "$@"; ${by} | /usr/bin/awk "$@"`);
+    for (const by of ["head -n 0", "head -n 1", "head -n 3", "head -n 4", `{ head -n 4; printf 'slaim/${other}|COMPL'; }`, "head -n 5"]) {
+      cutOff(by);
+      await expect(c.poll([attempt, other]), by).rejects.toThrow("exit 1");
+      await expect(c.poll([attempt], [other]), by).rejects.toThrow("exit 1");
+    }
+    expect([c.calls().length - length, c.has(".slaim/ended", other)]).toEqual([0, false]);
+    cutOff("head -n 6");
+    expect([...(await c.poll([attempt, other])).tasks.values()]).toMatchObject([{ state: "running" }, { state: "running" }]);
+    expect(await c.poll([], [other])).toMatchObject({ undelivered: [] });
+    expect(c.calls().at(-1)).toContain(`--name=slaim/${other}`);
+  });
+
   it("fails if the list cannot be read to its end, which is not to pass for no jobs either", async () => {
     const c = cluster();
     await c.start();
