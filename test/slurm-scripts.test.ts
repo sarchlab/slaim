@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -428,11 +428,15 @@ describe("what slaim keeps in an account", () => {
         expect(c.calls()).toEqual([]);
       }
       // Also if it has become theirs since the file was found there.
-      const c = outside("/usr");
+      let c = outside("/usr");
       vi.spyOn(c.executor as unknown as { exists: () => Promise<boolean> }, "exists").mockResolvedValue(true);
       for (const read of [c.executor.readFile(c.target, attempt, "stdout"), c.executor.archive(c.target, attempt)]) {
         await expect(text((await read)!)).rejects.toThrow(notOwn(c));
       }
+      // Nor by the job, on a node where it is another's. It says nothing of a wrapper that is not there.
+      c = outside();
+      await c.start();
+      expect(spawnSync("sh", [join(c.workDir, attempt, ".slaim/batch.sh"), "/usr"], { encoding: "utf8" })).toMatchObject({ status: 1, stderr: "" });
     });
 
     it("is not made to read there, in the home either", async () => {

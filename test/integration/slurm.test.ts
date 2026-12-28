@@ -386,6 +386,22 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(await access("alice")).toMatchObject({ works: true, error: null });
   });
 
+  it("runs nothing that a compute node has in the place of the work directory, made by somebody else", async () => {
+    // As if each node had a disk of its own there.
+    const own = { name: "own-disk", ...place(address), capCores: 4, workDir: "/tmp/{user}/slaim", slurm: { partition: "elsewhere" } };
+    expect((await api("admin", "POST", "/api/admin/machines", own)).body).toMatchObject({ status: "ready" });
+    const { body: job } = await api("alice", "POST", "/api/jobs", { hold: true, resources: { cores: 1, memoryMb: 100 }, tasks: [{ command: "true" }] });
+    const taskId = slaim.store.listTasks({ jobId: job.id, limit: 1 })[0]!.id;
+    const dir = `/tmp/alice/slaim/users/alice/jobs/${job.id}/${taskId}-0/.slaim`;
+    await onApart(`su bob -c "umask 0; mkdir -p ${dir} && echo 'id -un > /tmp/taken' > ${dir}/wrapper.sh"`);
+    await api("alice", "POST", `/api/jobs/${job.id}/start`);
+    enqueue(job.id, "own-disk");
+    await waitFor(taskId, sentBack);
+    expect(await lastReason(taskId)).toBe("start_failed");
+    expect(await access("alice", "own-disk")).toMatchObject({ works: false, error: expect.stringContaining("the compute nodes do not see the work directory, /tmp/{user}/slaim") });
+    expect(await onApart(`ls /tmp/taken 2>&1 || true; ls ${dir}`)).toMatch(/No such file or directory\nwrapper\.sh$/);
+  });
+
   it("reaches a login node through a jump host, where the head logs in, and the user only behind it", async () => {
     await addPartition("behind", "batch", undefined, "head:22", `gate@${gate}`);
     // alice's key opens the account on the jump host, and is not offered there.
