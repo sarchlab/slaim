@@ -90,8 +90,8 @@ describe("the database's schema version", () => {
     const fresh = { partition: "long", jumpHost: null, setup: null, sbatchArgs: null, size: null };
     /**
      * A database as version 13 left it: two machines and a third that was removed, a partition and one that was never
-     * probed, an open job with a finished, a running, a pending and a queued task, one that waits in Slurm and one that has run there, a run of
-     * the agent, a sample of the machines' use, and these rows of `params`.
+     * probed, an open job with a finished, a running, a pending and a queued task, one that waits in Slurm and one that has run there and before on
+     * another machine of that name, a run of the agent, a sample of the machines' use, and these rows of `params`.
      */
     const version13 = (params: Record<string, unknown> = {}) => {
       const path = join(tempDir(), "slaim.db");
@@ -103,7 +103,7 @@ describe("the database's schema version", () => {
         INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, createdAt) VALUES
           ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 1), ('gone', 'gone', 'slaim', 'slaim', 'ready', 8, 16000, 1), ('m3', 'm3', 'runner', 'work', 'ready', 4, 8000, 1);
         INSERT INTO machines (name, host, slurm, workDir, capCores, status, os, arch, cores, memoryMb, gpus, createdAt) VALUES
-          ('cluster', 'login', '${JSON.stringify(batch)}', 'slaim', 8, 'ready', 'linux', 'x86_64', 128, 512000, 0, 1), ('fresh', 'login', '${JSON.stringify(fresh)}', 'slaim', 8, 'unprobed', NULL, NULL, NULL, NULL, NULL, 1);
+          ('cluster', 'login', '${JSON.stringify(batch)}', 'slaim', 8, 'ready', 'linux', 'x86_64', 128, 512000, 0, 2400), ('fresh', 'login', '${JSON.stringify(fresh)}', 'slaim', 8, 'unprobed', NULL, NULL, NULL, NULL, NULL, 1);
         INSERT INTO slurm_accounts (user, address, username) VALUES ('alice', 'login:22', 'ada');
         INSERT INTO slurm_access (user, machineId, checkedAt) VALUES ('alice', 4, 1);
         INSERT INTO sessions (user, openingId, createdAt) VALUES ('alice', 1, 1);
@@ -117,10 +117,11 @@ describe("the database's schema version", () => {
           (1, 3, './sim 3', 1, 400, 0, 0, NULL, './sim _', 'd', 'queued', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
           (1, 4, './sim 4', 3, 500, 0, 0, NULL, './sim _', 'e', 'running', 'cluster', 1, 700, NULL, 3000, NULL, NULL, 550),
           (1, 5, './sim 5', 2, 500, 0, 0, NULL, './sim _', 'f', 'succeeded', 'cluster', NULL, 700, 90, 3000, 63000, 64000, 550);
-        UPDATE tasks SET attempt = 1, node = 'n7' WHERE id = 6;
+        UPDATE tasks SET attempt = 2, node = 'n7' WHERE id = 6;
         INSERT INTO task_events (taskId, jobId, attempt, at, state, reason, machine, bookedMemoryMb) VALUES
           (2, 1, 0, 2000, 'running', 'started', 'm1', 250), (5, 1, 0, 3000, 'running', 'started', 'cluster', 550),
-          (6, 1, 0, 2500, 'running', 'started', 'cluster', 550), (6, 1, 0, 2600, 'queued', 'process_gone', 'cluster', 550), (6, 1, 1, 3000, 'running', 'started', 'cluster', 550);
+          (6, 1, 0, 2300, 'running', 'started', 'cluster', 550), (6, 1, 0, 2350, 'queued', 'machine_lost', 'cluster', 550),
+          (6, 1, 1, 2500, 'running', 'started', 'cluster', 550), (6, 1, 1, 2600, 'queued', 'process_gone', 'cluster', 550), (6, 1, 2, 3000, 'running', 'started', 'cluster', 550);
         INSERT INTO agent_runs (startedAt, finishedAt, attempt, provider, model, instructions, prompt, summary) VALUES (1, 3, 1, 'openai', 'some-model', 'i', 'p', 'Done.');
         INSERT INTO agent_steps (runId, step, at, text, toolCalls, inputTokens, outputTokens) VALUES (1, 1, 2, 'Done.', '[]', 100, 10);
         INSERT INTO usage_samples (at, running, waiting) VALUES (5000, 1, 2);
@@ -184,7 +185,7 @@ describe("the database's schema version", () => {
       // Of an attempt that is over nobody knows whether Slurm had started it.
       expect([history(5), history(6)]).toEqual([
         [["handed_to_slurm", 3000, null, null]],
-        [["handed_to_slurm", 2500, null, null], ["process_gone", 2600, null, null], ["started", 63000, 60000, "n7"]],
+        [["started", 2300, null, null], ["machine_lost", 2350, null, null], ["handed_to_slurm", 2500, null, null], ["process_gone", 2600, null, null], ["started", 63000, 60000, "n7"]],
       ]);
       expect(store.slurmStarts("cluster", 0, 10)).toEqual([{ at: 63000, jobId: 1, tasks: 1, cores: 2, waitedMs: 60000, ...notRecorded }]);
       // Until the partition is probed again, no one stumbles over what is not known of it.

@@ -26,7 +26,8 @@ export const SCHEMA_VERSION = 14;
  *
  * The history called a task started once it was handed to Slurm. Where it is known
  * when Slurm did start it, that takes the place of the entry; the others are named
- * for what they are.
+ * for what they are. Entries from before the partition was added are of another
+ * machine, which had its name.
  */
 const FROM_BEFORE = `
 UPDATE machines SET slurm = json_set(json_remove(slurm, '$.size.idleNodes'), '$.size.freeCores', NULL, '$.size.hourStartsAt', NULL, '$.size.longestStartsAt', NULL)
@@ -40,7 +41,8 @@ ALTER TABLE task_events ADD COLUMN node TEXT;
 ALTER TABLE task_events ADD COLUMN askedMinutes INTEGER;
 ALTER TABLE task_events ADD COLUMN expectedWaitMs INTEGER;
 ALTER TABLE task_events ADD COLUMN waitedMs INTEGER;
-UPDATE task_events SET reason = 'handed_to_slurm' WHERE reason = 'started' AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL);
+UPDATE task_events SET reason = 'handed_to_slurm'
+  WHERE reason = 'started' AND EXISTS (SELECT 1 FROM machines m WHERE m.name = machine AND m.slurm IS NOT NULL AND m.createdAt <= at);
 UPDATE task_events SET reason = 'started', at = t.startedAt, node = t.node, waitedMs = t.startedAt - t.placedAt
   FROM tasks t WHERE task_events.reason = 'handed_to_slurm' AND t.id = taskId AND t.attempt = task_events.attempt AND t.startedAt >= t.placedAt;
 `;
