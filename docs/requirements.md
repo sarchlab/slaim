@@ -139,7 +139,8 @@ outputs stay where they are written.
   `{arch}` in a path stand for the worker's.
   - A job whose tasks have inputs is submitted with `hold`, as files can only
     be uploaded once it exists. What can never work on a machine, e.g. a name
-    that is too long, is refused when it is submitted.
+    that is too long, is refused when it is submitted; so are two names that
+    differ only in upper and lower case, which macOS does not tell apart.
   - Before a task starts, the head sends the files that the worker lacks, over
     the SSH connection that it has to it anyway. The worker keeps them in
     `~/<work directory>/cache/`, by content: a file goes to a worker once,
@@ -152,7 +153,10 @@ outputs stay where they are written.
     machine at once. When the head stops, the transfer is broken off and the task
     goes back to its place in the machine's queue.
   - A task whose file was not uploaded fails without having run, and says which
-    path is missing. The machine is not blamed.
+    path is missing. The machine is not blamed. The same goes for a path that
+    would leave the job's uploads by what a worker reports as its OS or
+    architecture: workers are not trusted with that, as any task can tamper with
+    the account it runs under.
   - When a worker gets a new file, it deletes those that no start has used for
     14 days. There is no size limit and nothing to set.
   - A task can also fetch inputs itself, for when it knows only as it runs what

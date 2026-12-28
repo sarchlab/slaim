@@ -9,6 +9,9 @@ import type { CachedFile, Executor, Target, TaskInput } from "./executor/types.t
 /** Where the head keeps the files uploaded for a job. */
 export const inputDir = (dataDir: string, job: Pick<Job, "id" | "user">): string => join(dataDir, jobDir(job), "inputs");
 
+/** Below a directory, whatever that is, and in the form that names each file in one way. */
+export const isRelativePath = (path: string): boolean => path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path);
+
 /** The job has no uploaded file at this path: no start of the task can succeed. */
 export class InputMissing extends Error {
   constructor(path: string) {
@@ -86,6 +89,9 @@ export class InputDelivery {
   }
 
   private async open(job: Pick<Job, "id" | "user">, path: string): Promise<OpenInput> {
+    // Part of the path may be what a machine says of itself, and any task that ran there can have changed that:
+    // it must not lead to other files of the head. Nothing can have been uploaded at such a path.
+    if (!isRelativePath(path)) throw new InputMissing(path);
     const file = join(inputDir(this.dataDir, job), path);
     const handle = await open(file).catch((e: NodeJS.ErrnoException) => {
       throw ABSENT.includes(e.code ?? "") ? new InputMissing(path) : e;

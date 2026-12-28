@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commandKey, contentHash, type Task } from "../src/db.ts";
@@ -85,6 +85,13 @@ describe("inputs of a submission", () => {
     expect(await refusal({ inputs: { data: "x" }, tasks: [{ command: "true" }, { command: "true", inputs: { "data/1.txt": "y" } }] }))
       .toEqual([400, "tasks[1] has the inputs data and data/1.txt: data cannot be a file and a directory"]);
     expect((await refusal({ tasks: [{ command: "true", inputs: { "A/b/c": "x", "a/B": "y" } }] }))[0]).toBe(400); // macOS does not tell them apart
+  });
+
+  it("are refused if two names differ only in upper and lower case, also one of the job's and one of a task's", async () => {
+    expect(await refusal({ inputs: { "in/Data.txt": "x" }, tasks: [{ command: "true", inputs: { "in/data.txt": "y" } }] }))
+      .toEqual([400, "tasks[0] has the inputs in/Data.txt and in/data.txt: on macOS they are the same file"]);
+    const { status } = await testCluster().api("alice", "POST", "/api/jobs", { hold: true, ...one, tasks: [{ command: "true", inputs: { "In/a": "x", "in/b": "y" } }] });
+    expect(status).toBe(201); // one directory there, but two files
   });
 
   it("need a held job, as nothing can be uploaded before it exists, unless it has no tasks yet", async () => {
@@ -218,6 +225,22 @@ describe("delivery of inputs", () => {
     expect(group.body).toHaveLength(3);
     expect((await c.api("alice", "GET", `/api/jobs/${id}`)).body.state).toBe("failed");
     expect((await c.api("alice", "GET", "/api/tasks/1/files")).status).toBe(404);
+  });
+
+  it("sends no other file of the head to a machine that reports a path as its architecture", async () => {
+    const c = testCluster();
+    const id = await submit(c, job(2, { inputs: { x: "{arch}" } }), { secret: "the job's own" });
+    const other = await submit(c, job(1), { data: "another job's" });
+    writeFileSync(join(c.dataDir, "secret"), "the head's");
+    await c.addMachine("m1", { arch: "../../../../../secret" });
+    await c.addMachine("m2", { arch: `../../${other}/inputs/data` });
+    for (const m of ["m1", "m2"]) c.enqueue(id, m, 1);
+    await c.slaim.dispatcher.settled();
+    expect([...worker(c).cache, ...worker(c, "m2").cache]).toEqual([]);
+    expect(tasksOf(c, id).map((t) => [t.state, t.errorLine]).sort()).toEqual([
+      ["failed", "no input file ../../../../../secret was uploaded for the job"],
+      ["failed", `no input file ../../${other}/inputs/data was uploaded for the job`],
+    ]);
   });
 
   it("gives each task what the head has when it starts, whole, also if an upload replaces a file while it is sent", async () => {

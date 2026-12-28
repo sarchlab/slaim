@@ -17,7 +17,7 @@ import { GITHUB_LOGIN, type Config } from "./config.ts";
 import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, contentHash, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
 import { targetOf, type Dispatcher } from "./dispatcher.ts";
 import type { Executor } from "./executor/types.ts";
-import { inputDir as inputDirOf } from "./inputs.ts";
+import { inputDir as inputDirOf, isRelativePath } from "./inputs.ts";
 import { instructions } from "./instructions.ts";
 import { HOST_KEY, JoinRequests, fingerprint as hostKeyFingerprint, joinScript, type JoinRequest, type JoinRequestView } from "./join.ts";
 import type { Monitor } from "./monitor.ts";
@@ -80,9 +80,6 @@ const resourcesSchema = z.strictObject({
   diskMb: z.number().min(0).optional(),
 });
 
-/** Below a directory, whatever that is, and in the form that names each file in one way. */
-const isRelativePath = (path: string) => path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path);
-
 /**
  * Whether every machine can make a file of this name in a task's directory:
  * a start that cannot would count as the machine's failure, again and again.
@@ -92,14 +89,23 @@ const isRelativePath = (path: string) => path.split("/").every((s) => s !== "" &
 const isInputName = (name: string) =>
   isRelativePath(name) && name.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(name) <= 1000 && !/^(stdout|stderr|\.slaim)(\/|$)/i.test(name);
 
-/** Two names of which one would have to be a file and a directory that holds the other, if there are any. */
-function clash(names: string[]): [string, string] | undefined {
-  const known = new Map(names.map((n) => [n.toLowerCase(), n]));
+/**
+ * Says which two of these names cannot be those of two files in one
+ * directory, and why; undefined if all can. macOS does not tell upper from
+ * lower case: there, one of two such files would silently replace the other.
+ */
+function clash(names: string[]): string | undefined {
+  const known = new Map<string, string>();
+  for (const name of names) {
+    const same = known.get(name.toLowerCase());
+    if (same !== undefined) return `${same} and ${name}: on macOS they are the same file`;
+    known.set(name.toLowerCase(), name);
+  }
   for (const name of names) {
     const parts = name.toLowerCase().split("/");
     for (let n = 1; n < parts.length; n++) {
       const file = known.get(parts.slice(0, n).join("/"));
-      if (file !== undefined) return [file, name];
+      if (file !== undefined) return `${file} and ${name}: ${file} cannot be a file and a directory`;
     }
   }
   return undefined;
@@ -168,10 +174,8 @@ function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultRe
       throw new HTTPException(400, { message: `tasks[${i}] has no ${missing}: give it in the task's resources, or in the job's for all tasks` });
     }
     const inputs = { ...job.defaultInputs, ...own };
-    const [file, inside] = clash(Object.keys(inputs)) ?? [];
-    if (file !== undefined) {
-      throw new HTTPException(400, { message: `tasks[${i}] has the inputs ${file} and ${inside}: ${file} cannot be a file and a directory` });
-    }
+    const clashing = clash(Object.keys(inputs));
+    if (clashing) throw new HTTPException(400, { message: `tasks[${i}] has the inputs ${clashing}` });
     return { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint: fingerprint(command) };
   });
 }
