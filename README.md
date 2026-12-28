@@ -224,7 +224,7 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Max memory | The same for memory; may be left empty. |
 | Work directory | Relative to the home of each account. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |
-| Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: slaim looks for its jobs only in the cluster that the login node belongs to, and would take them for lost. |
+| Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: slaim looks for its jobs only in the cluster that the login node belongs to or that the setup line chooses, and would take them for lost. |
 
 All users of slaim can read these settings: they must hold no secrets, the setup
 line and the arguments for `sbatch` in particular. To change them, remove the

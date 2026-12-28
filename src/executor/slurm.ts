@@ -34,9 +34,10 @@ export const NO_ANSWER = 255;
  * job that squeue leaves out for one of them would pass for lost, and run
  * twice. Of those of sbatch, which are the user's to choose, only the ones that
  * have a task run several times, or in a cluster where the others do not look,
- * or keep sbatch waiting for its end.
+ * or keep sbatch waiting for its end. SLURM_CLUSTERS stays, by which all of them
+ * go: the setup line may choose the cluster with it.
  */
-const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|(SLURM|SBATCH)_CLUSTERS|SBATCH_(ARRAY_INX|WAIT))=";
+const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT))=";
 
 /**
  * The start of every script here. The admin's line runs in the script's own
@@ -104,8 +105,9 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
     // of its own, as that of a kill that comes meanwhile is not to be taken away.
     `touch .slaim/refused || exit ${NO_ANSWER}`,
-    `job=$(squeue --all --noheader --states=all --user="$(id -un)" --name=${name}) || job=unknown`,
-    `[ -n "$job" ] || exit 1`,
+    `job=$(squeue --all --noheader --states=all --user="$(id -un)" --name=${name} --format=%j) || job=unknown`,
+    // Not any output will do: if a cluster was chosen, old versions of squeue name that first, job or no job.
+    `case "$job" in *${name}* | unknown) ;; *) exit 1 ;; esac`,
     // Without an answer too: the task is not started anywhere else before a poll has found out, so what Slurm has may run.
     `rm -f .slaim/refused || exit ${NO_ANSWER}`,
     `[ "$job" != unknown ] || exit ${NO_ANSWER}`,
@@ -253,9 +255,10 @@ ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
 nodes=$(${nodes} --format='%c %m %t %l') || exit 1
 echo "$nodes" | sort | uniq -c | awk '{ print "nodes " $0 }'
-# One that answers, if any does: of the others Slurm may not know this.
-one=$(${nodes} --responding --format=%N | head -n 1)
-[ -n "$one" ] || one=$(${nodes} --format=%N | head -n 1)
+# One that answers, if any does: of the others Slurm may not know this. sinfo, too, may name the cluster first.
+first() { awk '$1 != "CLUSTER:" && NF { print $1; exit }'; }
+one=$(${nodes} --responding --format=%N | first)
+[ -n "$one" ] || one=$(${nodes} --format=%N | first)
 [ -z "$one" ] || scontrol --all show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
 ${FREE_DISK}
 `.trim();

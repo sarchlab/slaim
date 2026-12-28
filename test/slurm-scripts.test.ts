@@ -100,10 +100,10 @@ describe("starting tasks through Slurm", () => {
     expect([...(await c.poll([other])).tasks]).toMatchObject([[other, { state: "waiting" }]]);
   });
 
-  it("asks Slurm as if nothing in the account's environment told its commands what to show, or whom to ask", async () => {
+  it("asks Slurm as if nothing in the account's environment told its commands what to show, but in the cluster that is chosen there", async () => {
     const c = cluster();
-    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SLURM_CLUSTERS", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];
-    const kept = ["SLURM_CONF", "SBATCH_QOS", "MY_SQUEUE_ALL"];
+    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];
+    const kept = ["SLURM_CONF", "SLURM_CLUSTERS", "SBATCH_QOS", "MY_SQUEUE_ALL"];
     c.target.slurm!.setup += `; export ${[...misleading, ...kept].map((v) => `${v}=x`).join(" ")} TEXT='two\nlines'`;
     const seen = join(c.executor.home, "seen");
     const look = `for v in ${[...misleading, ...kept].join(" ")}; do if printenv $v > /dev/null; then echo "\${0##*/} $v"; fi; done >> ${seen}`;
@@ -117,6 +117,20 @@ describe("starting tasks through Slurm", () => {
     await c.executor.probe(c.target).catch(() => {}); // these commands do not say enough for it
     const commands = ["sbatch", "scancel", "scontrol", "sinfo", "squeue"];
     expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))].sort()).toEqual(commands.flatMap((name) => kept.map((v) => `${name} ${v}`)).sort());
+  });
+
+  it("takes the name of a cluster, which old versions print first if one is chosen, neither for a job nor for a node", async () => {
+    const c = cluster();
+    c.command("squeue", `echo "CLUSTER: big"; cat "$(dirname "$0")/jobs"`);
+    c.command("sinfo", 'echo "CLUSTER: big"; case "$*" in *%N*) echo node7 ;; *) echo "4 4000 idle 1:00:00" ;; esac');
+    c.command("scontrol", `[ "$4" = node7 ] && echo "Arch=x86_64 OS=Linux"`);
+    expect(await c.executor.probe(c.target)).toMatchObject({ arch: "x86_64", partition: { nodes: 1 } });
+
+    c.command("sbatch", "echo 'Requested node configuration is not available' >&2; exit 1");
+    await expect(c.start()).rejects.toThrow("not available");
+    c.queue([other, "RUNNING"]);
+    expect(await c.start({ runDir: other })).toBe(true);
+    expect([...(await c.poll([attempt, other])).tasks]).toMatchObject([[other, { state: "running" }]]);
   });
 
   it("submits nothing for an attempt that was killed before, and runs nothing of one killed since", async () => {
