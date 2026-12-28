@@ -337,6 +337,22 @@ describe("a run's life", () => {
     expect(pool.asked("report")).toEqual([]);
   });
 
+  it("is not reported once the head stops while its files are read, and no other file is read", async () => {
+    const { pool, c } = await started({ results: ["a", "b"] });
+    c.enqueue(1, "m1");
+    await c.tick();
+    c.executor.finish(dir("1-0"), 0);
+    await c.tick();
+    let read!: (file: null) => void;
+    const reads = vi.spyOn(c.executor, "readFile").mockReturnValue(new Promise((done) => (read = done)));
+    c.slaim.sources.look();
+    const ended = stop(c);
+    read(null);
+    await ended;
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(pool.asked("report")).toEqual([]);
+  });
+
   it("does not end another source's run when the answer to its report comes after its own source was removed", async () => {
     const { pool, c, id } = await started();
     await c.api("alice", "POST", "/api/tasks/1/cancel");
@@ -1033,7 +1049,25 @@ describe("a source's token", () => {
     expect(asked).toEqual(["/renew", "/claim", "/a"]);
   });
 
-  it("changes nothing for the policy agent, which is told nothing of sources: a user could choose a word that it needs", async () => {
+  it("is the one of the moment when a file is asked for again, if it was changed since the claim", async () => {
+    let hold: ServerResponse | undefined;
+    const service = await serve((req, res) => {
+      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: { ...program, url: `${service}/a` } } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
+      else if (req.url === "/renew") res.end('{"gone":[]}');
+      else if (req.headers.authorization === "Bearer another-token") res.end(PROGRAM);
+      else hold = res;
+    });
+    const c = head();
+    await add(c, service);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(hold).toBeDefined());
+    expect((await c.api("alice", "PUT", "/api/sources/1", { token: "another-token" })).status).toBe(200);
+    hold!.writeHead(401).end();
+    await c.slaim.sources.settled();
+    expect(await jobs(c)).toMatchObject([{ taskCounts: { queued: 1 } }]);
+  });
+
+  it("changes nothing for the policy agent, which sees nothing of a source but its name: a user could choose a word that it needs", async () => {
     const service = await serve((req, res) => (req.url === "/renew" ? res.end('{"gone":[]}') : res.writeHead(500).end("no luck")));
     const model = scripted(call(["query_state", {}], ["query_job", { jobId: 1 }]), say("Looked."));
     const c = head({ model });

@@ -540,8 +540,9 @@ export class Sources {
       return [Buffer.from(await answer.arrayBuffer())];
     }
     const base = new URL(`${source.url}/`);
+    // With the token of the moment: it may have been changed since the run was claimed.
     const headers = (url: URL): Record<string, string> =>
-      url.origin === base.origin && url.pathname.startsWith(base.pathname) ? { authorization: `Bearer ${source.token}` } : {};
+      url.origin === base.origin && url.pathname.startsWith(base.pathname) ? { authorization: `Bearer ${this.ctx.store.getSource(source.id)!.token}` } : {};
     const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(FETCH_MS)]);
     const answer: Answer = await this.outside.get(this.outside.url(text), (to) => (goOn(), headers(to)), signal);
     if (answer.statusCode === 200) return answer.body;
@@ -624,7 +625,7 @@ export class Sources {
     if (left === 0 && (due.length > 0 || source.errors.report)) store.noteSourceCall(source.id, "report", null);
   }
 
-  /** What the source is told of a run; null if that is to wait, as the machine that has the files cannot be reached now. */
+  /** What the source is told of a run; null if that is to wait, as the machine that has the files cannot be reached now, or the head stops. */
   private async endOf(run: SourceRun): Promise<object | null> {
     const { store, publicUrl } = this.ctx;
     const { runId: id, taskId, refusal: error } = run;
@@ -648,6 +649,7 @@ export class Sources {
     const missing: Record<string, string> = Object.create(null);
     let room = MAX_RESULT_BYTES;
     for (const name of run.results) {
+      if (this.stopping.signal.aborted) return null;
       if (typeof machine === "string") {
         missing[name] = machine;
         continue;
