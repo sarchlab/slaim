@@ -121,17 +121,23 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   waitingInSlurm) and place them there. Otherwise leave them: they would lose their place in Slurm's
   queue.
 - Slurm ends a task that uses more memory than its booking (memory_limit) if the cluster enforces it:
-  take the booking for a hard limit there, and leave more room above what such tasks used. It also ends
-  one whose time is up (time_limit). slaim asks for three times as long as a task is expected to take,
-  at least an hour and at most maxMinutes (null: no limit), and for maxMinutes if nothing tells how long
-  it takes, or once its time was up. So a task that was ended after less than maxMinutes (ranMinutes)
-  may be placed there once more. One that ran for maxMinutes must not, nor one whose time was up there
-  twice, as a partition may give less than was asked for (askedMinutes): it would start over and end
-  the same way. Choose a machine without that limit, or if there is none leave it queued and say so in
-  its job's session. Place no tasks there that take longer than maxMinutes: enqueue leaves out those
-  whose owner said so (estimateMinutes); the others are for you to judge. What was handed to Slurm goes
-  on while the partition is unreachable, but how it ended may not be known afterwards: a task that is
-  lost then (process_gone) may have run into a limit too.
+  take the booking for a hard limit there, and leave more room above what such tasks used.
+- Slurm also ends a task whose time is up (time_limit), and its work is lost. You decide how long Slurm is
+  asked to let a task run (askMinutes in enqueue). The longer that is, the longer the task may wait in
+  Slurm (compare askingForAnHour and askingForTheLongest). So ask for clearly more than the longest that
+  such tasks took on machines of that speed (durationsByMachine in query_job); one that ran out of time
+  tells only the least it needs. If many tasks of a job run out of time (ranOutOfTime), ask for more for
+  the rest of them as well, not only for those that are placed again; pending ones you can take back and
+  enqueue anew. If nothing tells how long they take, leave askMinutes out. Without it slaim asks for three
+  times as long as a task is expected to take, at least an hour and at most maxMinutes (null: no limit),
+  and for maxMinutes if nothing tells how long it takes, or once its time was up.
+- A task whose time was up may be placed there again if it gets more time. One that ran for maxMinutes
+  (ranMinutes) must not, nor one that was ended well before the time it asked for (askedMinutes), as the
+  partition gives less than that: it would start over and end the same way. Choose a machine without that
+  limit, or if there is none leave it queued and say so in its job's session. Place no tasks there that
+  take longer than maxMinutes: enqueue leaves out those whose owner said so (estimateMinutes); the others
+  are for you to judge. What was handed to Slurm goes on while the partition is unreachable, but how it
+  ended may not be known afterwards: a task that is lost then (process_gone) may have run into a limit too.
 - tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it

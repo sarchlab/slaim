@@ -214,7 +214,7 @@ A run:
 | `inputs` | The files to put in the run's directory before it starts: by the name there, the path in the job's `files`. In the path, `{os}` and `{arch}` stand for those of the machine, with the values above. Without `inputs` the directory is empty. |
 | `results` | The names of up to 100 files that you want back, as plain relative paths in the run's directory. `stdout` and `stderr` are files too: what the command printed. |
 | `env` | Environment variables, `{ "SEED": "7" }`. A name has letters, digits and `_`, and does not begin with a digit. A value is text, also if it is a number: `"7"`, not `7`. |
-| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan. Nothing ends a run for its time, except where slaim uses another scheduler, Slurm: there it is stopped after three times as long (an hour at least, and at most what Slurm allows), and slaim starts it again with the longest time allowed. slaim does not put a run there whose estimate is above that longest time. |
+| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan. Nothing ends a run for its time, except where slaim uses another scheduler, Slurm: there it is stopped after three times as long (an hour at least, and at most what Slurm allows) and started again with the longest time allowed, unless slaim's policy agent decides on other times. slaim does not put a run there whose estimate is above that longest time. |
 
 A name in `inputs` is a plain relative path, of at most 255 bytes between slashes and
 1000 in all. `stdout`, `stderr` and `.slaim` are taken, in any case and also as

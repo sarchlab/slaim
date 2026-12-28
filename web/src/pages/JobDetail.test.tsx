@@ -15,7 +15,7 @@ const job = (counts: Job["taskCounts"], name = "sweep"): Job => ({
 });
 const task = (id: number, change: Partial<Task>): Task => ({
   id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
-  exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
+  exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
 });
 const progress = (change: Partial<JobProgress> = {}): JobProgress => ({
   counts: {}, waitingInSlurm: 0, bucketMs: 600_000, finished: [], etaMs: null, failureGroups: [], otherFailures: { groups: 0, tasks: 0 }, machines: [], otherMachines: { machines: 0, running: 0, failed: 0 }, ...change,
@@ -436,4 +436,21 @@ test("the running tasks that wait in Slurm are told apart, in the counts and in 
   expect(await screen.findByText("waits in Slurm")).toBeTruthy();
   expect(screen.getByText("running, 2 of them waiting in Slurm")).toBeTruthy();
   expect(await screen.findByText("3 running tasks on 1 machine, 2 of them waiting in Slurm.")).toBeTruthy();
+});
+
+test("the policy agent's changes tell what each task was given: the memory booked, and the time asked of Slurm", async () => {
+  const change = (id: number, detail: object, reason: string) => ({ id, runId: 3, at: 1, action: "enqueue", detail: { machine: "cluster", jobId: 1, tasks: 2, ...detail }, reason });
+  const run = {
+    id: 3, startedAt: 1, finishedAt: 2, attempt: 1, provider: "openai", model: "some-model", events: [], summary: "Queued.", error: null,
+    inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, costUsd: null,
+    changes: [change(1, { bookedMemoryMb: 2048, askMinutes: 180 }, "both"), change(2, { bookedMemoryMb: 2048 }, "memory"), change(3, { askMinutes: 45 }, "time"), change(4, {}, "neither")],
+  };
+  const { fetch } = serve(() => job({ queued: 1 }), () => ({ body: [] }));
+  const others = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input) =>
+    String(input).startsWith("/api/agent/runs") ? new Response(JSON.stringify([run]), { headers: { "x-total-count": "1" } }) : others(input));
+  renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
+  expect((await screen.findAllByText(/^enqueue/)).map((line) => line.textContent)).toEqual([
+    "enqueue (2.0 GB booked, 3 h asked of Slurm for each): both", "enqueue (2.0 GB booked for each): memory", "enqueue (45 min asked of Slurm for each): time", "enqueue: neither",
+  ]);
 });

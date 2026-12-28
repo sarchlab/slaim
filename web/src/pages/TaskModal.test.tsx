@@ -6,7 +6,7 @@ import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
   id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
-  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
+  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
 });
 
 test("the output shown is that of the task's current attempt, and is read again when the task ends", async () => {
@@ -114,6 +114,7 @@ test("what happened to the task is told in plain words, with the memory and the 
   expect(stopped!.textContent).not.toContain("other task");
   expect(screen.queryByText(/not recorded/)).toBeNull();
   expect(screen.getByText("Memory booked").parentElement!.textContent).toContain("4.0 GB");
+  expect(screen.queryByText("Time asked of Slurm")).toBeNull();
 });
 
 test("the history of an unfinished task is looked at again, also if the task itself seems unchanged", async () => {
@@ -163,7 +164,7 @@ test("a task without any history says so", async () => {
 });
 
 test("a task on a Slurm cluster says that it waits there, then on which node it runs, and why Slurm ended it", async () => {
-  let current = task({ machine: "cluster", waitsInSlurm: true, startedAt: null, slurmReason: "Priority", slurmStartsAt: Date.now() + 30 * 86_400_000 });
+  let current = task({ machine: "cluster", waitsInSlurm: true, startedAt: null, slurmReason: "Priority", slurmStartsAt: Date.now() + 30 * 86_400_000, askMinutes: 90 });
   const history = [
     entry(1, { reason: "time_limit", machine: "cluster", ranMs: 7_200_000 }),
     entry(2, { reason: "memory_limit", machine: "cluster", bookedMemoryMb: 2048 }),
@@ -175,6 +176,7 @@ test("a task on a Slurm cluster says that it waits there, then on which node it 
   expect(await screen.findByText("waits in Slurm")).toBeTruthy();
   expect(screen.queryByText("Node")).toBeNull();
   expect(screen.getByText("others are ahead of it (Priority)")).toBeTruthy();
+  expect(screen.getByText("Time asked of Slurm").parentElement!.textContent).toContain("1.5 h");
   expect(screen.getByText(/^not yet; expected by .+/)).toBeTruthy();
   const [time, memory, access] = await screen.findAllByRole("listitem");
   expect(time!.textContent).toContain("Ended by Slurm on cluster, as its time was up; back in the global queue");

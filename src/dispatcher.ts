@@ -61,12 +61,15 @@ export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput
 /**
  * For how long a task is to run on a partition at most, in minutes, as Slurm is
  * asked; null: no limit. The less that is, the sooner Slurm finds a gap for it.
- * But Slurm ends the task then, which starts over: so it is three times as long
- * as can be expected, an hour at least; and the longest that a job may run there if
- * nothing tells how long it takes, or if its time was up before.
+ * But Slurm ends the task then, which starts over. The policy agent may have
+ * decided it. If not, it is three times as long as can be expected, an hour at
+ * least; and the longest that a job may run there if nothing tells how long it
+ * takes, or if its time was up before. It is never more than that longest time,
+ * which may have become less since the agent decided.
  */
 function minutesFor(store: Store, task: Task, { size }: Partition): number | null {
   const longest = size?.maxMinutes ?? null;
+  if (task.askMinutes !== null) return Math.min(task.askMinutes, longest ?? Infinity);
   const expectedMs = store.expectedDuration(task.id);
   if (expectedMs === null || store.ranIntoTimeLimit(task.id)) return longest;
   return Math.min(Math.max(Math.ceil((3 * expectedMs) / 60_000), 60), longest ?? Infinity);

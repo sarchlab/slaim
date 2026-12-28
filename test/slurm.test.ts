@@ -5,7 +5,7 @@ import { admits } from "../src/db.ts";
 import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
 import { snapshot } from "../src/policy/tools.ts";
-import { anySize, dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
+import { anySize, dir, job, newJob, startOn, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
 
 const LOGIN = "login:22";
@@ -600,6 +600,43 @@ describe("tasks on a partition", () => {
     await pass(c, MINUTE);
     c.enqueue(short, "cluster");
     expect(await asked(short, 1)).toBe(600);
+  });
+
+  it("ask for the time that the policy agent gave them, also for less than an hour, but for no more than the partition allows by then", async () => {
+    const c = await withPartition({ maxMinutes: 600 });
+    await connect(c, "alice");
+    const { store, dispatcher } = c.slaim;
+    await c.api("alice", "POST", "/api/jobs", job(2, { estimateMinutes: 100 }));
+    const place = (askMinutes?: number) => store.enqueue({ machine: "cluster", jobId: 1, count: 1, askMinutes, fit: anySize });
+    const asked = async (attempt: string) => {
+      dispatcher.schedule();
+      await dispatcher.settled();
+      return c.executor.task(dir(attempt))!.spec.minutes;
+    };
+    place(25);
+    expect(await asked("1-0")).toBe(25);
+    expect(await task(c, 1)).toMatchObject({ state: "running", askMinutes: 25 });
+    expect((await c.api("alice", "GET", "/api/tasks/1/history")).body.at(-1)).toMatchObject({ reason: "handed_to_slurm", askedMinutes: 25 });
+
+    // What was decided goes with the task's place there. It also counts after its time was up.
+    await c.tick();
+    c.executor.end(dir("1-0"), "time_limit", 25 * MINUTE);
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ state: "queued", askMinutes: null });
+    place(90);
+    store.dequeue({ machine: "cluster" });
+    expect(await task(c, 1)).toMatchObject({ state: "queued", askMinutes: null });
+    place(180);
+    expect(await asked("1-1")).toBe(180);
+
+    // A start that is not sent changes nothing of it; the partition may allow less by the next one.
+    place(600);
+    store.startTask(2, true);
+    store.putBack({ id: 2, attempt: 0 });
+    expect(await task(c, 2)).toMatchObject({ state: "pending", askMinutes: 600 });
+    const { slurm } = store.getMachine("cluster")!;
+    store.updateMachine("cluster", { slurm: { ...slurm!, size: { ...slurm!.size!, maxMinutes: 480 } } });
+    expect(await asked("2-1")).toBe(480);
   });
 
   it("say why they wait in Slurm and when it expects to start them, only while they wait there", async () => {
@@ -1281,6 +1318,73 @@ describe("the policy agent", () => {
       { ok: true, machine: "m1", tasks: 1 },
     ]);
     expect(await task(c, 62)).toMatchObject({ idx: 61, machine: "second" });
+  });
+
+  it("decides for how long Slurm is asked, only where Slurm runs the tasks and within what it allows, and sees what it decided", async () => {
+    const entry = (machine: string, askMinutes?: number, count = 1) => ({ machine, jobId: 1, count, askMinutes });
+    const model = scripted(
+      call(["enqueue", { entries: [entry("m1", 30), entry("cluster", 601), entry("cluster", 600, 2), entry("cluster", 45), entry("cluster"), entry("endless", 9000)], reason: "such tasks took up to 7 hours" }]),
+      call(["query_machine", { machine: "cluster" }], ["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }], ["query_task", { taskId: 4 }]),
+      say("Queued."),
+    );
+    const c = await withPartition({ maxMinutes: 600 }, {}, { agentModel: () => model });
+    c.login.slurm.partitions.get("other")!.maxMinutes = null;
+    await add(c, "endless", "other");
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    await c.api("admin", "POST", "/api/admin/machines/cluster/drain"); // so that its queue stays as it is
+    await c.api("alice", "POST", "/api/jobs", job(5));
+    await turnAgent(c, true);
+    await c.settle();
+    const run = c.slaim.store.getAgentRun(1)!;
+    const [placed, [ofMachine, ofJob, first, fourth]] = run.steps.map((s) => s.toolCalls.map((x) => x.output as any)) as [any[], any[]];
+    expect(placed[0].results).toMatchObject([
+      { ok: false, error: "m1 is not a partition of Slurm: a task may run there for as long as it takes, so leave askMinutes out" },
+      { ok: false, error: "askMinutes is 601, but a task may run on cluster for 600 minutes at most" },
+      { ok: true, machine: "cluster", tasks: 2, askMinutes: 600 },
+      { ok: true, machine: "cluster", tasks: 1, askMinutes: 45 },
+      { ok: true, machine: "cluster", tasks: 1 },
+      { ok: true, machine: "endless", tasks: 1, askMinutes: 9000 },
+    ]);
+    expect(run.changes.map((x) => (x.detail as any).askMinutes)).toEqual([600, 45, undefined, 9000]);
+    expect(ofMachine.queue.map((r: any) => [r.firstIndex, r.lastIndex, r.askMinutes])).toEqual([[0, 1, 600], [2, 2, 45], [3, 3, undefined]]);
+    expect(ofMachine.queue[2]).not.toHaveProperty("askMinutes");
+    expect(ofJob.tasks.map((t: any) => t.askMinutes)).toEqual([600, 600, 45, undefined, 9000]);
+    expect(first).toMatchObject({ askMinutes: 600 });
+    expect(fourth).not.toHaveProperty("askMinutes");
+    expect(c.executor.task(dir("5-0"))!.spec.minutes).toBe(9000);
+  });
+
+  it("sees how long a job's tasks took on each machine, and how many ran out of time there", async () => {
+    const c = await withPartition({}, {}, { agentModel: () => scripted(call(["query_job", { jobId: 1 }]), say("Looked.")) });
+    const { store } = c.slaim;
+    for (let i = 0; i < 2; i++) store.createJob(newJob(14));
+    const tasks = store.listTasks({ jobId: 1, limit: 14, order: "index" });
+    const start = (i: number, machine: string, minutes: number) => {
+      startOn(store, tasks[i]!, machine);
+      store.confirmTaskStart(tasks[i]!.id, Date.now() - minutes * MINUTE);
+      return store.getTask(tasks[i]!.id)!;
+    };
+    const timeUp = (i: number, machine: string) => store.loseTask(start(i, machine, 60), "time_limit", { kill: false });
+    // Ten on the cluster took 1 to 10 minutes, one elsewhere 30. One failed, of which nothing is to be learned.
+    for (const [i, minutes] of [7, 2, 9, 4, 1, 10, 3, 8, 5, 6].entries()) store.finishTask(start(i, "cluster", minutes).id, 0);
+    store.finishTask(start(10, "m1", 30).id, 0);
+    store.finishTask(start(11, "m1", 500).id, 1);
+    for (const machine of ["cluster", "cluster", "second"]) timeUp(12, machine);
+
+    await turnAgent(c, true);
+    c.slaim.policy.emit({ type: "global_note_changed" });
+    await c.settle();
+    const run = store.getAgentRun(1)!;
+    expect((run.steps[0]!.toolCalls[0]!.output as any).durationsByMachine).toEqual([
+      { machine: "cluster", succeeded: 10, medianMinutes: 5.5, p90Minutes: 9, longestMinutes: 10, ranOutOfTime: 2 },
+      { machine: "second", succeeded: 0, ranOutOfTime: 1 },
+      { machine: "m1", succeeded: 1, medianMinutes: 30, p90Minutes: 30, longestMinutes: 30 },
+    ]);
+    expect(store.taskDurationsByMachine(1, 2).map((d) => d.machine)).toEqual(["cluster", "second"]);
+    // In the state it is a count, and nothing for a job without any.
+    const { activeJobs } = JSON.parse(run.prompt.split("## Cluster state\n")[1]!);
+    expect(activeJobs.map((j: any) => [j.id, j.ranOutOfTime]).sort()).toEqual([[1, 3], [2, undefined]]);
   });
 
   it("is told why tasks wait in Slurm and when it expects to start them, wherever it looks at them", async () => {

@@ -308,11 +308,12 @@ must be reached in the same way.
   start it, and then the node it runs on. Its history keeps how long it waited
   there, and how long that was expected to take; the policy agent is shown the latest
   of these waits on each partition.
-- The time limit is three times as long as the task can be expected to take (see
-  "How much work a machine has" below), but at least an hour and at most the
-  partition's longest run time. The less a task asks for, the sooner Slurm may
-  find a gap for it. If nothing tells how long it takes, or once an attempt of it
-  has run into its limit, the longest time is asked for.
+- The policy agent may decide the time limit, by how long such tasks took and how
+  many ran out of time. The less a task asks for, the sooner Slurm may find a gap for
+  it. If the agent does not decide, the limit is three times as long as the task can be
+  expected to take (see "How much work a machine has" below), but at least an hour; if
+  nothing tells how long it takes, or once an attempt of it has run into its limit, it
+  is the partition's longest run time. It is never more than that.
 - A task that waits in Slurm can still be taken back: the policy agent is told of
   a job whose tasks have waited there for long (Admin > Monitor), and may put them
   on a machine that starts them sooner. There it starts once slaim has told Slurm to
@@ -456,7 +457,7 @@ that succeeded count. slaim adds up the tasks that run on the machine and those 
 queue, by their share of its cores, memory or GPUs, and shows the agent the
 minutes, and how many tasks nothing is known of. These are rough figures: no task
 is stopped or held back for taking longer, but on a Slurm cluster, where they
-tell how much time slaim asks for (section 5).
+tell how much time slaim asks for if the agent does not decide it (section 5).
 
 **How much memory a task gets** the agent decides too, when it puts the task in
 a machine's queue: above or below what the task declares, by what similar tasks
@@ -465,12 +466,12 @@ measures.
 
 The agent's tools: put tasks of a job in a machine's queue (a count, in
 submission order, optionally a range of indices, with the memory to book for
-each), take them back, move a job's tasks to the front or the back of a queue,
-query the state, a job, a machine or a session, write notes and messages,
-schedule wake-ups (once, or every day or some weekdays at a time of day), and
-cancel a job. It never writes SQL; the tools are fast also on a job of 100,000
-tasks, and every change is logged with its reason. Each entry of a put in a
-queue is its own transaction, with its own outcome; a take back or a move is one
+each and, on a Slurm cluster, the time to ask for), take them back, move a job's
+tasks to the front or the back of a queue, query the state, a job, a machine or a
+session, write notes and messages, schedule wake-ups (once, or every day or some
+weekdays at a time of day), and cancel a job. It never writes SQL; the tools are
+fast also on a job of 100,000 tasks, and every change is logged with its reason.
+Each entry of a put in a queue is its own transaction, with its own outcome; a take back or a move is one
 transaction. Free disk is checked when a task is about to start, not when it is
 put in a queue. It cancels a job only if a session of the job's owner, a
 message, the global note or the job's own intent calls for it, which it names.

@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS machines (
   port INTEGER,
   sshUser TEXT,                             -- null for a partition of a Slurm cluster, where each user has an account of their own
   slurm TEXT,                               -- JSON (Partition); null for a machine that slaim runs tasks on itself
-  workDir TEXT NOT NULL,                    -- relative to the SSH user's home
+  workDir TEXT NOT NULL,                    -- see Machine
   labels TEXT NOT NULL DEFAULT '[]',
   capCores REAL, capMemoryMb REAL, capGpus INTEGER,
   status TEXT NOT NULL DEFAULT 'unprobed',  -- 'unprobed' | 'ready' | 'unreachable' | 'error'
@@ -90,14 +90,17 @@ CREATE TABLE IF NOT EXISTS tasks (
   attempt INTEGER NOT NULL DEFAULT 0,
   exitCode INTEGER,
   peakMemoryMb REAL,
-  placedAt INTEGER,                -- the dispatcher began to start it
+  placedAt INTEGER,                -- the dispatcher began to start it; on a partition: it was sent to Slurm
   startedAt INTEGER,               -- the worker confirmed the start; on a partition: Slurm started it
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
   bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
-  node TEXT                        -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
+  node TEXT,                       -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
+  slurmReason TEXT,                -- this and the next one count only while it waits in Slurm: why, in Slurm's words
+  slurmStartsAt INTEGER,           -- and when Slurm expects to start it
+  takeBackUntil INTEGER            -- the last answer of Slurm was that it waits there, and counts until then (Store.dequeue); null: there was none, or another
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
@@ -128,12 +131,17 @@ CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one 
   freeMemoryMb REAL,               -- as the machine last measured; this and the next one if it began or ceased to run
   runningTasks INTEGER,            -- slaim's on that machine, itself among them
   ranMs INTEGER,                   -- since its start was confirmed
-  exitCode INTEGER
+  exitCode INTEGER,
+  node TEXT,                       -- this and the next ones only on a partition of a Slurm cluster: where it runs or ran
+  askedMinutes INTEGER,            -- the time that Slurm was asked for, when it was handed over; null: no limit, or not recorded
+  expectedWaitMs INTEGER,          -- how long it was expected then to wait in Slurm; null: Slurm had not said
+  waitedMs INTEGER                 -- how long it did, once Slurm has started it
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
 -- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'too_large', 'access_lost');
 CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
+CREATE INDEX IF NOT EXISTS task_events_waited ON task_events(machine, at) WHERE waitedMs IS NOT NULL;
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
   first INTEGER NOT NULL DEFAULT 1,
@@ -264,8 +272,38 @@ CREATE TABLE IF NOT EXISTS machine_samples ( -- each machine's use at the same t
   scheduledMemoryMb REAL NOT NULL, -- what is booked for them
   load1 REAL,                      -- measured on the whole machine, as is the next one; null: no current measurement
   memoryInUseMb REAL,
-  waitingCores REAL,               -- this and the next two only of a partition: how many of usedCores belong to tasks that waited in Slurm
-  nodes INTEGER,
-  idleNodes INTEGER,
+  waitingCores REAL,               -- this and the next one only of a partition: how many of usedCores belong to tasks that waited in Slurm
+  takenCores INTEGER,              -- by anybody, as Slurm said last; null: it had not said for a while
   PRIMARY KEY (at, machineId)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sources (     -- services from which slaim fetches work for a user (see sources.ts)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,               -- the base address, without a slash at its end
+  token TEXT NOT NULL,             -- what slaim shows there; never given out
+  paused INTEGER NOT NULL DEFAULT 0,
+  contactAt INTEGER,               -- when it last answered a call as it should
+  errors TEXT NOT NULL DEFAULT '{}', -- JSON: by call, why the last one failed; without those that went well
+  createdAt INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_jobs ( -- the jobs in which slaim runs what sources gave it
+  jobId INTEGER PRIMARY KEY REFERENCES jobs(id),
+  sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,               -- the source's name for the job; once this one takes no more tasks, another one gets it
+  files TEXT NOT NULL DEFAULT '{}', -- JSON: the SHA-256 of each file that was fetched for it, by path
+  givenAt INTEGER NOT NULL         -- when the source last gave a run for it
+);
+CREATE INDEX IF NOT EXISTS source_jobs_key ON source_jobs(sourceId, key);
+CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so that nothing is taken twice
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: an answer about a run may come after its source was removed
+  sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  runId TEXT NOT NULL,             -- the source's name for the run
+  taskId INTEGER UNIQUE REFERENCES tasks(id), -- null: refused
+  refusal TEXT,                    -- why it was refused
+  results TEXT NOT NULL,           -- JSON: the names of the files that the source wants
+  settledAt INTEGER,               -- when the source was told the run's end, or said that it is no longer slaim's; null: neither yet
+  UNIQUE (sourceId, runId)
+);
+CREATE INDEX IF NOT EXISTS source_runs_open ON source_runs(sourceId, id) WHERE settledAt IS NULL;
+CREATE INDEX IF NOT EXISTS source_runs_taken ON source_runs(sourceId, id, taskId) WHERE taskId IS NOT NULL;
