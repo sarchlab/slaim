@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS machines (
   port INTEGER,
   sshUser TEXT,                             -- null for a partition of a Slurm cluster, where each user has an account of their own
   slurm TEXT,                               -- JSON (Partition); null for a machine that slaim runs tasks on itself
-  workDir TEXT NOT NULL,                    -- relative to the SSH user's home
+  workDir TEXT NOT NULL,                    -- see Machine
   labels TEXT NOT NULL DEFAULT '[]',
   capCores REAL, capMemoryMb REAL, capGpus INTEGER,
   status TEXT NOT NULL DEFAULT 'unprobed',  -- 'unprobed' | 'ready' | 'unreachable' | 'error'
@@ -435,7 +435,7 @@ export interface Machine {
   sshUser: string | null;
   /** Null for a machine on which slaim runs the tasks itself. Of a partition, `host` and `port` are the login node's, and what follows from `os` on is said of its nodes. */
   slurm: Partition | null;
-  /** Where slaim keeps its files on the machine, relative to the SSH user's home. */
+  /** Where slaim keeps its files on the machine, relative to the home of the account it uses. That of a partition may also be an absolute path, with `{user}` for the account's username. */
   workDir: string;
   labels: string[];
   capCores: number | null;

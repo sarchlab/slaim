@@ -150,9 +150,10 @@ outputs stay where they are written.
     differ only in upper and lower case, which macOS does not tell apart.
   - Before a task starts, the head sends the files that the worker lacks, over
     the SSH connection that it has to it anyway. The worker keeps them in
-    `~/<work directory>/cache/`, by content: a file goes to a worker once,
+    `<work directory>/cache/`, by content: a file goes to a worker once,
     whatever job or path it comes from, and never twice at the same time. The
-    start gives the task copies of its own, which are executable.
+    start gives the task copies of its own, which are executable. (The work
+    directory is `~/slaim` by default; see also "Slurm clusters".)
   - A file is in the cache whole or not at all. A transfer that breaks is
     tried again a few times; then the start has failed, as if its command could
     not be sent. While files travel the task counts as running and holds what is
@@ -171,7 +172,7 @@ outputs stay where they are written.
     it needs: from the head with a per-job token (`curl "$SLAIM_URL/..."`), or
     from elsewhere (git clone, any URL).
 - **Outputs** stay on the worker in the task's directory,
-  `~/<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
+  `<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
   for a task's files through the API, the head reads them from the worker
   over SSH and streams them back. The head keeps no copy of them, except the
   text preview of the end of `stderr` described above, which it stores for
@@ -518,6 +519,19 @@ accounts there are personal.
   nobody approves anything. For such a login only this key is offered, and a
   connection is shared only by commands with the same key. What slaim keeps in
   the account, uploaded inputs included, is for its owner only.
+- The **work directory** of a partition is in each account's home, or outside of the
+  homes: then it is an absolute path that contains `{user}`, for which slaim puts in
+  the username of the account. An admin sets it once, for storage that is larger than
+  the homes; without `{user}` all accounts would share a directory, so that is refused.
+  Others may be able to write in the directories above. So the first one with the
+  username in its name must belong to the account before slaim makes, reads or runs
+  anything below it; also a link there must be the account's or root's. slaim makes
+  that one if there is none, but none above it. If it cannot, or it is somebody
+  else's, the account does not work on that partition, and its user is told why. A
+  compute node may have another directory there, on a disk of its own: a job runs
+  only in one that is the account's, and else counts as one whose node does not see
+  the work directory. The free disk that is shown is that of the storage with the
+  work directory.
 - An account is **checked** without submitting anything (`sbatch --test-only`):
   when it is saved, on demand, when a partition is added at its address, and
   every few minutes while it does not work. The result is per partition, as an
@@ -600,7 +614,7 @@ accounts there are personal.
 - That compute nodes do not see the work directory is found by the first task and
   told to its owner. No check can tell when that is mended, so the user's tasks
   stay away from the partition until they ask for one. The login node and the
-  compute nodes must share the home directories.
+  compute nodes must share the storage that it is on.
 
 ## Website
 
@@ -678,7 +692,7 @@ accounts there are personal.
   login and compute nodes share no storage, logins that need a second factor each
   time, jump hosts that want each user's own account, limits per user, and
   editing what else is set for a partition: its address, name in Slurm, jump
-  host, setup line and arguments for `sbatch`.
+  host, work directory, setup line and arguments for `sbatch`.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a

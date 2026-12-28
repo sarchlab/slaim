@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { text } from "node:stream/consumers";
+import { describe, expect, it, vi } from "vitest";
 import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
 import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
@@ -368,6 +369,98 @@ describe("what slaim keeps in an account", () => {
     await c.start();
     expect(readFileSync(join(c.executor.home, "umask"), "utf8")).toMatch(/^0*27\n$/);
   });
+
+  describe("in a work directory outside of the home", () => {
+    /** Below a directory that is there for everybody. */
+    const outside = (own = join(tempDir(), "ada")) => {
+      const c = cluster();
+      c.target.workDir = join(own, "work/slaim");
+      c.target.slurm!.ownDir = own;
+      return { ...c, own, workDir: c.target.workDir };
+    };
+    const signal = new AbortController().signal;
+    /** All that slaim does with files there. */
+    const writes: [string, (c: ReturnType<typeof outside>) => Promise<unknown>][] = [
+      ["check", (c) => c.executor.checkAccess(c.target)],
+      ["poll", (c) => c.poll([], [attempt])],
+      ["start", (c) => c.start()],
+      ["inputs", (c) => c.executor.missingInputs(c.target, [file], signal)],
+      ["input", (c) => c.executor.putInput(c.target, file, Readable.from([Buffer.from("abc")]), signal)],
+    ];
+    const reads: typeof writes = [
+      ["list", (c) => c.executor.listFiles(c.target, attempt)],
+      ["read", (c) => c.executor.readFile(c.target, attempt, "stdout")],
+      ["archive", (c) => c.executor.archive(c.target, attempt)],
+    ];
+
+    it("is for its owner only too, and nothing of it is in the home", async () => {
+      for (const [name, write] of writes) {
+        const c = outside();
+        await write(c);
+        expect([name, ...[c.own, `${c.own}/work`, c.workDir, `${c.workDir}/cache`, `${c.workDir}/users`].map(mode)]).toEqual([name, 0o700, 0o700, 0o700, 0o700, 0o700]);
+        expect(existsSync(join(c.executor.home, "slaim"))).toBe(false);
+      }
+    });
+
+    it("runs a task there, whose job has the whole path in its name, and brings its files", async () => {
+      const c = outside();
+      await c.executor.putInput(c.target, file, Readable.from([Buffer.from("abc")]), signal);
+      await c.start({ command: "cat in.txt; pwd", inputs: [{ name: "in.txt", hash: file.hash, size: 3 }] });
+      const dir = `${c.workDir}/${attempt}`;
+      expect(c.calls()[0]).toContain(`[--job-name=${dir}] [.slaim/batch.sh] [${dir}]`);
+      execFileSync("sh", [".slaim/batch.sh", dir], { cwd: dir, env: { ...process.env, SLURMD_NODENAME: "node7" } });
+      c.command("squeue", `echo '${dir}|COMPLETED|2:03|N/A|None'`);
+      expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0, node: "node7" });
+      c.command("squeue", `echo '${dir}|RUNNING|2:03|N/A|None'`);
+      await c.poll([], [attempt]);
+      expect(c.calls().at(-1)).toContain(`[--name=${dir}]`);
+      expect(await c.executor.listFiles(c.target, attempt)).toEqual([{ path: "in.txt", size: 3 }, { path: "stderr", size: 0 }, { path: "stdout", size: expect.any(Number) }]);
+      expect(await text((await c.executor.readFile(c.target, attempt, "stdout"))!)).toBe(`abc${dir}\n`);
+    });
+
+    const notOwn = (c: ReturnType<typeof outside>) => `${c.own} must be a directory that belongs to this account, as slaim keeps its files in ${c.workDir}: it is somebody else's, or there is none and it could not be made`;
+
+    // `/usr` is root's. Links are for the integration tests, but for the account's own.
+    it.skipIf(process.getuid!() === 0)("is not used below a directory of somebody else's", async () => {
+      for (const [name, use] of [...writes, ...reads]) {
+        const c = outside("/usr");
+        await expect(use(c), name).rejects.toThrow(notOwn(c));
+        expect(c.calls()).toEqual([]);
+      }
+      // Also if it has become theirs since the file was found there.
+      let c = outside("/usr");
+      vi.spyOn(c.executor as unknown as { exists: () => Promise<boolean> }, "exists").mockResolvedValue(true);
+      for (const read of [c.executor.readFile(c.target, attempt, "stdout"), c.executor.archive(c.target, attempt)]) {
+        await expect(text((await read)!)).rejects.toThrow(notOwn(c));
+      }
+      // Nor by the job, on a node where it is another's. It says nothing of a wrapper that is not there.
+      c = outside();
+      await c.start();
+      expect(spawnSync("sh", [join(c.workDir, attempt, ".slaim/batch.sh"), "/usr"], { encoding: "utf8" })).toMatchObject({ status: 1, stderr: "" });
+    });
+
+    it("is not made to read there, in the home either", async () => {
+      for (const [name, read] of reads) {
+        for (const c of [outside(), outside(join(tempDir(), "nobody has made this", "ada")), Object.assign(cluster(), { own: "", workDir: "" })]) {
+          expect(await read(c), name).toBeNull();
+          expect([existsSync(c.own), existsSync(join(c.executor.home, "slaim"))]).toEqual([false, false]);
+        }
+      }
+    });
+
+    it("is not made below a directory that is not there, but may be a link of the account's own", async () => {
+      for (const [name, write] of writes) {
+        const c = outside(join(tempDir(), "nobody has made this", "ada"));
+        await expect(write(c), name).rejects.toThrow(notOwn(c));
+        expect(c.calls()).toEqual([]);
+      }
+      const c = outside();
+      const elsewhere = tempDir();
+      symlinkSync(elsewhere, c.own);
+      await c.executor.checkAccess(c.target);
+      expect(existsSync(join(elsewhere, "work/slaim/users"))).toBe(true);
+    });
+  });
 });
 
 describe("asking Slurm about tasks", () => {
@@ -607,6 +700,16 @@ describe("what a partition is", () => {
       c.command("scontrol", `case "$*" in "--all show node node7") echo 'NodeName=node7 Arch=x86_64 OS=Linux 6.1.0' ;; "--all show partition batch") ${scontrol || "true"} ;; esac`);
       return c;
     };
+
+    it("tells how much is free on the disk that the work directory is on", async () => {
+      const c = partition();
+      c.command("df", 'for path; do :; done; case "$path" in "$HOME/slaim") free=2048 ;; */scratch/ada/slaim) free=4096 ;; esac; echo Filesystem; echo "disk 9 9 $free 0% $path"');
+      expect((await c.executor.probe(c.target)).freeDiskMb).toBe(2);
+      mkdirSync(join(c.executor.home, "scratch"));
+      c.target.slurm!.ownDir = join(c.executor.home, "scratch/ada");
+      c.target.workDir = `${c.target.slurm!.ownDir}/slaim`;
+      expect((await c.executor.probe(c.target)).freeDiskMb).toBe(4);
+    });
 
     it("counts the free cores of shared nodes, and only those of empty ones where they are not shared", async () => {
       const says = (...lines: string[]) => `printf '%s\\n' ${lines.map((l) => `'${l}'`).join(" ")}`;

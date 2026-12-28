@@ -19,11 +19,14 @@ import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskSta
  *
  * `$HOME/<workDir>/cache/` holds the input files that the head has sent, each
  * under the SHA-256 of its content. Tasks get copies.
+ *
+ * On a partition of a Slurm cluster the work directory may be an absolute path:
+ * then all this is there, and not in the home.
  */
 
 export const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-export const taskRoot = (workDir: string) => `"$HOME"/${sq(workDir)}`;
+export const taskRoot = (workDir: string) => (posix.isAbsolute(workDir) ? sq(workDir) : `"$HOME"/${sq(workDir)}`);
 const cacheDir = (workDir: string) => `${taskRoot(workDir)}/cache`;
 
 export function heredoc(path: string, content: string): string {
@@ -218,7 +221,8 @@ export function putInputScript(workDir: string, { hash, size }: CachedFile): str
   ].join("; ");
 }
 
-export const FREE_DISK = `echo "freedisk_kb $(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')"`;
+/** Prints how much is free where a directory is, which is given as the shell is to read it. */
+export const freeDisk = (dir: string) => `echo "freedisk_kb $(df -Pk ${dir} | awk 'NR == 2 { print $4 }')"`;
 
 const METRICS = `
 if [ -r /proc/loadavg ]; then
@@ -230,7 +234,7 @@ else
     /^Pages (free|inactive|speculative|purgeable)/ { n += $NF }
     END { printf "freemem_kb %d\\n", n * size / 1024 }'
 fi
-${FREE_DISK}
+${freeDisk('"$HOME"')}
 `.trim();
 
 /** How much of an exited task's stderr the poll brings back (as hex, so that any bytes fit on one line). */

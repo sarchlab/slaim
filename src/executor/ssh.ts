@@ -37,7 +37,9 @@ type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: 
 class NoAnswer extends Error {}
 
 /** A script about the cache of input files, which on a Slurm cluster is among what others are to be kept from. */
-const inCache = ({ slurm: partition, workDir }: Target, script: string) => (partition ? `${slurm.ownDirectories(workDir)} || exit 1; ${script}` : script);
+const inCache = ({ slurm: partition, workDir }: Target, script: string) => (partition ? `${slurm.ownDirectories(workDir, partition)} || exit 1; ${script}` : script);
+/** A script that reads what a task has left. */
+const reading = ({ slurm: partition, workDir }: Target, script: string) => (partition ? slurm.beforeReading(workDir, partition) : "") + script;
 
 interface ScriptResult {
   code: number;
@@ -312,7 +314,7 @@ export class SshExecutor implements Executor {
 
   /** Whether the task directory, or a file in it, exists. */
   private async exists(target: Target, runDir: string, path?: string): Promise<boolean> {
-    const r = await this.run(target, scripts.existsScript(target.workDir, runDir, path));
+    const r = await this.run(target, reading(target, scripts.existsScript(target.workDir, runDir, path)));
     if (r.code !== 0 && r.code !== scripts.NOT_FOUND) throw new Error(`reading from ${target.host} failed: ${r.stderr.trim()}`);
     return r.code === 0;
   }
@@ -398,7 +400,7 @@ export class SshExecutor implements Executor {
   }
 
   async listFiles(target: Target, runDir: string): Promise<OutputFile[] | null> {
-    const r = await this.run(target, scripts.listScript(target.workDir, runDir));
+    const r = await this.run(target, reading(target, scripts.listScript(target.workDir, runDir)));
     if (r.code === scripts.NOT_FOUND) return null;
     if (r.code !== 0) throw new Error(`listing files on ${target.host} failed: ${r.stderr.trim()}`);
     return scripts.parseList(r.stdout);
@@ -406,12 +408,12 @@ export class SshExecutor implements Executor {
 
   async readFile(target: Target, runDir: string, path: string): Promise<Readable | null> {
     if (!(await this.exists(target, runDir, path))) return null;
-    return this.stream(target, scripts.catScript(target.workDir, runDir, path));
+    return this.stream(target, reading(target, scripts.catScript(target.workDir, runDir, path)));
   }
 
   async archive(target: Target, runDir: string): Promise<Readable | null> {
     if (!(await this.exists(target, runDir))) return null;
-    return this.stream(target, scripts.archiveScript(target.workDir, runDir));
+    return this.stream(target, reading(target, scripts.archiveScript(target.workDir, runDir)));
   }
 
   /** Closes the ControlMaster connections. */

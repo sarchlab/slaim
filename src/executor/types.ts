@@ -9,7 +9,7 @@ export interface Login {
 
 /** How to reach a worker over SSH, and where slaim keeps its files there. */
 export interface Target extends Login {
-  /** Relative to the SSH user's home. */
+  /** Relative to the SSH user's home. On a partition it may also be an absolute path. */
   workDir: string;
   /** The private key of a slaim user, if this is their own account: it alone opens it. Without it, the head's key does. */
   keyPath?: string;
@@ -30,6 +30,8 @@ export interface SlurmTarget {
   account: string | null;
   /** The longest that a job may run there; null: as long as it takes; left out: not known yet. */
   maxMinutes?: number | null | undefined;
+  /** If the work directory is an absolute path: the first directory on the way there that is to be this account's own. */
+  ownDir?: string | undefined;
 }
 
 /** The address of a machine in one form, whichever way it was entered: users' accounts and host keys are kept by it. */

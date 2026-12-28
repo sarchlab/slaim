@@ -438,11 +438,13 @@ only. To connect it:
 
 Every answer lists the cluster's \`partitions\`: \`works\` says whether your
 tasks can start on it, and \`error\` why not. slaim logs in with a key that
-belongs to your user alone; the private half stays on the head. The home
-directory of the account must be on storage that the login node and the compute
-nodes share, as slaim keeps the tasks' files there. \`DELETE\` on the same
-address disconnects the account; it can neither be removed nor changed while
-your tasks run there (status 409).
+belongs to your user alone; the private half stays on the head. It keeps the
+tasks' files in that account, in the \`workDir\` of the machine: relative to the home
+directory, or an absolute path in which \`{user}\` stands for your username there.
+That must be on storage that the login node and the compute nodes share. Outside
+of the home, the cluster may delete files after some time: fetch what you need before.
+\`DELETE\` on the same address disconnects the account; it can neither be removed
+nor changed while your tasks run there (status 409).
 
 What is different there:
 

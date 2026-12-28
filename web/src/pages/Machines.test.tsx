@@ -246,9 +246,10 @@ test("admins can add a partition of a Slurm cluster, which has fields of its own
   for (const [label, text] of [["Name", "cluster"], ["Login node", "login"], ["Port", "2222"], ["Partition", "batch"]] as const) await userEvent.type(screen.getByLabelText(label), text);
   expect(button.disabled).toBe(true); // it must be said how much of it slaim may take
   await userEvent.type(screen.getByLabelText("Max cores"), "64");
+  await userEvent.type(screen.getByLabelText("Work directory"), "/scratch/{{user}/slaim"); // a brace is typed as two
   await userEvent.type(screen.getByLabelText(/^Jump host/), "gate:2222");
   await userEvent.type(screen.getByLabelText(/^Setup line/), "module load slurm");
   await userEvent.click(button);
   expect(await screen.findByText("cluster added. It is ready once a user has connected an account that works there")).toBeTruthy();
-  expect(writes).toEqual([{ path: "POST /api/admin/machines", body: { name: "cluster", host: "login", port: 2222, labels: [], capCores: 64, slurm: { partition: "batch", jumpHost: "gate:2222", setup: "module load slurm" } } }]);
+  expect(writes).toEqual([{ path: "POST /api/admin/machines", body: { name: "cluster", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", labels: [], capCores: 64, slurm: { partition: "batch", jumpHost: "gate:2222", setup: "module load slurm" } } }]);
 });

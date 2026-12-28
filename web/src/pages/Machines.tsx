@@ -61,7 +61,8 @@ function AddPartition() {
     <>
       <Text size="sm">
         One partition of a Slurm cluster counts as one machine. slaim gives tasks to Slurm on its login node, each under the account of the user it belongs to: users connect theirs on the
-        Account page. The work directory is in their homes, which the compute nodes must see too. Max cores is how much slaim hands to Slurm at a time, for all users together.
+        Account page. The work directory is relative to each user's home, or an absolute path with {"{user}"} in place of their username there; the compute nodes must see it too.
+        Max cores is how much slaim hands to Slurm at a time, for all users together.
         The setup line makes Slurm's commands available there, and must end with status 0.
       </Text>
       <form onSubmit={submit}>
@@ -72,7 +73,7 @@ function AddPartition() {
             {field("port", "Port", "22", true)}
             {field("partition", "Partition")}
             {limits}
-            {field("workDir", "Work directory", join.data?.workDir)}
+            {field("workDir", "Work directory", `${join.data?.workDir ?? "slaim"}, or e.g. /scratch/{user}/slaim`)}
             {field("labels", "Labels", "comma separated")}
           </SimpleGrid>
           <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm" w="100%">

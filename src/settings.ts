@@ -17,6 +17,17 @@ export const workDirSchema = z
   .regex(/^[\w.-]+(\/[\w.-]+)*$/, "must be a relative path of letters, digits, '.', '_' and '-'")
   .refine((p) => p.split("/").every((s) => s !== "." && s !== ".."), { message: "must not contain . or .. segments" });
 
+/** That of a partition of a Slurm cluster: relative to the home of each account, or an absolute path with `{user}` for the account's username (see `targetFor`). */
+export const partitionWorkDirSchema = z
+  .string()
+  .refine((p) => !p.startsWith("/") || p.includes("{user}"), {
+    message: "an absolute path must contain {user}, where slaim puts the username of each account: without it all accounts would share one directory",
+    abort: true,
+  })
+  .refine((p) => workDirSchema.safeParse(p.startsWith("/") ? p.slice(1).replaceAll("{user}", "user") : p).success, {
+    message: "must be a path of letters, digits, '.', '_' and '-' without . or .. segments, relative to the homes or absolute with {user} in it",
+  });
+
 /**
  * Keys are blanked out of what is stored and shown. A shorter one would take
  * ordinary words with it, and one that JSON writes differently would be missed

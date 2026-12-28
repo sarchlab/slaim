@@ -202,7 +202,7 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
     { user: "alice", address: "login:22", username: "ada", account: "lab-1", error: null, checkedAt: Date.now() },
     { user: "bob", address: "login:22", username: "bob", account: null, error: "Permission denied (publickey).", checkedAt: Date.now() },
   ];
-  serveMachines([partition({ slurm: { ...partition().slurm!, jumpHost: { user: "slaim", host: "gate", port: 2222 }, setup: "module load slurm" } })], { "GET /api/admin/machines/cluster/accounts": () => json(accounts) });
+  serveMachines([partition({ workDir: "/scratch/{user}/slaim", slurm: { ...partition().slurm!, jumpHost: { user: "slaim", host: "gate", port: 2222 }, setup: "module load slurm" } })], { "GET /api/admin/machines/cluster/accounts": () => json(accounts) });
   const { unmount } = renderApp(page(false, "cluster"), "/machines/cluster");
   expect((await fact("Cores")).textContent).toBe("12 / 64 scheduled8 running");
   expect((await fact("Running tasks")).textContent).toBe("3, 1 of them waiting in Slurm");
@@ -216,6 +216,7 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   expect(screen.queryByText("Start of a new small task")).toBeNull(); // Slurm did not say
   expect((await fact("Users who can use it")).textContent).toBe("1, and 1 whose account does not work there");
   expect((await fact("Setup line")).textContent).toBe("module load slurm");
+  expect((await fact("Work directory")).textContent).toBe("/scratch/{user}/slaim");
   expect(screen.getByRole("img", { name: "slaim's cores, scheduled and running, over time" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "The partition's cores that are taken, by anybody, over time" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Accounts" })).toBeNull();
