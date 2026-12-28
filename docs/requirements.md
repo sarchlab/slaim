@@ -534,8 +534,9 @@ accounts there are personal.
   storage that nodes share: a task counts as lost only about two minutes after
   Slurm stopped running it.
 - That compute nodes do not see the work directory is found by the first task and
-  told to its owner. The login node and the compute nodes must share the home
-  directories.
+  told to its owner. No check can tell when that is mended, so the user's tasks
+  stay away from the partition until they ask for one. The login node and the
+  compute nodes must share the home directories.
 
 ## Website
 

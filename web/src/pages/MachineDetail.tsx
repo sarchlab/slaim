@@ -204,7 +204,7 @@ function PartitionFacts({ slurm: { partition, setup, sbatchArgs, size: slurmSize
 function Accounts({ machine: m }: { machine: Machine }) {
   const accounts = useApiQuery<SlurmAccess[]>(`${ADMIN}/${m.name}/accounts`, { poll: POLL.slow });
   return (
-    <Section title="Accounts" hint="Users connect their own accounts on the Account page. One that does not work is tried again every few minutes.">
+    <Section title="Accounts" hint="Users connect their own accounts on the Account page. One that does not work is tried again every few minutes; but if the compute nodes did not see a task's directory, only when its user checks again.">
       <DataTable
         rows={accounts.data}
         error={accounts.error} updatedAt={accounts.dataUpdatedAt}

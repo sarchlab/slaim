@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ownerOf, userKey, type Machine, type SlurmAccess, type Store } from "./db.ts";
 import { PartitionError, addressKey, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
-import type { TaskPolls } from "./taskpolls.ts";
+import { DIRECTORY_NOT_SEEN, type TaskPolls } from "./taskpolls.ts";
 
 /**
  * Whether what ssh said is that the account did not take the user's key. That
@@ -96,11 +96,17 @@ export class Partitions {
 
   private access = (machine: Machine, user: string): SlurmAccess | undefined => this.store.slurmAccess(machine).find((a) => a.user === user);
 
-  /** Checks an account again whose tasks may not start on the partition, now and then, and one that was not checked there yet. */
+  /**
+   * Checks an account again whose tasks may not start on the partition, now
+   * and then, and one that was not checked there yet. Not if the compute nodes
+   * did not see the work directory: no check can tell whether they do now, so
+   * the user has to say when it is worth another task.
+   */
   private async checkIfDue({ user, address }: SlurmAccess, machine: Machine): Promise<void> {
     const isDue = (m: Machine) => {
       const a = this.access(m, user);
-      return !!a && (a.checkedAt === null || (a.error !== null && Date.now() - a.checkedAt >= this.options().reprobeMinutes * 60_000));
+      if (!a || a.error === DIRECTORY_NOT_SEEN(m)) return false;
+      return a.checkedAt === null || (a.error !== null && Date.now() - a.checkedAt >= this.options().reprobeMinutes * 60_000);
     };
     const key = `${user} ${address}`;
     if (this.checking.has(key) || !isDue(machine)) return;

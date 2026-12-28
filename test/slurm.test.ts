@@ -375,7 +375,16 @@ describe("tasks on a partition", () => {
     c.executor.end(dir("1-0"), "directory_not_seen");
     await pass(c, MINUTE);
     expect((await reasons(c, 1)).at(-1)).toBe("start_failed");
-    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: expect.stringMatching(/compute nodes do not see the work directory.*storage that they share with the login node/) });
+    const access = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0];
+    expect(await access()).toMatchObject({ works: false, error: expect.stringMatching(/compute nodes do not see the work directory.*storage that they share with the login node/) });
+    // No check can tell whether they see it now, so it takes the owner's word, also after a restart of the head.
+    for (let i = 0; i < 3; i++) await pass(c, 5 * MINUTE);
+    expect((await access()).works).toBe(false);
+    await c.slaim.stop();
+    const again = testCluster({ dataDir: c.dataDir, executor: c.executor });
+    await pass(again, 5 * MINUTE);
+    expect((await again.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(false);
+    expect((await again.api("alice", "POST", `/api/slurm/${LOGIN}/check`)).body.clusters[0].partitions[0]).toMatchObject({ works: true, error: null });
   });
 });
 

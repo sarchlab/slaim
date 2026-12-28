@@ -267,7 +267,8 @@ not work.
   That includes what the task links to: a symbolic link to a directory elsewhere
   in the account opens that directory to them.
 - That the compute nodes do not see the work directory shows with the first task,
-  and is then said on the account's page.
+  and is then said on the Account page. No more of the user's tasks start there
+  until they press "Check again", as slaim cannot find out by itself whether it is mended.
 - GPUs of a partition are not used.
 
 ### 6. Policy agent
