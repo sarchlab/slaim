@@ -1,10 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
-import type { MachineHistory } from "../api/types.ts";
+import type { MachineHistory, MemoryGroup } from "../api/types.ts";
 import { busy, json, machine, partition, serveMachines, user } from "../test/machines.ts";
 import { renderApp } from "../test/render.tsx";
-import { Machines } from "./Machines.tsx";
+import { Machines, memoryDifferences } from "./Machines.tsx";
 
 const MIN = 60_000;
 /** A tile, by the start of what it says. */
@@ -113,6 +113,38 @@ test("the memory check that cannot be read says so instead of vanishing", async 
   expect(await screen.findByText("memory check is down")).toBeTruthy();
 });
 
+const group = (over: Partial<MemoryGroup> = {}): MemoryGroup => ({
+  jobId: 7, jobName: "cache sweep", user: "alice", fingerprint: "./sim _", declaredMb: 4096, observedPeakMb: 6144, tasks: 2, liveTasks: 0, scheduledMb: null, mismatch: "over", ...over,
+});
+
+test("memory differences are one for each job and direction, over all its programs and declarations", () => {
+  const found = memoryDifferences([
+    group({ jobId: 8, jobName: "", user: "bob", declaredMb: 1000, observedPeakMb: 2000, tasks: 1 }),
+    group({ declaredMb: 3174, observedPeakMb: 6144, tasks: 3, scheduledMb: 5000 }),
+    group({ declaredMb: 8192, observedPeakMb: 1024, tasks: 5, mismatch: "under" }),
+    group({ declaredMb: 4096, observedPeakMb: 5120, tasks: 4, scheduledMb: 7000 }),
+    group({ fingerprint: "./plot _", observedPeakMb: 5500 }),
+    group({ declaredMb: 2048, observedPeakMb: 2048, mismatch: null }),
+  ]);
+  const same = (mb: number) => ({ min: mb, max: mb });
+  const job7 = { jobId: 7, jobName: "cache sweep", user: "alice" };
+  expect(found).toEqual([
+    { jobId: 8, jobName: "", user: "bob", mismatch: "over", tasks: 1, declaredMb: same(1000), observedPeakMb: same(2000), scheduledMb: null },
+    { ...job7, mismatch: "over", tasks: 9, declaredMb: { min: 3174, max: 4096 }, observedPeakMb: { min: 5120, max: 6144 }, scheduledMb: 7000 },
+    { ...job7, mismatch: "under", tasks: 5, declaredMb: same(8192), observedPeakMb: same(1024), scheduledMb: null },
+  ]);
+});
+
+test("the memory section names the job and not its command", async () => {
+  serveMachines([machine()], { "GET /api/memory": () => json([group({ declaredMb: 3174, scheduledMb: 5120 }), group(), group({ jobId: 6, jobName: "", mismatch: null })]) });
+  renderApp(<Machines me={user(false)} />, "/machines");
+  const job = await screen.findByRole("link", { name: "#7 cache sweep" });
+  expect(job.getAttribute("href")).toBe("/jobs/7");
+  expect([...job.closest("tr")!.cells].map((c) => c.textContent)).toEqual(["#7 cache sweep", "alice", "4", "3.1–4.0 GB", "6.0 GB", "5.0 GB", "over"]);
+  expect(screen.queryByText(/^#6/)).toBeNull();
+  expect(screen.queryByText("./sim _")).toBeNull();
+});
+
 test("admins get the join command at once, and the form to add a machine by hand below it", async () => {
   const added = machine({ id: 9, name: "m9" });
   let list: ReturnType<typeof machine>[] = [];
@@ -150,9 +182,46 @@ test("a partition's tile tells the cores that run or wait in Slurm, and the idle
   const known = await tile("cluster");
   expect(known.textContent).toBe("cluster12 / 64 cores5 of 40 nodes idle");
   expect(known.getAttribute("aria-label")).toBe("cluster, ready: 12 of 64 cores scheduled, 24.0 GB of 10 TB memory scheduled, 5 of 40 nodes idle, 3 running tasks (1 waiting in Slurm)");
-  expect(screen.getByText(/^of a Slurm partition, the area is cores that run/)).toBeTruthy();
   // It waits for somebody's account, which is no failure.
   expect((await tile("fresh")).textContent).toBe("freshwaits for an account");
+});
+
+test("machines over SSH and Slurm partitions stand in sections of their own, once there is a partition", async () => {
+  const list = [partition(), machine({ id: 1, name: "marin-2" }), machine({ id: 2, name: "marin-1" })];
+  let machines = list.slice(1);
+  serveMachines(() => machines);
+  const { queryClient } = renderApp(<Machines me={user(false)} />, "/machines");
+  const headings = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  await tile("marin-1");
+  expect(headings()).toEqual([]);
+  expect(screen.getByText(/^Measured are the load/)).toBeTruthy();
+  expect(screen.queryByText(/Slurm/)).toBeNull();
+
+  machines = list;
+  await queryClient.refetchQueries({ queryKey: ["/api/machines"] });
+  await tile("cluster");
+  expect(headings()).toEqual(["Machines over SSH", "Slurm partitions"]);
+  expect(tiles()).toEqual(["/machines/marin-1", "/machines/marin-2", "/machines/cluster"]);
+  expect(screen.getByText("3 of 3 in service")).toBeTruthy();
+  const section = (title: string) => within(screen.getByRole("heading", { name: title }).closest("section")!);
+  expect(section("Machines over SSH").getByText("measured")).toBeTruthy();
+  expect(section("Machines over SSH").queryByText(/Slurm/)).toBeNull();
+  expect(section("Slurm partitions").getByText("cores running (the others wait in Slurm), idle nodes")).toBeTruthy();
+  expect(section("Slurm partitions").getByText(/Nothing is measured/)).toBeTruthy();
+
+  // A kind of which nothing matches is left out; the other keeps its heading.
+  const filter = (text: string) => {
+    fireEvent.change(screen.getByLabelText("Filter machines"), { target: { value: text } });
+    fireEvent.blur(screen.getByLabelText("Filter machines"));
+  };
+  filter("clus");
+  expect(headings()).toEqual(["Slurm partitions"]);
+  expect(tiles()).toEqual(["/machines/cluster"]);
+  filter("marin");
+  expect(headings()).toEqual(["Machines over SSH"]);
+  filter("gpu");
+  expect(headings()).toEqual([]);
+  expect(screen.getByText("No machine matches.")).toBeTruthy();
 });
 
 test("admins can add a partition of a Slurm cluster, which has fields of its own", async () => {

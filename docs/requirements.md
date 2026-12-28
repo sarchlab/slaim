@@ -580,11 +580,12 @@ accounts there are personal.
     are, and a paged, filtered table of its tasks ("pending on m1").
   - **Machines**: small multiples, one small tile per machine, about three
     in a row on a phone: its state, and its cores and memory over the last
-    6 hours, scheduled and measured, against what slaim may use. Of a
-    partition of a Slurm cluster it shows slaim's cores there, running and
-    waiting in Slurm, against the limit, and how many of its nodes are idle;
-    not idle cores, which mislead where whole nodes go to one user. Sorted by
-    name, status, cores, memory or queue; filtered by name or label.
+    6 hours, scheduled and measured, against what slaim may use. Partitions
+    of Slurm clusters have a section of their own. Of these a tile shows
+    slaim's cores there, running and waiting in Slurm, against the limit, and
+    how many of the nodes are idle; not idle cores, which mislead where whole
+    nodes go to one user. Sorted by name, status, cores, memory or queue;
+    filtered by name or label.
   - **Machine**: one machine's cores and memory over the last 24 hours,
     scheduled and measured (sampled with the cluster's use, every 5 minutes,
     kept 7 days); its GPUs, disk, system, labels, address and note; its

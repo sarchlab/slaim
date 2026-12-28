@@ -433,6 +433,8 @@ export interface FileEntry {
 
 export interface MemoryGroup {
   jobId: number;
+  /** Empty if the job has no name. */
+  jobName: string;
   user: string;
   fingerprint: string;
   declaredMb: number;

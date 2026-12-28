@@ -853,6 +853,8 @@ export interface NewTask extends Resources {
 /** Memory declared against memory used, for the tasks of one job that run the same program and declare the same. */
 export interface MemoryGroup {
   jobId: number;
+  /** Empty if the job has no name. */
+  jobName: string;
   user: string;
   fingerprint: string;
   declaredMb: number;
@@ -2551,7 +2553,7 @@ export class Store {
   /** Declared against observed memory, for each program and declaration in the most recent jobs. */
   memoryGroups(limit: number): MemoryGroup[] {
     return this.all<MemoryGroup>(
-      `SELECT t.jobId, j.user, t.fingerprint, t.memoryMb AS declaredMb, max(t.peakMemoryMb) AS observedPeakMb, count(*) AS tasks,
+      `SELECT t.jobId, j.name AS jobName, j.user, t.fingerprint, t.memoryMb AS declaredMb, max(t.peakMemoryMb) AS observedPeakMb, count(*) AS tasks,
          (SELECT count(*) FROM tasks l WHERE l.jobId = t.jobId AND l.fingerprint = t.fingerprint AND l.memoryMb = t.memoryMb
             AND l.state IN ${LIVE}) AS liveTasks,
          (SELECT max(l.bookedMemoryMb) FROM tasks l WHERE l.jobId = t.jobId AND l.fingerprint = t.fingerprint AND l.memoryMb = t.memoryMb

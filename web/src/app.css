@@ -115,6 +115,7 @@ a {
 .sub { color: var(--s-muted); font-size: 13px; margin: 2px 0 12px; }
 .section-head { margin-bottom: 4px; }
 .section + .section { margin-top: 30px; }
+.filters + .section { margin-top: 24px; }
 
 /* A key figure with its label below. */
 .kpis { display: flex; flex-wrap: wrap; gap: 12px 44px; align-items: flex-end; margin-bottom: 14px; }
@@ -226,6 +227,8 @@ table.dense td.nowrap { white-space: nowrap; }
 /* It gives way to the other columns, though not to nothing: where they leave it less, the table scrolls. */
 table.dense td.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 220px; max-width: 0; }
 table.dense td.ellipsis a { font-weight: 600; text-decoration: none; }
+/* What may take two lines on a card has one here, and the cell cuts it off. */
+table.dense td.ellipsis .clamp { display: inline; }
 table.dense td.title { overflow-wrap: anywhere; min-width: 120px; }
 table.dense tr.clickable-row:hover td { background: var(--s-wash); }
 table.dense th button { all: unset; cursor: pointer; }

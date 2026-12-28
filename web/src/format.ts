@@ -77,12 +77,27 @@ export function clock(ms: number, now = Date.now()): string {
 /** Memory in the largest fitting unit: 512 MB, 3.2 GB, 41.2 TB. */
 export const memory = (mb: number): string => (mb >= 1024 ** 2 ? `${Math.round((mb / 1024 ** 2) * 10) / 10} TB` : size(mb));
 
+/** An amount without its unit if the one that follows it has the same. */
+const withUnitOf = (next: string, amount: string): string => {
+  const unit = next.slice(next.indexOf(" "));
+  return amount.endsWith(unit) ? amount.slice(0, -unit.length) : amount;
+};
+
 /** Memory out of a total, with the unit once if both have the same: "20.8 / 23.3 GB", "725.2 GB / 1 TB". */
 export function memoryShare(part: number, total: number): string {
   const whole = memory(total);
-  const unit = whole.slice(whole.indexOf(" "));
-  const some = memory(part);
-  return `${some.endsWith(unit) ? some.slice(0, -unit.length) : some} / ${whole}`;
+  return `${withUnitOf(whole, memory(part))} / ${whole}`;
+}
+
+export interface SizeRange {
+  min: number;
+  max: number;
+}
+
+/** The least and the most of some sizes, with the unit once if both have the same: "3.1–4.0 GB", "512 MB–2.0 GB", or "4.0 GB" where they do not differ. */
+export function sizeRange({ min, max }: SizeRange): string {
+  const most = size(max);
+  return size(min) === most ? most : `${withUnitOf(most, size(min))}–${most}`;
 }
 
 /** "1 task", "2 tasks". */
