@@ -520,6 +520,21 @@ describe("a run's life", () => {
   });
 });
 
+describe("a renewal", () => {
+  it("can call back every run, however many and however long their ids are", async () => {
+    const { pool, c, id } = await started();
+    const { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint } = c.slaim.store.getTask(1)!;
+    const task = { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint };
+    // Together more than 4 MB, though they are no more than 200 characters each.
+    c.slaim.store.addSourceRuns(id, 1, Array.from({ length: 7200 }, (_, i) => ({ runId: String(i).padStart(200, "あ"), results: [], task })));
+    pool.instead = (call, res, { runs }) => call === "renew" && !!res.end(JSON.stringify({ gone: runs.map((r: { id: string }) => r.id) }));
+    later(15 * MINUTE);
+    await look(c);
+    expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { waiting: 0 } });
+    expect(pool.asked("renew")[0].runs).toHaveLength(7201);
+  });
+});
+
 describe("the files of a report", () => {
   it("wait for a machine that cannot be reached, for an hour, while the run is renewed", async () => {
     const { pool, c } = await started();

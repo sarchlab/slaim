@@ -324,10 +324,11 @@ export class Sources {
     throw new Error(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
   }
 
-  /** Calls the source for an answer in JSON. */
+  /** Calls the source for an answer in JSON. It may be as large as what was sent: to a renewal it can name every run again. */
   private async ask<T>(source: Pick<Source, "url" | "token">, call: SourceCall, body: unknown, schema: z.ZodType<T>): Promise<T> {
-    const text = (await readAll((await this.call(source, call, body)).body, MAX_ANSWER_BYTES))?.toString();
-    if (text === undefined) throw new Error("the answer is larger than 4 MB");
+    const most = Math.max(MAX_ANSWER_BYTES, Buffer.byteLength(JSON.stringify(body)));
+    const text = (await readAll((await this.call(source, call, body)).body, most))?.toString();
+    if (text === undefined) throw new Error(`the answer is larger than ${Math.ceil(most / 1024 / 1024)} MB`);
     let data: unknown;
     try {
       data = JSON.parse(text);

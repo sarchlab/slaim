@@ -143,8 +143,9 @@ What holds for all of them:
 - slaim does not follow redirects of these calls. The base address must be the
   final one.
 - The answers to `claim` and `renew` are JSON objects, as described below. They must
-  begin within 1 minute, be complete within 2, and have 4 MB at most. If one is not
-  like that, slaim takes nothing of it, and it counts as a call that failed.
+  begin within 1 minute, be complete within 2, and have 4 MB at most, or as much as the
+  request if that is more. If one is not like that, slaim takes nothing of it, and it
+  counts as a call that failed.
 - For `report` only the status counts. The body may be empty.
 - If the status is not one of success, say in the body what is wrong, as plain text or
   JSON: the user is shown the first 300 characters.
@@ -213,7 +214,7 @@ A run:
 | `inputs` | The files to put in the run's directory before it starts: by the name there, the path in the job's `files`. In the path, `{os}` and `{arch}` stand for those of the machine, with the values above. Without `inputs` the directory is empty. |
 | `results` | The names of up to 100 files that you want back, as plain relative paths in the run's directory. `stdout` and `stderr` are files too: what the command printed. |
 | `env` | Environment variables, `{ "SEED": "7" }`. A name has letters, digits and `_`, and does not begin with a digit. A value is text, also if it is a number: `"7"`, not `7`. |
-| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan. Nothing ends a run for its time, except where slaim uses another scheduler, Slurm: there it is stopped after three times as long (an hour at least, and at most what Slurm allows), and slaim starts it again with the longest time allowed. |
+| `estimateMinutes` | How long the run takes, if you can tell; above 0. It helps slaim to plan. Nothing ends a run for its time, except where slaim uses another scheduler, Slurm: there it is stopped after three times as long (an hour at least, and at most what Slurm allows), and slaim starts it again with the longest time allowed. slaim does not put a run there whose estimate is above that longest time. |
 
 A name in `inputs` is a plain relative path, of at most 255 bytes between slashes and
 1000 in all. `stdout`, `stderr` and `.slaim` are taken, in any case and also as
@@ -480,6 +481,7 @@ To try a service on your own computer, use a slaim there with `devMode` on (see 
 - Files of more than 4 MB do not come back. Let the command upload them to a place of
   yours and report where they are.
 - You do not see what a command writes while it runs.
-- You cannot tell slaim that there is work: it finds it within 5 minutes.
+- You cannot tell slaim that there is work: it finds it within 5 minutes, as long as it
+  wants more and your service answers.
 - You are not told which machines are free. If runs need a certain kind, say so in the
   job's `constraints`.
