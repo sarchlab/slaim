@@ -593,20 +593,20 @@ describe("the policy agent", () => {
     const model = scripted(
       call(["enqueue", { entries: [entry(1, { memoryMb: 600_000 }), entry(1), entry(2)], reason: "its data is there" }]),
       say("Queued."),
-      call(["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }]),
+      call(["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }], ["query_machine", { machine: "cluster" }]),
       say("One waits in Slurm, one runs."),
     );
     const c = await withPartition({ idleNodes: 1, largestNodes: [{ cores: 32, memoryMb: 512_000 }] }, {}, { agentModel: () => model });
     await connect(c, "alice");
-    await c.api("alice", "POST", "/api/jobs", job(2));
+    await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 1.5, memoryMb: 1000 } }));
     await c.api("bob", "POST", "/api/jobs", job(1));
     await turnAgent(c, true);
     await c.settle();
     const calls = (run: number) => c.slaim.store.getAgentRun(run)!.steps[0]!.toolCalls.map((x) => x.output as any);
-    const state = JSON.parse(c.slaim.store.getAgentRun(1)!.prompt.split("## Cluster state\n")[1]!);
-    const [partition] = state.machines;
+    const shown = (run: number) => JSON.parse(c.slaim.store.getAgentRun(run)!.prompt.split("## Cluster state\n")[1]!).machines[0];
+    const partition = shown(1);
     expect(partition).toMatchObject({
-      name: "cluster", status: "ready",
+      name: "cluster", status: "ready", coresInUse: 0,
       slurm: { nodes: 4, idleNodes: 1, largestTask: [{ cores: 8, memoryMb: 512_000 }], maxMinutes: 1440, waitingInSlurm: 0, users: ["alice"] },
     });
     expect(partition).not.toHaveProperty("measuredLoad");
@@ -620,7 +620,9 @@ describe("the policy agent", () => {
     await pass(c, MINUTE);
     c.slaim.policy.emit({ type: "global_note_changed" });
     await c.settle();
-    const [ofJob, ofTask] = calls(2);
+    expect(shown(2)).toMatchObject({ runningTasks: 2, coresInUse: 4 }); // whole ones, as Slurm gives them
+    const [ofJob, ofTask, ofMachine] = calls(2);
+    expect(ofMachine).toMatchObject({ roomNow: { cores: 4 }, running: [{ jobId: 1, tasks: 2, cores: 4 }] });
     expect(ofJob).toMatchObject({ job: { waitingInSlurm: 1 }, tasks: [{ index: 0, waitsInSlurm: true }, { index: 1, runningForMs: 0 }] });
     expect(ofTask).toMatchObject({ taskId: 1, state: "running", waitsInSlurm: true });
   });

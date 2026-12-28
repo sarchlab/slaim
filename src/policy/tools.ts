@@ -257,8 +257,11 @@ export function snapshot(store: Store, about: Concerned = concernedWith(), skipS
   const running = store.runningTasks();
   const queues = store.queues();
   const has = work(store);
-  const bookedMb = new Map<string, number>();
-  for (const t of usageInput(store).running) bookedMb.set(t.machine, (bookedMb.get(t.machine) ?? 0) + holds(t).memoryMb);
+  const held = new Map<string, { cores: number; memoryMb: number }>();
+  for (const t of usageInput(store).running) {
+    const { cores, memoryMb } = held.get(t.machine) ?? { cores: 0, memoryMb: 0 };
+    held.set(t.machine, { cores: cores + holds(t).cores, memoryMb: memoryMb + holds(t).memoryMb });
+  }
   const jobs = new Map(store.listJobs({ state: "unfinished", limit: LISTED_JOBS }).map((j) => [j.id, j]));
   for (const id of about.jobs.keys()) {
     const job = jobs.get(id) ?? store.getJobSummary(id);
@@ -298,8 +301,8 @@ export function snapshot(store: Store, about: Concerned = concernedWith(), skipS
         labels: m.labels,
         ...size(store, m),
         runningTasks: here.length,
-        coresInUse: here.reduce((n, t) => n + t.cores, 0),
-        bookedMemoryMb: mb(bookedMb.get(m.name) ?? 0),
+        coresInUse: held.get(m.name)?.cores ?? 0,
+        bookedMemoryMb: mb(held.get(m.name)?.memoryMb ?? 0),
         ...conditions(store, m),
         ...workState(has.get(m.name)),
         /** Its pending tasks, by job, the job first that has waited longest; query_machine shows them in their order. */
@@ -626,7 +629,8 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const room = rooms(input).get(name)!;
         const { unbooked, measured } = room;
         const waitsFor = (r: (typeof runs)[number]) => obstacles({ cores: r.cores, memoryMb: r.bookedMemoryMb, gpus: r.gpus, diskMb: r.diskMb }, room);
-        const heldMb = new Map(input.running.map((t) => [t.id, holds(t).memoryMb]));
+        const held = new Map(input.running.map((t) => [t.id, holds(t)]));
+        const sum = (tasks: { id: number }[], of: "cores" | "memoryMb") => tasks.reduce((n, t) => n + held.get(t.id)![of], 0);
         // Rounded down, to hundredths of a core.
         const least = (...of: number[]) => Math.max(0, Math.floor(Math.min(...of) * 100) / 100);
         return {
@@ -639,7 +643,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           queuedTasks: tasks,
           queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),
-          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: tasks.reduce((n, t) => n + t.cores, 0), bookedMemoryMb: mb(tasks.reduce((n, t) => n + heldMb.get(t.id)!, 0)) })),
+          running: [...running].map(([jobId, tasks]) => ({ jobId, tasks: tasks.length, cores: sum(tasks, "cores"), bookedMemoryMb: mb(sum(tasks, "memoryMb")) })),
         };
       },
     }),
