@@ -43,7 +43,7 @@ function SourceForm({ saved, onClose }: { saved?: TaskSource; onClose: () => voi
         {save.error && <Notice tone="bad" title={saved ? "Not saved" : "Not added"}>{save.error.message}</Notice>}
         <Group gap="xs">
           <Button type="submit" loading={save.isPending} disabled={!form.name.trim() || (!saved && !(form.url.trim() && form.token))}>{saved ? "Save" : "Add"}</Button>
-          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button variant="default" disabled={save.isPending} onClick={onClose}>Cancel</Button>
         </Group>
       </Stack>
     </form>

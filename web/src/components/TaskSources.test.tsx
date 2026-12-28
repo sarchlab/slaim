@@ -14,7 +14,8 @@ const button = (name: string) => screen.findByRole("button", { name });
 
 test("a user adds a source, and reads why the service was not taken", async () => {
   let sources: TaskSource[] = [];
-  let answer = () => json({ error: "the service does not work as a task source: it answered 401" }, 400);
+  let answered!: () => void;
+  let answer: () => Response | Promise<Response> = () => new Promise((done) => (answered = () => done(json({ error: "the service does not work as a task source: it answered 401" }, 400))));
   const writes = serveMachines([], { "GET /api/sources": () => json(sources), "POST /api/sources": () => answer() });
   renderApp(<TaskSources />);
   await userEvent.click(await button("Add source"));
@@ -25,6 +26,9 @@ test("a user adds a source, and reads why the service was not taken", async () =
   expect(add).toHaveProperty("disabled", true);
   await userEvent.type(screen.getByLabelText("Token"), "secret-123456");
   await userEvent.click(add);
+  // It is being added: closing the form would not undo that.
+  expect(await button("Cancel")).toHaveProperty("disabled", true);
+  answered();
   expect(await screen.findByText("the service does not work as a task source: it answered 401")).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>("Token").value).toBe("secret-123456");
 
