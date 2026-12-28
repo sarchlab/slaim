@@ -96,7 +96,8 @@ export interface Executor {
   missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]>;
   /**
    * Puts a file in the worker's cache, whole or not at all, and deletes what
-   * no start has used there for long. Rejects if `signal` breaks it off.
+   * no start has used there for long. Rejects if `signal` breaks it off, or if
+   * it makes no progress for as long as a command may take.
    */
   putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void>;
   /**

@@ -20,14 +20,16 @@ import { tempDir } from "./helpers.ts";
  */
 class LocalExecutor extends SshExecutor {
   home = tempDir();
-  constructor() {
-    super({ keyPath: "/dev/null", hostKeysDir: "/dev/null" });
+  constructor(timeoutMs?: number) {
+    super({ keyPath: "/dev/null", hostKeysDir: "/dev/null", timeoutMs });
   }
+  /** Runs in place of every command, if set. */
+  instead: string | null = null;
   /** Set while there is no command line to run, as when the host key on record cannot be read. */
   failure: Error | null = null;
   protected override argv(_target: Target, _sshArgs: string[] = [], command = "sh"): string[] {
     if (this.failure) throw this.failure;
-    return ["perl", "-MPOSIX", "-e", "setsid(); exec @ARGV", "env", `HOME=${this.home}`, "sh", "-c", command];
+    return ["perl", "-MPOSIX", "-e", "setsid(); exec @ARGV", "env", `HOME=${this.home}`, "sh", "-c", this.instead ?? command];
   }
   /** Streams the output of an arbitrary script, as the file downloads do. */
   streamOf(script: string): Promise<Readable> {
@@ -385,6 +387,31 @@ describe("input files on this machine", () => {
     await expect(sending).rejects.toThrow(/abort/);
     expect(await executor.missingInputs(here, [file], never)).toEqual([file.hash]);
     await expect(executor.putInput(here, file, endless, abort.signal)).rejects.toThrow(/abort/);
+  });
+
+  it.each([
+    ["takes nothing in", "sleep 5; :"],
+    ["takes all in and does not end", "cat > /dev/null; sleep 5; :"],
+  ])("are given up when nothing moves for as long as a command may take, on a machine that %s", async (_, command) => {
+    const executor = new LocalExecutor(300);
+    executor.instead = command;
+    const began = performance.now();
+    await expect(put(executor, randomBytes(3_000_000))).rejects.toThrow("sending an input file to localhost failed: no progress for 0.3 s");
+    expect(performance.now() - began).toBeLessThan(4000); // not only once `sleep`, which is not killed with its shell, has ended
+  });
+
+  it("may take longer than a command as long as they move", async () => {
+    const executor = new LocalExecutor(1000);
+    const content = randomBytes(1_000_000);
+    const file = fileOf(content);
+    // 200 kB each 0.4 s.
+    const slowly = "perl -e 'while (read(STDIN, $b, 200_000)) { print $b; select(undef, undef, undef, 0.4) }' >";
+    executor.instead = putInputScript(here.workDir, file).replace("cat >", () => slowly);
+    const chunks = Array.from({ length: 10 }, (_, i) => content.subarray(i * 100_000, (i + 1) * 100_000));
+    const began = performance.now();
+    await executor.putInput(here, file, Readable.from(chunks), never);
+    expect(performance.now() - began).toBeGreaterThan(1500);
+    expect(readFileSync(join(executor.dir("cache"), file.hash)).equals(content)).toBe(true);
   });
 
   it("are deleted from the cache once no start has used them for long, when another one comes, and nothing else is", async () => {
