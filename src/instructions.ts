@@ -454,14 +454,15 @@ What is different there:
   why it waits, in Slurm's words (e.g. \`Priority\`: others are ahead), and
   \`slurmStartsAt\` when Slurm expects to start it, both if Slurm says so;
   usually it is sooner. \`node\` then names the node.
-- slaim asks Slurm for three times a task's \`estimateMinutes\`, or three times
-  as long as the program took before, but for an hour at least and the
-  partition's \`maxMinutes\` at most; for \`maxMinutes\` if nothing is known.
-  The less that is, the sooner Slurm may start the task, so a fair
-  \`estimateMinutes\` helps. When the time is up, Slurm ends the task
-  (\`time_limit\` in its history): it is queued again, starts over, and gets
-  \`maxMinutes\` from then on. A task whose \`estimateMinutes\` is above
-  \`maxMinutes\` is not placed there.
+- The policy agent may decide how long Slurm is asked to let a task run
+  (\`askMinutes\` of the task). If it does not, slaim asks for three times the
+  task's \`estimateMinutes\`, or three times as long as the program took before,
+  but for an hour at least; for the partition's \`maxMinutes\`, the most there
+  is, if nothing is known. The less that is, the sooner Slurm may start the
+  task, so a fair \`estimateMinutes\` helps. When the time is up, Slurm ends
+  the task (\`time_limit\` in its history): it is queued again, starts over, and
+  gets \`maxMinutes\` from then on unless the agent decides otherwise. A task
+  whose \`estimateMinutes\` is above \`maxMinutes\` is not placed there.
 - If the cluster enforces memory, Slurm also ends a task that uses more than is
   booked for it (\`memory_limit\`), also if its command ended with 0, as only
   one of its processes may have been killed. It is queued again and starts over.

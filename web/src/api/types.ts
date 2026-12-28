@@ -248,7 +248,7 @@ export interface Task extends Resources {
   idx: number;
   command: string;
   env: Record<string, string>;
-  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long; elsewhere it limits nothing. */
+  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long, unless the policy agent decides otherwise (`askMinutes`); elsewhere it limits nothing. */
   estimateMinutes: number | null;
   /**
    * The files that slaim puts in its directory before it starts: by their
@@ -290,6 +290,8 @@ export interface Task extends Resources {
   failureKey: string | null;
   /** Memory set aside for it on its machine, as the policy agent decided; null while it is queued, and in tasks that finished before this was recorded. */
   bookedMemoryMb: number | null;
+  /** On a partition of a Slurm cluster: for how many minutes Slurm is asked to let it run, if the policy agent decided that; null if not, and while it is queued. */
+  askMinutes: number | null;
 }
 
 /** Why a task's state changed. */

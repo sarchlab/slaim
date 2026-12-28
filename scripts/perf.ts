@@ -157,11 +157,12 @@ const [, reorderMs] = time(() => slaim.store.reorder({ jobId: big, to: "front" }
 const [, queuesMs] = time(() => slaim.store.queues());
 const [back, dequeueMs] = time(() => slaim.store.dequeue({ jobId: big }));
 const [, durationsMs] = time(() => slaim.store.taskDurations(big, 10));
+const [, byMachineMs] = time(() => slaim.store.taskDurationsByMachine(big, 10));
 const [, peaksMs] = time(() => slaim.store.taskPeaks(big, { limit: 10 }));
 console.log(
   `Queue operations on job #${big}: enqueue ${moved.toLocaleString()} tasks ${enqueueMs.toFixed(0)} ms, reorder to the front ${reorderMs.toFixed(0)} ms, ` +
     `all queues ${queuesMs.toFixed(0)} ms, dequeue all ${back.reduce((n, c) => n + c.tasks, 0).toLocaleString()} from ${back.length} machines ${dequeueMs.toFixed(0)} ms; ` +
-    `how long its tasks took, by program (query_job) ${durationsMs.toFixed(0)} ms, and their memory ${peaksMs.toFixed(0)} ms.`,
+    `how long its tasks took, by program (query_job) ${durationsMs.toFixed(0)} ms and by machine ${byMachineMs.toFixed(0)} ms, and their memory ${peaksMs.toFixed(0)} ms.`,
 );
 
 // The agent's enqueue tool itself, 200 entries on the big job; then the one

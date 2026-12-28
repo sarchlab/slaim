@@ -204,7 +204,8 @@ only to hardware safety.
   unknown, and the agent sees how many such tasks there are.
 - The agent's tools, never raw SQL: **enqueue** (a job's queued tasks onto a
   machine, a count in submission order, optionally within a range of indices,
-  and the memory to book for each of them; several entries at once),
+  the memory to book for each of them, and on a partition of a Slurm cluster the
+  time to ask Slurm for; several entries at once),
   **dequeue** (back to the global queue: of a machine, a job or both,
   optionally a count from the end of a queue, and only if asked for also what
   waits in Slurm), and **reorder** (a job's
@@ -217,8 +218,9 @@ only to hardware safety.
   whose OS, architecture or labels it lacks, tasks that need more cores or
   GPUs than the machine has (with an admin's caps), a booking above the memory
   it has for tasks, a partition of a Slurm cluster where the job's owner has no
-  account that works, and a machine not probed yet. Of a job's tasks, those that fit go in and the agent is
-  told how many do not. Tasks that merely do not fit now are accepted; free
+  account that works, a time to ask for that is above what the partition allows, or
+  that is given for any other machine, and a machine not probed yet. Of a job's
+  tasks, those that fit go in and the agent is told how many do not. Tasks that merely do not fit now are accepted; free
   disk changes, so it is checked only when a task is about to start. A job
   its owner holds is refused until they start it.
 - The agent sees how long the pending tasks of each machine have waited.
@@ -546,13 +548,16 @@ accounts there are personal.
 - The username on the cluster, and what ssh and Slurm say about the account, are
   shown to its user and to admins only.
 - **Starting** a task means to submit it: one node, its cores rounded up, the
-  booked memory, and a time limit. That is three times what the task can be expected
-  to take (as for a machine's work), but at least an hour and at most the longest
-  that the partition allows: a short one can go into a gap that Slurm has before a
-  larger job. The longest is asked for if nothing is known, and from then on if an
-  attempt has run into its limit. This is fixed; the agent is told. The partition's
-  core limit holds for all users' tasks together, those that wait in Slurm
-  included. Such a task counts as running, and is shown as waiting in Slurm
+  booked memory, and a time limit: a short one can go into a gap that Slurm has
+  before a larger job. **The policy agent may decide it** when it puts the task in the
+  partition's queue. It sees how long each job's tasks took on each machine, and how
+  many ran out of time. There is no fixed rule for it: the agent judges by that, for the
+  rest of a job as well as for a task that it places again. If it does not decide,
+  slaim asks for three times what the task can be expected to take (as for a
+  machine's work), but for at least an hour; for the longest that the partition
+  allows if nothing is known, and from then on if an attempt has run into its limit.
+  It never asks for more than that longest time. The partition's core limit holds
+  for all users' tasks together, those that wait in Slurm included. Such a task counts as running, and is shown as waiting in Slurm
   until it starts, on the website and to the agent, with Slurm's reason and by when
   Slurm expects to start it; then its node is known. Cancelled ones do not count,
   also if they cannot be ended yet as their user's account does not answer: one

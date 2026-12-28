@@ -272,10 +272,11 @@ function Waiting({ job, p }: { job: Job; p: Params }) {
 }
 
 /** The policy agent's latest runs about this job; nothing while they load first, or if there are none. */
-/** Of a change that put tasks in a machine's queue: the memory that was booked for each. */
+/** Of a change that put tasks in a machine's queue: the memory that was booked for each, and the time that Slurm is asked for. */
 const booking = (c: AgentChange): string => {
-  const { bookedMemoryMb } = c.detail as { bookedMemoryMb?: number };
-  return bookedMemoryMb === undefined ? "" : ` (${size(bookedMemoryMb)} booked for each)`;
+  const { bookedMemoryMb, askMinutes } = c.detail as { bookedMemoryMb?: number; askMinutes?: number };
+  const each = [bookedMemoryMb !== undefined && `${size(bookedMemoryMb)} booked`, askMinutes !== undefined && `${duration(askMinutes * 60_000)} asked of Slurm`].filter(Boolean);
+  return each.length ? ` (${each.join(", ")} for each)` : "";
 };
 
 function AgentRuns({ jobId }: { jobId: number }) {

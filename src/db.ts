@@ -15,38 +15,15 @@ import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./schedule
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * Of a partition it was kept how many of its nodes were idle; now it is how
- * many cores are free or taken there, and when a new task would start. That is not
- * known before the partition is probed again, which is soon after the start.
- *
- * The history called a task started once it was handed to Slurm. Where it is known
- * when Slurm did start it, that takes the place of the entry; the others are named
- * for what they are. Entries from before the partition was added are of another
- * machine, which had its name.
+ * How long Slurm is asked to let a task run is now also the policy agent's to
+ * decide. It has decided it for none of the tasks that are there.
  */
-const FROM_BEFORE = `
-UPDATE machines SET slurm = json_set(json_remove(slurm, '$.size.idleNodes'), '$.size.freeCores', NULL, '$.size.hourStartsAt', NULL, '$.size.longestStartsAt', NULL)
-  WHERE slurm ->> '$.size' IS NOT NULL;
-ALTER TABLE machine_samples DROP COLUMN nodes;
-ALTER TABLE machine_samples DROP COLUMN idleNodes;
-ALTER TABLE machine_samples ADD COLUMN takenCores INTEGER;
-ALTER TABLE tasks ADD COLUMN slurmReason TEXT;
-ALTER TABLE tasks ADD COLUMN slurmStartsAt INTEGER;
-ALTER TABLE tasks ADD COLUMN takeBackUntil INTEGER;
-ALTER TABLE task_events ADD COLUMN node TEXT;
-ALTER TABLE task_events ADD COLUMN askedMinutes INTEGER;
-ALTER TABLE task_events ADD COLUMN expectedWaitMs INTEGER;
-ALTER TABLE task_events ADD COLUMN waitedMs INTEGER;
-UPDATE task_events SET reason = 'handed_to_slurm'
-  WHERE reason = 'started' AND EXISTS (SELECT 1 FROM machines m WHERE m.name = machine AND m.slurm IS NOT NULL AND m.createdAt <= at);
-UPDATE task_events SET reason = 'started', at = t.startedAt, node = t.node, waitedMs = t.startedAt - t.placedAt
-  FROM tasks t WHERE task_events.reason = 'handed_to_slurm' AND t.id = taskId AND t.attempt = task_events.attempt AND t.startedAt >= t.placedAt;
-`;
+const FROM_BEFORE = "ALTER TABLE tasks ADD COLUMN askMinutes INTEGER;";
 
 /** Why a task's state changed, as its history has it. */
 export const TASK_EVENT_REASONS = [
@@ -183,6 +160,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
   bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
+  askMinutes INTEGER,              -- on a partition of a Slurm cluster: how long Slurm is to let it run, if the policy agent decided that then; null: it did not
   node TEXT,                       -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
   slurmReason TEXT,                -- this and the next one count only while it waits in Slurm: why, in Slurm's words
   slurmStartsAt INTEGER,           -- and when Slurm expects to start it
@@ -227,6 +205,8 @@ CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
 -- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE ${SENT_BACK};
 CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
+-- How often a job's tasks ran out of time, and where (Store.countOutOfTime, Store.taskDurationsByMachine).
+CREATE INDEX IF NOT EXISTS task_events_time_limit ON task_events(jobId, machine) WHERE reason = 'time_limit';
 CREATE INDEX IF NOT EXISTS task_events_waited ON task_events(machine, at) WHERE waitedMs IS NOT NULL;
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
@@ -601,7 +581,7 @@ export interface Task extends Resources {
   idx: number;
   command: string;
   env: Record<string, string>;
-  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long; elsewhere it limits nothing. */
+  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long, unless the policy agent decides otherwise (`askMinutes`); elsewhere it limits nothing. */
   estimateMinutes: number | null;
   /**
    * The files that slaim puts in its directory before it starts: by their
@@ -639,6 +619,8 @@ export interface Task extends Resources {
   failureKey: string | null;
   /** Memory set aside for it on its machine, as the policy agent decided; null while it is queued, and in tasks that finished before this was recorded. */
   bookedMemoryMb: number | null;
+  /** On a partition of a Slurm cluster: for how many minutes Slurm is asked to let it run, if the policy agent decided that; null if not, and while it is queued. */
+  askMinutes: number | null;
   /** On a partition of a Slurm cluster: the node on which it runs or ran, once that is known. */
   node: string | null;
   /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
@@ -718,6 +700,19 @@ export interface TaskPeaks {
   runningMb: number | null;
   /** How often one was stopped as its machine ran short of memory. */
   stoppedForMemory: number;
+}
+
+/** How long a job's tasks ran on a machine. */
+export interface MachineDurations {
+  machine: string;
+  /** Tasks that succeeded; the next three are of these. */
+  succeeded: number;
+  medianMs: number | null;
+  /** Nine of ten took no longer. */
+  p90Ms: number | null;
+  longestMs: number | null;
+  /** How often Slurm ended one there as its time was up. */
+  ranOutOfTime: number;
 }
 
 const SCHEDULED_COLUMNS = ["id", "jobId", "cores", "memoryMb", "gpus", "diskMb", "machine", "startedAt", "peakMemoryMb", "bookedMemoryMb"] as const;
@@ -836,6 +831,8 @@ export interface QueueRun extends QueuedJob {
   cores: number;
   /** What is booked for each. */
   bookedMemoryMb: number;
+  /** Of each; see `Task.askMinutes`. */
+  askMinutes: number | null;
   gpus: number;
   diskMb: number;
 }
@@ -2159,23 +2156,24 @@ export class Store {
    * Puts up to `count` queued tasks of a job, in submission order and within
    * the given range of indices, at the end of a machine's queue, and books
    * `memoryMb` there for each of them, or what the task declares if that is
-   * not given. Only those that need no more than one of `fit` allows, by their
+   * not given; on a partition Slurm is asked for `askMinutes` for each, if
+   * given. Only those that need no more than one of `fit` allows, by their
    * booking; the others stay queued. Returns how many were put there.
    */
-  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: ReturnType<typeof admits>; by?: ByAgent }): number {
+  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; askMinutes?: number; fit: ReturnType<typeof admits>; by?: ByAgent }): number {
     return this.transaction(() => {
       const now = Date.now();
       const waited = this.get("SELECT 1 FROM tasks WHERE jobId = ? AND state = 'pending'", e.jobId) !== undefined;
       const { last } = this.queueEnds(e.machine);
       const tasks = this.run(
-        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?7, memoryMb)
+        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?7, memoryMb), askMinutes = ?10
          FROM (SELECT id, row_number() OVER (ORDER BY idx) AS n FROM tasks
                WHERE jobId = ?4 AND state = 'queued' AND idx BETWEEN ?5 AND ?6
                  AND ${fitsOneOf("?7", "?8")}
                ORDER BY idx LIMIT ?9) AS s
          WHERE tasks.id = s.id`,
         e.machine, last, now, e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER,
-        e.memoryMb ?? null, JSON.stringify(e.fit), e.count,
+        e.memoryMb ?? null, JSON.stringify(e.fit), e.count, e.askMinutes ?? null,
       ).changes;
       if (tasks === 0) return 0;
       this.record("pending", "enqueued", "t.machine = ? AND t.state = 'pending' AND t.queuePos > ?", [e.machine, last], { by: e.by });
@@ -2197,6 +2195,31 @@ export class Store {
        GROUP BY fingerprint ORDER BY succeeded DESC, fingerprint LIMIT ?`,
       jobId, limit,
     );
+  }
+
+  /**
+   * How long a job's tasks that succeeded ran, by machine, and how many ran out
+   * of time there: the machines first where most did, then those where most succeeded.
+   */
+  taskDurationsByMachine(jobId: number, limit: number): MachineDurations[] {
+    return this.all<MachineDurations>(
+      `WITH finished AS (
+         SELECT machine, max(n) AS succeeded, avg(ms) FILTER (WHERE place IN ((n + 1) / 2, n / 2 + 1)) AS medianMs, max(ms) FILTER (WHERE place <= (9 * n + 9) / 10) AS p90Ms, max(ms) AS longestMs
+         FROM (SELECT machine, ms, row_number() OVER (PARTITION BY machine ORDER BY ms) AS place, count(*) OVER (PARTITION BY machine) AS n
+               FROM (SELECT machine, finishedAt - startedAt AS ms FROM tasks WHERE jobId = ?1 AND state = 'succeeded' AND startedAt IS NOT NULL))
+         GROUP BY machine
+       ), ended AS (
+         SELECT machine, count(*) AS n FROM task_events WHERE jobId = ?1 AND reason = 'time_limit' GROUP BY machine
+       )
+       SELECT machine, coalesce(f.succeeded, 0) AS succeeded, f.medianMs, f.p90Ms, f.longestMs, coalesce(e.n, 0) AS ranOutOfTime
+       FROM finished f FULL JOIN ended e USING (machine) ORDER BY ranOutOfTime DESC, succeeded DESC, machine LIMIT ?2`,
+      jobId, limit,
+    );
+  }
+
+  /** How often Slurm ended a task of the job as its time was up. */
+  countOutOfTime(jobId: number): number {
+    return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE jobId = ? AND reason = 'time_limit'", jobId)!.n;
   }
 
   /** What a job's tasks were seen to use, of all together or `byProgram` (fingerprint), the programs with the most measured tasks first. */
@@ -2384,7 +2407,7 @@ export class Store {
         ...args,
       );
       this.record("queued", reason, chosen, args, { by });
-      this.run(`UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL WHERE ${chosen}`, ...args);
+      this.run(`UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, askMinutes = NULL WHERE ${chosen}`, ...args);
       return changes;
     });
   }
@@ -2463,13 +2486,13 @@ export class Store {
     const runs: QueueRun[] = [];
     let tasksNotShown = 0;
     let next: number | null = null;
-    for (const t of this.all<{ jobId: number; idx: number; cores: number; bookedMemoryMb: number; gpus: number; diskMb: number; enqueuedAt: number; queuePos: number }>(
-      "SELECT jobId, idx, cores, bookedMemoryMb, gpus, diskMb, enqueuedAt, queuePos FROM tasks WHERE machine = ? AND state = 'pending' AND queuePos > ? ORDER BY queuePos",
+    for (const t of this.all<{ jobId: number; idx: number; cores: number; bookedMemoryMb: number; askMinutes: number | null; gpus: number; diskMb: number; enqueuedAt: number; queuePos: number }>(
+      "SELECT jobId, idx, cores, bookedMemoryMb, askMinutes, gpus, diskMb, enqueuedAt, queuePos FROM tasks WHERE machine = ? AND state = 'pending' AND queuePos > ? ORDER BY queuePos",
       machine, after ?? Number.MIN_SAFE_INTEGER,
     )) {
       const run = runs.at(-1);
       const continues = run?.jobId === t.jobId && t.idx === run.lastIndex + 1
-        && t.cores === run.cores && t.bookedMemoryMb === run.bookedMemoryMb && t.gpus === run.gpus && t.diskMb === run.diskMb;
+        && t.cores === run.cores && t.bookedMemoryMb === run.bookedMemoryMb && t.askMinutes === run.askMinutes && t.gpus === run.gpus && t.diskMb === run.diskMb;
       if (tasksNotShown) {
         tasksNotShown++;
       } else if (continues) {
@@ -2478,7 +2501,7 @@ export class Store {
         run.since = Math.min(run.since, t.enqueuedAt);
         next = t.queuePos;
       } else if (runs.length < limit) {
-        runs.push({ jobId: t.jobId, tasks: 1, firstIndex: t.idx, lastIndex: t.idx, cores: t.cores, bookedMemoryMb: t.bookedMemoryMb, gpus: t.gpus, diskMb: t.diskMb, since: t.enqueuedAt });
+        runs.push({ jobId: t.jobId, tasks: 1, firstIndex: t.idx, lastIndex: t.idx, cores: t.cores, bookedMemoryMb: t.bookedMemoryMb, askMinutes: t.askMinutes, gpus: t.gpus, diskMb: t.diskMb, since: t.enqueuedAt });
         next = t.queuePos;
       } else {
         tasksNotShown++;
@@ -2628,7 +2651,7 @@ export class Store {
   private requeue(t: Task, kill: boolean): void {
     if (kill) this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
     this.run(
-      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL, node = NULL WHERE id = ?",
+      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, askMinutes = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL, node = NULL WHERE id = ?",
       t.id,
     );
   }
