@@ -528,6 +528,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   app.put("/api/jobs/:id/inputs/*", async (c) => {
     const job = ownJob(c);
+    if (store.isSourceJob(job.id)) {
+      throw new HTTPException(409, { message: "the files of this job come from a task source, which says what is in them: nothing can be uploaded to it" });
+    }
     const file = join(inputDir(job), relativePath(c, "/inputs/"));
     // Staged outside the inputs, so that a half-received file is never
     // listed or served, and moved into place when complete.

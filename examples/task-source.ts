@@ -109,7 +109,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
       return { status: 200, body: { jobs: Object.fromEntries(runs.map(({ job }) => [job, jobs[job]])), runs } };
     },
 
-    /** Keeps runs for slaim, and names those that are not slaim's any more. */
+    /** Keeps runs for slaim, and names those that are not slaim's any more. One whose lease is over is still slaim's, as long as `claim` has not given it up: why throw its work away? */
     renew({ leaseSeconds, runs }: { leaseSeconds: number; runs: { id: string }[] }) {
       const keep = db.prepare("UPDATE run SET leaseUntil = ? WHERE id = ? AND state = 'claimed'");
       const gone = runs.filter(({ id }) => keep.run(Date.now() + leaseSeconds * 1000, id).changes === 0).map(({ id }) => id);

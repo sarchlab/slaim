@@ -382,7 +382,7 @@ CREATE TABLE IF NOT EXISTS source_jobs ( -- the jobs in which slaim runs what so
 );
 CREATE INDEX IF NOT EXISTS source_jobs_key ON source_jobs(sourceId, key);
 CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so that nothing is taken twice
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: an answer about a run may come after its source was removed
   sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
   runId TEXT NOT NULL,             -- the source's name for the run
   taskId INTEGER UNIQUE REFERENCES tasks(id), -- null: refused
@@ -2066,6 +2066,11 @@ export class Store {
     this.run("UPDATE source_jobs SET files = json_patch(files, ?) WHERE jobId = ?", JSON.stringify(files), jobId);
   }
 
+  /** Whether a source gave the job, and vouches for its files. */
+  isSourceJob(jobId: number): boolean {
+    return !!this.get("SELECT 1 FROM source_jobs WHERE jobId = ?", jobId);
+  }
+
   /** Jobs that still take a source's runs, though it has given none since `before` and all it gave are settled. */
   idleSourceJobs(before: number): number[] {
     return this.all<{ jobId: number }>(
@@ -2113,6 +2118,11 @@ export class Store {
        WHERE r.sourceId = ? AND r.settledAt IS NULL ${ended ? `AND (r.taskId IS NULL OR t.state NOT IN ${LIVE})` : ""} ORDER BY r.id`,
       sourceId,
     ).map((r) => ({ ...(r as unknown as SourceRun), results: JSON.parse(r.results as string) }));
+  }
+
+  /** Whether a run is still to be reported: not if it was settled meanwhile, or its source removed. */
+  isOpenSourceRun(id: number): boolean {
+    return !!this.get("SELECT 1 FROM source_runs WHERE id = ? AND settledAt IS NULL", id);
   }
 
   /** The source was told the run's end, or it is no longer slaim's: nothing more is said of it. */

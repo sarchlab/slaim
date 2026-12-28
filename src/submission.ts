@@ -117,4 +117,3 @@ export function newTask(task: z.infer<typeof taskSchema>, job: TaskDefaults): Ne
   if (clashing) throw new Error(`has the inputs ${clashing}`);
   return { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint: fingerprint(command) };
 }
-

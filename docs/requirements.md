@@ -639,13 +639,17 @@ fetches it. The service implements three calls, which
   already; but always so many that ten of a source wait, or the agent would not know
   of them. It asks for none while the source is paused, or the agent is off or fails.
 - The job's **files** are fetched by the head, checked by their SHA-256 and put among
-  the job's uploads. They cannot change within a job. A run that is not as it should
+  the job's uploads. They cannot change within a job, nor can anybody upload to it. A run that is not as it should
   be, or whose files cannot be had, is refused, and the source is told why.
 - The report has the content of the **result files** that the run names, 4 MB at most:
   the service cannot get at them otherwise. If the machine that has them is away, the report
   waits for up to an hour.
 - What has ended stays to be reported until the source has taken it, also over a
   restart of the head. A run that the source does not want any more is cancelled.
+- When a **lease is over** the source may give the work out again, but until it says so
+  slaim goes on: if the source was away for an hour, its work is not thrown away. After
+  such an interruption, or its own, slaim renews what it has before it claims more, as
+  most sources look for lost runs when they are asked for work.
 - **Safety**: only `https`, and no address in the head's own network, for the source
   as for files, nor by a redirect: the address that is really connected to counts. The
   token goes only to addresses below the base address, and calls follow no
