@@ -200,10 +200,10 @@ for t in ${watch.map(sq).join(" ")}; do
     elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
       { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
     fi
-    # Where not even that can be written down, there is no exit code to come. One that Slurm never had, as far as
-    # anybody knows, may be on its way: it is lost only once it is marked.
+    # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
+    # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
     if [ ! -e "$s/ended" ] || late "$t"; then
-      if [ "$state$node" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
+      if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
     fi
   elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
     # It was on its way, and has got there.

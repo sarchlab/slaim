@@ -222,6 +222,21 @@ describe("a start without an answer", () => {
     expect(await c.status()).toBeUndefined();
   });
 
+  it("is not given up if the job begins when Slurm has just answered that there is none, and the time ends then too", async () => {
+    const c = cluster();
+    await c.start();
+    expect(await c.status()).toBeUndefined();
+    // The command begins, and has left no exit code yet.
+    writeFileSync(join(c.executor.dir(attempt), ".slaim/wrapper.sh"), "touch began\n");
+    c.command("squeue", `cd "$HOME/slaim/${attempt}" && touch -t 202001010000 .slaim/ended && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD" >&2`);
+    expect(await c.status()).toBeUndefined();
+    expect(c.has("began")).toBe(true);
+    c.command("squeue", 'cat "$(dirname "$0")/jobs"');
+    c.queue([attempt, "RUNNING"]);
+    expect(await c.status()).toMatchObject({ state: "running", node: "node7" });
+    expect(c.has(".slaim/killed")).toBe(false);
+  });
+
   it("has all its time for the exit code still if it gets there after a poll", async () => {
     const c = cluster();
     await c.start();
