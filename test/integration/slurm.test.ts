@@ -205,6 +205,20 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(slaim.store.pendingKills("batch")).toEqual([]);
   });
 
+  it("finds a task in a hidden partition, whatever the account has Slurm's commands show, and runs it once", async () => {
+    await onHead("echo 'export SQUEUE_PARTITION=batch SQUEUE_ACCOUNT=other SCANCEL_PARTITION=batch SCANCEL_STATE=PENDING SINFO_ALL=1 SBATCH_ARRAY_INX=1-2' >> /home/alice/.profile");
+    expect(await addPartition("hidden", "hidden", ". ~/.profile")).toMatchObject({ status: "ready" });
+    const taskId = await start("alice", "hidden", "echo ran >> ~/hidden; sleep 323");
+    await waitFor(taskId, runs);
+    // For longer than it takes to give up a job that Slurm does not have.
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    const { jobId, ...task } = (await api("alice", "GET", `/api/tasks/${taskId}`)).body;
+    expect(task).toMatchObject({ state: "running", waitsInSlurm: false, attempt: 0, node: "head" });
+    expect(await onHead("cat /home/alice/hidden; squeue --all --noheader --format='%u %P %T'")).toBe("ran\nalice hidden RUNNING");
+    await api("alice", "POST", `/api/jobs/${jobId}/cancel`);
+    await vi.waitFor(async () => expect(await onHead("squeue --all --noheader; pgrep -f 'sleep 32[3]' || true")).toBe(""), { timeout: 20_000, interval: 500 });
+  });
+
   it("sends a task back that Slurm ended at a limit, and says which", async () => {
     // This Slurm cannot measure memory, so its `squeue` is made to say that every job used too much.
     await onHead("mkdir /opt/memory && printf '%s\\n' '#!/bin/sh' '/usr/bin/squeue \"$@\" | sed \"s/|COMPLETED|/|OUT_OF_MEMORY|/\"' > /opt/memory/squeue && chmod +x /opt/memory/squeue");

@@ -30,10 +30,23 @@ export const NO_ANSWER = 255;
  */
 
 /**
- * Runs in the script's own shell, whose environment it is to change; it can
- * neither read the rest of the script, which comes on stdin, nor add to the output.
+ * Variables with which a user has Slurm's commands show less, or otherwise: a
+ * job that squeue leaves out for one of them would pass for lost, and run
+ * twice. Of those of sbatch, which are the user's to choose, only the ones that
+ * have a task run several times, or in a cluster where the others do not look,
+ * or keep sbatch waiting for its end.
  */
-const setUp = ({ setup }: SlurmTarget) => (setup === null ? "" : `{ :; ${setup}\n} < /dev/null > /dev/null 2>&1`);
+const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|(SLURM|SBATCH)_CLUSTERS|SBATCH_(ARRAY_INX|WAIT))=";
+
+/**
+ * The start of every script here. The admin's line runs in the script's own
+ * shell, whose environment it is to change; it can neither read the rest of
+ * the script, which comes on stdin, nor add to the output.
+ */
+const setUp = ({ setup }: SlurmTarget) => `
+${setup === null ? "" : `{ :; ${setup}\n} < /dev/null > /dev/null 2>&1`}
+unset $(env | awk -F= '/${MISLEADING}/ { print $1 }')
+`.trim();
 
 /** An `sbatch` command as far as every job has it. The admin's arguments come last, so that they win. */
 function sbatch({ partition, account, maxMinutes, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">): string {
@@ -81,7 +94,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
     // of its own, as that of a kill that comes meanwhile is not to be taken away.
     `touch .slaim/refused || exit ${NO_ANSWER}`,
-    `job=$(squeue --noheader --states=all --user="$(id -un)" --name=${name}) || job=unknown`,
+    `job=$(squeue --all --noheader --states=all --user="$(id -un)" --name=${name}) || job=unknown`,
     `[ -n "$job" ] || exit 1`,
     // Without an answer too: the task is not started anywhere else before a poll has found out, so what Slurm has may run.
     `rm -f .slaim/refused || exit ${NO_ANSWER}`,
@@ -126,7 +139,8 @@ for t in ${kill.map(sq).join(" ")}; do mark "$t"; done
 for t in ${watch.map(sq).join(" ")}; do
   if late "$t"; then mark "$t"; fi
 done
-jobs=$(squeue --noheader --states=all --user="$me" --format='%j|%T|%M') || exit 1
+# Without --all it says nothing of jobs in a partition that is hidden.
+jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M') || exit 1
 nl='
 '
 jobs="$nl$jobs$nl"
@@ -218,6 +232,7 @@ const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk
 
 /** Prints how many nodes there are of each size and state, and what one of them is; no more than the missing tools if there are any. */
 export function probeScript(workDir: string, slurm: SlurmTarget): string {
+  // It takes no --all beside a partition's name, and says all of that one, hidden or not. scontrol needs it for the node.
   const nodes = `sinfo --noheader --Node --partition=${sq(slurm.partition)}`;
   return `
 ${setUp(slurm)}
@@ -229,7 +244,7 @@ echo "$nodes" | sort | uniq -c | awk '{ print "nodes " $0 }'
 # One that answers, if any does: of the others Slurm may not know this.
 one=$(${nodes} --responding --format=%N | head -n 1)
 [ -n "$one" ] || one=$(${nodes} --format=%N | head -n 1)
-[ -z "$one" ] || scontrol show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
+[ -z "$one" ] || scontrol --all show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
 ${FREE_DISK}
 `.trim();
 }

@@ -542,7 +542,8 @@ accounts there are personal.
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does
-  not give is never taken for "no such job".
+  not give is never taken for "no such job", and slaim overlooks no job because
+  its partition is hidden or the account's environment has `squeue` show less.
 - While the login node cannot be reached, tasks handed to Slurm **count as
   running** and are not run again. A user about whose tasks slaim gets no answer
   has an account that does not work, so their pending tasks go back to the global

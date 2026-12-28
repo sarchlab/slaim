@@ -99,6 +99,25 @@ describe("starting tasks through Slurm", () => {
     expect([...(await c.poll([other])).tasks]).toMatchObject([[other, { state: "waiting" }]]);
   });
 
+  it("asks Slurm as if nothing in the account's environment told its commands what to show, or whom to ask", async () => {
+    const c = cluster();
+    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SLURM_CLUSTERS", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];
+    const kept = ["SLURM_CONF", "SBATCH_QOS", "MY_SQUEUE_ALL"];
+    c.target.slurm!.setup += `; export ${[...misleading, ...kept].map((v) => `${v}=x`).join(" ")} TEXT='two\nlines'`;
+    const seen = join(c.executor.home, "seen");
+    const look = `for v in ${[...misleading, ...kept].join(" ")}; do if printenv $v > /dev/null; then echo "\${0##*/} $v"; fi; done >> ${seen}`;
+    for (const name of ["sbatch", "scancel", "scontrol"]) c.command(name, look);
+    c.command("squeue", `${look}; cat "$(dirname "$0")/jobs"`);
+    c.command("sinfo", `${look}; echo 4 4000 idle 1:00`);
+    await c.start();
+    await c.executor.checkAccess(c.target);
+    c.queue([attempt, "RUNNING"]);
+    await c.poll([], [attempt]);
+    await c.executor.probe(c.target).catch(() => {}); // these commands do not say enough for it
+    const commands = ["sbatch", "scancel", "scontrol", "sinfo", "squeue"];
+    expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))].sort()).toEqual(commands.flatMap((name) => kept.map((v) => `${name} ${v}`)).sort());
+  });
+
   it("submits nothing for an attempt that was killed before, and runs nothing of one killed since", async () => {
     const c = cluster();
     await c.poll([], [attempt]);
