@@ -176,6 +176,25 @@ describe("a user's own account on a cluster", () => {
     expect(logins).toHaveBeenCalledTimes(0); // it works
   });
 
+  it("counts as refused only if ssh says so of this very account", async () => {
+    const c = await withPartition();
+    await connect(c, "alice", "ada");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const { polls } = c.login.slurm;
+    for (const [said, goesOn] of [
+      ["the head does not get through the jump host gate to login, which is no fault of the account there: slaim@gate: Permission denied (publickey).", true],
+      ["mkdir: cannot create directory '/home/ada/slaim': Permission denied (disk full?)", true],
+      ["command on login failed (exit 255): ada@login: Permission denied (publickey,password).", false],
+    ] as const) {
+      c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", said);
+      polls.length = 0;
+      await pass(c, MINUTE);
+      expect(polls, said).toHaveLength(goesOn ? 1 : 0);
+    }
+  });
+
   it("may not be changed or removed while tasks run under it; what is left to kill can be given up", async () => {
     const c = await withPartition();
     await connect(c, "alice");

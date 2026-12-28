@@ -1,17 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { ownerOf, userKey, type Machine, type SlurmAccess, type Store } from "./db.ts";
-import { PartitionError, addressKey, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
+import { ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, type Store } from "./db.ts";
+import { PartitionError, addressKey, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { DIRECTORY_NOT_SEEN, type TaskPolls } from "./taskpolls.ts";
 
 /**
- * Whether what ssh said is that the account did not take the user's key. That
- * does not mend itself, and clusters shut out for a while who fails to log in
- * too often, here with everybody else's accounts: only a check of the account
- * tries again.
+ * Whether what is wrong with an account is that it did not take the user's
+ * key. That does not mend itself, and clusters shut out for a while who fails
+ * to log in too often, here with everybody else's accounts: only a check of
+ * the account tries again.
  */
-const isRefused = (error: string | null) => error !== null && error.includes("Permission denied (");
+const keyIsRefused = ({ host }: Machine, { username: user }: SlurmAccount, error: string | null) => error !== null && isRefused({ user, host }, error);
 
 /**
  * Watches the partitions of Slurm clusters among the machines. slaim has no
@@ -89,7 +89,7 @@ export class Partitions {
     const business = this.taskPolls.business(machine, userKey(user));
     if (business.watched.length + business.kills.length === 0) return false;
     const access = this.access(machine, user);
-    if (!access || isRefused(access.error)) return false;
+    if (!access || keyIsRefused(machine, access, access.error)) return false;
     const key = keyOf(machine, user);
     const { at, failures } = this.polled.get(key) ?? { at: 0, failures: 0 };
     const now = Date.now();
@@ -145,7 +145,7 @@ export class Partitions {
         if (error === null && !worked) this.announce(m, user);
       });
       if (error === null) this.polled.delete(keyOf(m, user)); // what failed before says nothing any more
-      if (isRefused(error)) refused = error;
+      if (keyIsRefused(m, account, error)) refused = error;
     }
   }
 
@@ -197,7 +197,7 @@ export class Partitions {
   /** Null if no account gets an answer. */
   private async look(machine: Machine): Promise<ProbeResult | PartitionError | null> {
     for (const a of this.store.slurmAccess(machine)) {
-      if (isRefused(a.error)) continue;
+      if (keyIsRefused(machine, a, a.error)) continue;
       try {
         return await this.executor.probe(this.target(machine, a.user));
       } catch (e) {

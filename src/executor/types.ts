@@ -110,8 +110,12 @@ export interface PollResult {
   freeDiskMb: number | null;
 }
 
-/** It was ssh that failed, not what it was to run: it found no way in, or the connection broke. */
-export class SshFailed extends Error {}
+/**
+ * Whether what ssh said is that this account did not take the key. ssh names
+ * the account and the host, so that neither the refusal of a jump host nor
+ * anything that is said on the machine itself passes for it.
+ */
+export const isRefused = ({ user, host }: Pick<Target, "user" | "host">, said: string): boolean => said.includes(`${user}@${host.toLowerCase()}: Permission denied (`);
 
 /** A partition cannot be used, whoever asks. Without what ssh says: everybody may read it. */
 export class PartitionError extends Error {}
@@ -123,7 +127,7 @@ export interface OutputFile {
 
 /**
  * Everything the head does on workers. Every method rejects if the worker
- * cannot be reached, with an `SshFailed` if that is why.
+ * cannot be reached.
  */
 export interface Executor {
   /**

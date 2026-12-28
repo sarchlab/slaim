@@ -7,7 +7,7 @@ import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
 import * as slurm from "./slurm.ts";
-import { SshFailed, addressKey, type CachedFile, type Executor, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
+import { addressKey, type CachedFile, type Executor, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -226,8 +226,7 @@ export class SshExecutor implements Executor {
   }
 
   private ok(target: Target, r: ScriptResult): string {
-    // 255: that of ssh itself.
-    if (r.code !== 0) throw new (r.code === 255 ? SshFailed : Error)(`command on ${target.host} failed (exit ${r.code}): ${r.stderr.trim()}`);
+    if (r.code !== 0) throw new Error(`command on ${target.host} failed (exit ${r.code}): ${r.stderr.trim()}`);
     return r.stdout;
   }
 

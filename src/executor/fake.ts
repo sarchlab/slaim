@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { STDERR_TAIL_BYTES } from "./scripts.ts";
-import { PartitionError, SshFailed, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
+import { PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
 
 interface FakeTask {
   spec: TaskSpec;
@@ -71,10 +71,10 @@ export class FakeExecutor implements Executor {
 
   private worker(target: Target): FakeWorker {
     const worker = this.workers.get(target.host);
-    if (!worker || !worker.reachable) throw new SshFailed(`cannot reach ${target.host}`);
+    if (!worker || !worker.reachable) throw new Error(`cannot reach ${target.host}`);
     // As sshd does: by the key alone.
     if (worker.slurm && !worker.slurm.keys.get(target.user)?.includes(target.keyPath ?? "")) {
-      throw new SshFailed(`${target.user}@${target.host}: Permission denied (publickey).`);
+      throw new Error(`${target.user}@${target.host}: Permission denied (publickey).`);
     }
     return worker;
   }
