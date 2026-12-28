@@ -114,7 +114,7 @@ test("what happened to the task is told in plain words, with the memory and the 
   expect(stopped!.textContent).not.toContain("other task");
   expect(screen.queryByText(/not recorded/)).toBeNull();
   expect(screen.getByText("Memory booked").parentElement!.textContent).toContain("4.0 GB");
-  expect(screen.queryByText("Time asked of Slurm")).toBeNull();
+  expect(screen.queryByText("Time limit set by agent")).toBeNull();
 });
 
 test("the history of an unfinished task is looked at again, also if the task itself seems unchanged", async () => {
@@ -176,7 +176,7 @@ test("a task on a Slurm cluster says that it waits there, then on which node it 
   expect(await screen.findByText("waits in Slurm")).toBeTruthy();
   expect(screen.queryByText("Node")).toBeNull();
   expect(screen.getByText("others are ahead of it (Priority)")).toBeTruthy();
-  expect(screen.getByText("Time asked of Slurm").parentElement!.textContent).toContain("1.5 h");
+  expect(screen.getByText("Time limit set by agent").parentElement!.textContent).toContain("1.5 h");
   expect(screen.getByText(/^not yet; expected by .+/)).toBeTruthy();
   const [time, memory, access] = await screen.findAllByRole("listitem");
   expect(time!.textContent).toContain("Ended by Slurm on cluster, as its time was up; back in the global queue");

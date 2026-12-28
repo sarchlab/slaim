@@ -630,11 +630,11 @@ The data directory holds:
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress, and files being fetched for task sources. |
 
-This version of slaim keeps its database in schema version 14. It converts a
-`slaim.db` of version 13, the one before, when it starts: in place, all of it or
-nothing. Version 14 keeps how many cores of a Slurm partition are taken in place
-of its idle nodes, whose history is gone, and tells in a task's history when Slurm
-started it. Everything else stays as it was. The slaim that wrote it cannot open
+This version of slaim keeps its database in schema version 15. It converts a
+`slaim.db` of version 14, the one before, when it starts: in place, all of it or
+nothing. Version 15 also keeps for each task how long Slurm is asked to let it run,
+if the policy agent decided that; it has for none of the tasks that are there.
+Everything else stays as it was. The slaim that wrote it cannot open
 the file any more after that, so copy the data directory first, with the head
 stopped, if you may want to go back. A database of any other version is refused
 and left as it is: start with a new data directory.

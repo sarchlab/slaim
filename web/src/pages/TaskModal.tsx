@@ -79,7 +79,7 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         <Fact label="Exit code" value={task.exitCode ?? "none"} />
         <Fact label="Declared" value={resources(task)} />
         {task.bookedMemoryMb !== null && <Fact label="Memory booked" value={size(task.bookedMemoryMb)} />}
-        {task.askMinutes !== null && <Fact label="Time asked of Slurm" value={duration(task.askMinutes * 60_000)} />}
+        {task.askMinutes !== null && <Fact label="Time limit set by agent" value={duration(task.askMinutes * 60_000)} />}
         <Fact label="Peak memory" value={task.peakMemoryMb == null ? "not measured" : size(task.peakMemoryMb)} />
         <Fact label="Started" value={when(task.startedAt) || (task.slurmStartsAt === null ? "not yet" : `not yet; expected ${by(task.slurmStartsAt)}`)} />
         <Fact label="Finished" value={when(task.finishedAt) || "not yet"} />
