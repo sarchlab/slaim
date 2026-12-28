@@ -1,0 +1,645 @@
+/**
+ * Task sources: services from which slaim fetches work for a user. slaim is
+ * always the one who asks; what it asks and how a service answers is in
+ * docs/task-sources.md.
+ *
+ * A source gives slaim runs. Each becomes a task of the user's; those of one
+ * job of the source go into one job here. While slaim has a run, it renews
+ * the run's lease; when the task has ended, it reports the run and is done
+ * with it: whether to try again is for the source to say, with another run.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream, mkdirSync, renameSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { addAbortSignal, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+import { filesOn } from "./accounts.ts";
+import { newSecret } from "./auth.ts";
+import { runDir, type Machine, type NewTask, type Source, type SourceCall, type SourceRun, type Store } from "./db.ts";
+import { usageInput } from "./dispatcher.ts";
+import type { Executor, Target } from "./executor/types.ts";
+import { inputDir, isRelativePath } from "./inputs.ts";
+import { Outside, type Answer } from "./outside.ts";
+import type { PolicyEngine } from "./policy/engine.ts";
+import { cancelTask } from "./policy/events.ts";
+import { redactor } from "./policy/redact.ts";
+import { rooms } from "./scheduler.ts";
+import { maskKey } from "./settings.ts";
+import { aboutJobSchema, clash, newTask, resourcesSchema, taskSchema } from "./submission.ts";
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+/** How often slaim looks what there is to do. */
+const LOOK_MS = 2 * SECOND;
+/** For how long a run is slaim's unless slaim renews that, which it does three times as often. */
+export const LEASE_SECONDS = 45 * 60;
+const RENEW_MS = (LEASE_SECONDS * SECOND) / 3;
+/** After a call that failed, or found nothing: at first so long, then twice as long each time, up to the second one. */
+const PAUSE: [number, number] = [MINUTE, 5 * MINUTE];
+/** The same after a run's end could not be told, which others need not wait for. */
+const RUN_PAUSE: [number, number] = [MINUTE, 15 * MINUTE];
+/** How long to wait before looking again whether slaim could use more work. */
+const ENOUGH_MS = 10 * SECOND;
+/** The most runs that one call asks for. */
+const MAX_CLAIM = 100;
+/** So many runs of a source may wait for a machine even while the cluster is busy: the policy agent must know of them to weigh them against other work. */
+const ALWAYS_WAITING = 10;
+/** Work for so long is kept waiting, by how much ended in as long. */
+const AHEAD_MS = 30 * MINUTE;
+/** So many runs' ends are told to a source at a time. */
+const REPORTS_AT_ONCE = 4;
+/** What the files in one report may have together. Written as base64 they stay below 6 MB, the most that some hosts take. */
+export const MAX_RESULT_BYTES = 4 * 1024 * 1024;
+/** For so long after a task's end slaim tries to get to its files. */
+const FILES_WAIT_MS = HOUR;
+/** For so long a job is kept open for more runs of the source after the last. */
+const JOB_OPEN_MS = 24 * HOUR;
+const CALL_MS = 2 * MINUTE;
+const READ_MS = 2 * MINUTE;
+const FETCH_MS = HOUR;
+const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+/** The pauses before a file that could not be fetched is asked for again. */
+const FETCH_PAUSES_MS = [5 * SECOND, 30 * SECOND];
+
+const claimAnswer = z.object({
+  jobs: z.record(z.string(), z.unknown()).default({}),
+  runs: z.array(z.looseObject({ id: z.string().min(1).max(200).refine((s) => s.isWellFormed(), "must be valid Unicode"), job: z.string() })),
+});
+type OfferedRun = z.infer<typeof claimAnswer>["runs"][number];
+const renewAnswer = z.object({ gone: z.array(z.string()) });
+
+const filePath = z.string().refine(isRelativePath, "not a plain relative path");
+const offeredJobSchema = z.strictObject({
+  ...aboutJobSchema.shape,
+  files: z.record(z.string(), z.strictObject({ url: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/, "not 64 hexadecimal digits in lower case") }))
+    .refine((files) => Object.keys(files).every(isRelativePath), "a file's path is not a plain relative path").default({}),
+});
+const offeredRunSchema = z.strictObject({
+  id: z.string(),
+  job: z.string(),
+  ...taskSchema.shape,
+  resources: resourcesSchema.required({ cores: true, memoryMb: true }),
+  results: z.array(filePath).max(100).default([]),
+});
+
+/** A source as the API returns it: the token is write-only. */
+export interface SourceView extends Omit<Source, "user" | "token"> {
+  tokenHint: string;
+  /** Its runs that are not settled: they wait for a machine, their files being fetched among them; run; or have ended, and the source is still to be told. */
+  runs: { waiting: number; running: number; ended: number };
+}
+
+/** Why slaim does not take a run: the source is told. */
+class Refusal extends Error {}
+
+/** The source answered, but not with success. */
+class NotTaken extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** When what failed, or need not be done all the time, is next to be done. What is not in here is due. */
+class Pauses {
+  private until = new Map<string, { at: number; ms: number }>();
+
+  isOver(key: string): boolean {
+    return (this.until.get(key)?.at ?? 0) <= Date.now();
+  }
+
+  set(key: string, ms: number): void {
+    this.until.set(key, { at: Date.now() + ms, ms: 0 });
+  }
+
+  /** Each in a row is twice as long as the one before, up to `most`. */
+  longer(key: string, [first, most]: [number, number]): void {
+    const ms = Math.min((this.until.get(key)?.ms ?? 0) * 2 || first, most);
+    this.until.set(key, { at: Date.now() + ms, ms });
+  }
+
+  end(key: string): void {
+    this.until.delete(key);
+  }
+
+  /** Ends all that there are about a source. */
+  endAll(sourceId: number): void {
+    for (const key of this.until.keys()) if (key.startsWith(`${sourceId}/`)) this.until.delete(key);
+  }
+}
+
+const waits = ({ state }: SourceRun): boolean => state === "queued" || state === "pending";
+
+/** What an error says, on one line of bearable length. */
+const reasonOf = (e: unknown): string => {
+  const { message, code } = e as NodeJS.ErrnoException;
+  return (message || code || String(e)).replace(/\s+/g, " ").trim().slice(0, 1000);
+};
+
+/** What there is in a stream; null, and nothing more is read, if that is more than `most` bytes. */
+async function readAll(stream: Readable, most: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > most) return null; // leaving the loop closes the stream
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+export interface SourcesContext {
+  dataDir: string;
+  store: Store;
+  executor: Executor;
+  target: (machine: Machine, user: string) => Target;
+  policy: Pick<PolicyEngine, "emit" | "status">;
+  publicUrl: string;
+  /** Whether sources and files may be in the head's own network. */
+  anywhere: boolean;
+  /** Called when running tasks were cancelled. */
+  killsWaiting: () => void;
+  /** In place of `FETCH_PAUSES_MS`; tests pass short ones. */
+  fetchPausesMs?: number[] | undefined;
+}
+
+export class Sources {
+  private ctx: SourcesContext;
+  private outside: Outside;
+  private timer: NodeJS.Timeout | null = null;
+  private stopping = new AbortController();
+  private pauses = new Pauses();
+  /** What is being done now, by a key that says what: nothing is done twice at the same time. */
+  private underWay = new Map<string, Promise<void>>();
+  /** Runs that slaim was given and whose files it is still fetching, by source. They are not in the database: if the head stops, their leases end. */
+  private fetching = new Map<number, Set<string>>();
+
+  constructor(ctx: SourcesContext) {
+    this.ctx = ctx;
+    this.outside = new Outside(ctx.anywhere);
+  }
+
+  start(): void {
+    const look = () => {
+      try {
+        this.look();
+      } catch (e) {
+        console.error("looking after task sources failed:", e);
+      }
+    };
+    this.timer = setInterval(look, LOOK_MS);
+    look();
+  }
+
+  /** Resolves when nothing is under way. */
+  async settled(): Promise<void> {
+    while (this.underWay.size > 0) await Promise.all(this.underWay.values());
+  }
+
+  /** Nothing new is begun, and calls and transfers are broken off: what was not told yet is told after the next start. */
+  closing(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.stopping.abort();
+  }
+
+  async stop(): Promise<void> {
+    this.closing();
+    await this.settled();
+    await this.outside.close();
+  }
+
+  // ---- what users do with their sources
+
+  views(user: string): SourceView[] {
+    return this.ctx.store.listSources(user).map(({ user: _, token, ...source }) => {
+      const open = this.ctx.store.openSourceRuns(source.id);
+      const waiting = open.filter(waits).length;
+      const running = open.filter((r) => r.state === "running").length;
+      return { ...source, tokenHint: maskKey(token), runs: { waiting: waiting + this.fetchingFor(source.id), running, ended: open.length - waiting - running } };
+    });
+  }
+
+  /** The base address as it is stored. Throws, with the reason, if it can be none. */
+  baseUrl(text: string): string {
+    const url = this.outside.url(text);
+    if (url.search || url.hash) throw new Error("the address must not have a “?” or “#” in it: slaim adds /claim, /renew and /report to it");
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  }
+
+  /** Asks for no runs at all, which shows whether address and token are right. Returns what is wrong with the answer; null if nothing is. */
+  check(source: Pick<Source, "url" | "token">): Promise<string | null> {
+    return this.claimRuns(source, 0).then(() => null, (e: unknown) => this.explain(source, e));
+  }
+
+  /** Checks a source and notes how that went; and whatever waits for a pause to end need not wait any more. */
+  async checkNow(source: Source): Promise<void> {
+    const error = await this.check(source);
+    this.ctx.store.noteSourceCall(source.id, "claim", error);
+    if (error === null) this.pauses.endAll(source.id);
+  }
+
+  /** Cancels what the source gave and has not ended, closes its jobs, and forgets it: it is not called again. */
+  remove(id: number): void {
+    const { store } = this.ctx;
+    store.transaction(() => {
+      for (const run of store.openSourceRuns(id)) this.settle(run);
+      for (const jobId of store.openSourceJobs(id)) store.closeJob(jobId);
+      store.deleteSource(id);
+    });
+    this.fetching.delete(id);
+    this.pauses.endAll(id);
+    this.ctx.killsWaiting();
+  }
+
+  // ---- what slaim does with them all the time
+
+  /** Begins all that is due. */
+  look(): void {
+    if (this.stopping.signal.aborted) return;
+    for (const source of this.ctx.store.listSources()) {
+      this.begin(source, "claim", () => this.claim(source));
+      this.begin(source, "renew", () => this.renew(source));
+      this.begin(source, "report", () => this.report(source));
+    }
+    if (this.pauses.isOver("close")) {
+      this.pauses.set("close", 10 * MINUTE);
+      for (const jobId of this.ctx.store.idleSourceJobs(Date.now() - JOB_OPEN_MS)) this.ctx.store.closeJob(jobId);
+    }
+  }
+
+  /** Does one of the calls, if it is due and not under way; if it fails, that is noted and it pauses. */
+  private begin(source: Source, call: SourceCall, work: () => Promise<void>): void {
+    const key = `${source.id}/${call}`;
+    if (this.underWay.has(key) || !this.pauses.isOver(key)) return;
+    this.track(key, work().catch((e) => this.failed(source, call, e)));
+  }
+
+  private track(key: string, work: Promise<void>): void {
+    const tracked = work.catch((e) => console.error(`task source, ${key}:`, e)).finally(() => {
+      if (this.underWay.get(key) === tracked) this.underWay.delete(key);
+    });
+    this.underWay.set(key, tracked);
+  }
+
+  private failed(source: Source, call: SourceCall, e: unknown): void {
+    if (this.stopping.signal.aborted) return;
+    this.pauses.longer(`${source.id}/${call}`, PAUSE);
+    this.ctx.store.noteSourceCall(source.id, call, this.explain(source, e));
+  }
+
+  /** What went wrong, without the token: a service may repeat it in its answer. */
+  private explain = ({ token }: Pick<Source, "token">, e: unknown): string => redactor([token])(reasonOf(e));
+
+  /**
+   * Calls the source and gives its answer as text. Throws a `NotTaken` for
+   * any answer but success, and another error if there is none. A redirect is
+   * not followed: the token goes to no other address than the one it is for.
+   */
+  private async call(source: Pick<Source, "url" | "token">, call: SourceCall, body: unknown): Promise<string> {
+    const answer = await this.outside.send(this.outside.url(`${source.url}/${call}`), {
+      method: "POST",
+      headers: { authorization: `Bearer ${source.token}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([this.stopping.signal, AbortSignal.timeout(CALL_MS)]),
+    });
+    const text = (await readAll(answer.body, MAX_ANSWER_BYTES))?.toString();
+    if (answer.statusCode >= 200 && answer.statusCode < 300) {
+      if (text === undefined) throw new Error("the answer is larger than 16 MB");
+      return text;
+    }
+    const { location } = answer.headers;
+    throw new NotTaken(answer.statusCode, `it answered ${answer.statusCode}${location ? `, a redirect to ${location}, which slaim does not follow` : ""}${text ? `: ${text.slice(0, 300)}` : ""}`);
+  }
+
+  private async claimRuns(source: Pick<Source, "url" | "token">, max: number): Promise<z.infer<typeof claimAnswer>> {
+    const answer = parseAnswer(claimAnswer, await this.call(source, "claim", { max, leaseSeconds: LEASE_SECONDS }));
+    if (answer.runs.length > max) throw new Error(`it gave ${answer.runs.length} runs, though slaim asked for at most ${max}`);
+    return answer;
+  }
+
+  // ---- taking runs
+
+  private async claim(source: Source): Promise<void> {
+    const key = `${source.id}/claim`;
+    const max = this.wanted(source);
+    if (max === 0) return this.pauses.set(key, ENOUGH_MS);
+    const { jobs, runs } = await this.claimRuns(source, max);
+    this.ctx.store.noteSourceCall(source.id, "claim", null);
+    const mine = this.fetching.get(source.id) ?? new Set();
+    this.fetching.set(source.id, mine);
+    const added = runs.filter((r) => !mine.has(r.id) && !this.ctx.store.knowsSourceRun(source.id, r.id) && mine.add(r.id));
+    if (added.length === 0) this.pauses.longer(key, PAUSE);
+    // It has no more for now. After a full answer the next look asks again.
+    else if (runs.length < max) this.pauses.set(key, MINUTE);
+    else this.pauses.end(key);
+    for (const [name, ofJob] of Map.groupBy(added, (r) => r.job)) {
+      // One after the other, so that a file which several claims name for a job is fetched once.
+      const taking = `${source.id}/take/${name}`;
+      const before = this.underWay.get(taking);
+      this.track(taking, (async () => {
+        await before;
+        await this.take(source, name, jobs[name], ofJob);
+      })());
+    }
+  }
+
+  /**
+   * How many runs to ask for: as many as could start now, or as ended in the
+   * last half hour if that is more, less those that wait already, whosever
+   * they are; but always so many that a few of this source wait.
+   */
+  private wanted({ id }: Source): number {
+    const { store, policy } = this.ctx;
+    const source = store.getSource(id);
+    const { enabled, failing } = policy.status;
+    // Without the policy agent nothing would start.
+    if (!source || source.paused || !enabled || failing) return 0;
+    const waiting = store.openSourceRuns(id).filter(waits).length + this.fetchingFor(id);
+    const allWaiting = store.countWaiting() + [...this.fetching.values()].reduce((n, runs) => n + runs.size, 0);
+    const usable = Math.max(this.fitsNow(source), store.countFinishedSince(Date.now() - AHEAD_MS));
+    return Math.min(Math.max(usable - allWaiting, ALWAYS_WAITING - waiting, 0), MAX_CLAIM);
+  }
+
+  /** Roughly how many runs like the source's latest could start now on the machines that its user can use. */
+  private fitsNow({ id, user }: Source): number {
+    const { store } = this.ctx;
+    const need = store.usualNeedOf(id);
+    if (!need) return 0;
+    const closed = new Set(store.listMachines().filter((m) => m.slurm && !store.hasSlurmAccess(m, user)).map((m) => m.name));
+    const input = usageInput(store);
+    const left = rooms(input);
+    return input.machines.filter((m) => m.schedulable && !closed.has(m.name)).reduce((n, m) => {
+      const { unbooked, measured } = left.get(m.name)!;
+      const fits = Math.min(
+        Math.min(unbooked.cores, measured.cores) / need.cores,
+        Math.min(unbooked.memoryMb, measured.memoryMb) / need.memoryMb,
+        need.gpus > 0 ? unbooked.gpus / need.gpus : Infinity,
+      );
+      return n + Math.max(0, Math.floor(fits));
+    }, 0);
+  }
+
+  private fetchingFor = (sourceId: number): number => this.fetching.get(sourceId)?.size ?? 0;
+
+  /** Whether slaim still wants these runs: the source may be removed while their files are fetched, or say that they are not slaim's any more. */
+  private stillMine(source: Source, runs: OfferedRun[]): OfferedRun[] {
+    if (this.stopping.signal.aborted || !this.ctx.store.getSource(source.id)) return [];
+    return runs.filter((r) => this.fetching.get(source.id)?.has(r.id));
+  }
+
+  /** Makes tasks of runs that belong to one job of the source, once the job's files are here; or refuses them. */
+  private async take(source: Source, name: string, offered: unknown, runs: OfferedRun[]): Promise<void> {
+    const { store } = this.ctx;
+    const refuse = (refused: OfferedRun[], reason: string) => {
+      for (const r of this.stillMine(source, refused)) store.addRefusedRun(source.id, r.id, reason);
+      // Or a source all of whose runs are wrong would be emptied in no time.
+      this.pauses.set(`${source.id}/claim`, MINUTE);
+    };
+    /** Those fetched so far, by their paths. */
+    const staged = new Map<string, string>();
+    try {
+      if (offered === undefined) throw new Refusal(`the answer has nothing about the run's job under "jobs"`);
+      const job = parseOffer(offeredJobSchema, offered, "the run's job: ");
+      const tasks = new Map<OfferedRun, { runId: string; results: string[]; task: NewTask }>();
+      for (const run of runs) {
+        try {
+          const { id: runId, job: _, results, ...task } = parseOffer(offeredRunSchema, run);
+          tasks.set(run, { runId, results: [...new Set(results)], task: newTask(task, { defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {} }) });
+        } catch (e) {
+          refuse([run], this.explain(source, e instanceof Refusal ? e : `the run ${reasonOf(e)}`));
+        }
+      }
+      // What the job has is looked up anew after every file: its owner may close it meanwhile, and then a new one needs them all.
+      for (;;) {
+        const wanted = this.stillMine(source, [...tasks.keys()]);
+        if (wanted.length === 0) return;
+        const has = store.sourceJob(source.id, name)?.files ?? {};
+        const changed = Object.keys(job.files).find((path) => Object.hasOwn(has, path) && has[path] !== job.files[path]!.sha256);
+        if (changed !== undefined) throw new Refusal(`the file ${changed} had another SHA-256 before: a job's files cannot be changed. Give a changed file another path, or the job another key`);
+        const clashing = clash([...new Set([...Object.keys(has), ...Object.keys(job.files)])]);
+        if (clashing) throw new Refusal(`the job has the files ${clashing}`);
+        const missing = Object.entries(job.files).find(([path]) => !Object.hasOwn(has, path) && !staged.has(path));
+        if (!missing) return this.add(source, name, job, staged, wanted.map((r) => tasks.get(r)!));
+        staged.set(missing[0], await this.fetchFile(source, missing[0], missing[1]));
+      }
+    } catch (e) {
+      if (e instanceof Refusal) refuse(runs, this.explain(source, e));
+      else {
+        if (!this.stopping.signal.aborted) console.error(`task source ${source.id}: runs could not be taken:`, e);
+        this.failed(source, "claim", new Error("slaim could not take the runs it was given, through no fault of theirs: an admin finds the reason in its log"));
+      }
+    } finally {
+      for (const r of runs) this.fetching.get(source.id)?.delete(r.id);
+      await Promise.all([...staged.values()].map((file) => rm(file, { force: true })));
+    }
+  }
+
+  /** Puts the fetched files among the job's uploads, and adds the tasks to it; if there is no such job yet, or it takes no more tasks, to a new one. */
+  private add(source: Source, name: string, job: z.infer<typeof offeredJobSchema>, staged: Map<string, string>, runs: { runId: string; results: string[]; task: NewTask }[]): void {
+    const { store, policy, dataDir } = this.ctx;
+    const known = store.sourceJob(source.id, name)?.jobId;
+    const jobId = known ?? store.transaction(() => {
+      const id = store.createJob({
+        user: source.user, name: job.name, intent: job.intent.trim(),
+        os: job.constraints.os ?? null, arch: job.constraints.arch ?? null, labels: job.constraints.labels,
+        token: newSecret("job"), held: false, acceptsTasks: true, tasks: [],
+      });
+      store.addSourceJob(source.id, name, id);
+      return id;
+    });
+    for (const [path, file] of staged) {
+      const to = join(inputDir(dataDir, { id: jobId, user: source.user }), path);
+      mkdirSync(dirname(to), { recursive: true });
+      renameSync(file, to);
+    }
+    store.transaction(() => {
+      store.addSourceFiles(jobId, Object.fromEntries([...staged.keys()].map((path) => [path, job.files[path]!.sha256])));
+      store.addSourceRuns(source.id, jobId, runs);
+      policy.emit(known === undefined ? store.jobSubmitted(store.getJob(jobId)!) : { type: "tasks_queued", jobId, tasks: runs.length });
+    });
+  }
+
+  /** Fetches a file into the staging directory and checks it. Throws a `Refusal` if it cannot be had, or is not the one that was meant. */
+  private async fetchFile(source: Source, path: string, { url: text, sha256 }: { url: string; sha256: string }): Promise<string> {
+    const staging = join(this.ctx.dataDir, "staging");
+    await mkdir(staging, { recursive: true });
+    const staged = join(staging, randomBytes(8).toString("hex"));
+    const pauses = [...(this.ctx.fetchPausesMs ?? FETCH_PAUSES_MS)];
+    for (;;) {
+      try {
+        const hash = createHash("sha256");
+        const body = await this.open(source, text);
+        await pipeline(body, async function* (chunks: AsyncIterable<Buffer>) {
+          for await (const chunk of chunks) {
+            hash.update(chunk);
+            yield chunk;
+          }
+        }, createWriteStream(staged));
+        const found = hash.digest("hex");
+        if (found !== sha256) throw new Refusal(`the file ${path} has the SHA-256 ${found}, not ${sha256}`);
+        return staged;
+      } catch (e) {
+        await rm(staged, { force: true });
+        this.stopping.signal.throwIfAborted();
+        if (e instanceof Refusal) throw e;
+        const pause = pauses.shift();
+        if (pause === undefined) throw new Refusal(`the file ${path} could not be fetched: ${reasonOf(e)}`);
+        await sleep(pause, undefined, { signal: this.stopping.signal });
+      }
+    }
+  }
+
+  private async open(source: Source, text: string): Promise<Readable | Buffer[]> {
+    if (/^data:/i.test(text)) {
+      const answer = await fetch(text).catch(() => {
+        throw new Error("not a valid data: address");
+      });
+      return [Buffer.from(await answer.arrayBuffer())];
+    }
+    const base = new URL(`${source.url}/`);
+    const headers = (url: URL): Record<string, string> =>
+      url.origin === base.origin && url.pathname.startsWith(base.pathname) ? { authorization: `Bearer ${source.token}` } : {};
+    const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(FETCH_MS)]);
+    const answer: Answer = await this.outside.get(this.outside.url(text), headers, signal);
+    if (answer.statusCode === 200) return answer.body;
+    await answer.body.dump();
+    throw new Error(`the answer was ${answer.statusCode}`);
+  }
+
+  // ---- keeping them
+
+  private async renew(source: Source): Promise<void> {
+    const { store } = this.ctx;
+    const open = store.openSourceRuns(source.id);
+    const runs = [
+      ...open.map((r) => ({ id: r.runId, state: waits(r) ? "waiting" : "running" })),
+      ...[...(this.fetching.get(source.id) ?? [])].map((id) => ({ id, state: "waiting" })),
+    ];
+    if (runs.length > 0) {
+      const { gone } = parseAnswer(renewAnswer, await this.call(source, "renew", { leaseSeconds: LEASE_SECONDS, runs }));
+      for (const id of gone) this.fetching.get(source.id)?.delete(id);
+      const lost = new Set(gone);
+      store.transaction(() => {
+        for (const run of store.openSourceRuns(source.id)) if (lost.has(run.runId)) this.settle(run);
+      });
+      if (lost.size > 0) this.ctx.killsWaiting();
+    }
+    if (runs.length > 0 || source.errors.renew) store.noteSourceCall(source.id, "renew", null);
+    this.pauses.set(`${source.id}/renew`, RENEW_MS);
+  }
+
+  /** The run is not slaim's any more: its task is cancelled, and the source is told nothing. */
+  private settle(run: SourceRun): void {
+    const { store, policy } = this.ctx;
+    store.settleSourceRun(run.id);
+    if (run.taskId !== null) cancelTask(store, (e) => policy.emit(e), run.taskId);
+  }
+
+  // ---- telling what came of them
+
+  private async report(source: Source): Promise<void> {
+    const { store } = this.ctx;
+    const pause = (run: SourceRun) => `${source.id}/run/${run.id}`;
+    const ended = store.openSourceRuns(source.id, { ended: true });
+    const due = ended.filter((r) => this.pauses.isOver(pause(r)));
+    const runs = due.values();
+    let left = ended.length - due.length;
+    /** Why the source gave no answer: then there is no use in going on. An answer that is no success is about one run. */
+    let silent: unknown;
+    const worker = async () => {
+      for (const run of runs) {
+        if (silent !== undefined || this.stopping.signal.aborted || !store.getSource(source.id)) return;
+        try {
+          const end = await this.endOf(run);
+          if (end) {
+            await this.call(source, "report", end).catch((e) => {
+              if (!(e instanceof NotTaken && (e.status === 409 || e.status === 410))) throw e;
+            });
+            store.settleSourceRun(run.id);
+            this.pauses.end(pause(run));
+            continue;
+          }
+        } catch (e) {
+          if (!(e instanceof NotTaken)) {
+            silent = e;
+            return;
+          }
+          store.noteSourceCall(source.id, "report", this.explain(source, new Error(`run ${run.runId}: ${reasonOf(e)}`)));
+        }
+        left++;
+        this.pauses.longer(pause(run), RUN_PAUSE);
+      }
+    };
+    await Promise.all(Array.from({ length: REPORTS_AT_ONCE }, worker));
+    if (silent !== undefined) throw silent;
+    // What went wrong stands until every run's end is told, or some would cover up that others cannot be.
+    if (left === 0 && (due.length > 0 || source.errors.report)) store.noteSourceCall(source.id, "report", null);
+  }
+
+  /** What the source is told of a run; null if that is to wait, as the machine that has the files cannot be reached now. */
+  private async endOf(run: SourceRun): Promise<object | null> {
+    const { store, publicUrl } = this.ctx;
+    const { runId: id, taskId, refusal: error } = run;
+    if (taskId === null) {
+      return { id, outcome: "refused", error, exitCode: null, startedAt: null, finishedAt: null, peakMemoryMb: null, machine: null, url: null, files: {}, missing: {} };
+    }
+    const { jobId, state: outcome, exitCode, errorLine, startedAt, finishedAt, peakMemoryMb, machine } = store.getTask(taskId)!;
+    // What a cancelled task has written so far is no result.
+    const found = outcome === "cancelled" ? { files: {}, missing: {} } : await this.resultsOf(run, taskId);
+    return found && { id, outcome, exitCode, error: errorLine, startedAt, finishedAt, peakMemoryMb, machine, url: `${publicUrl}/jobs/${jobId}?task=${taskId}`, ...found };
+  }
+
+  private async resultsOf(run: SourceRun, taskId: number): Promise<{ files: Record<string, string>; missing: Record<string, string> } | null> {
+    const { store, executor, target } = this.ctx;
+    const task = store.getTask(taskId)!;
+    const job = store.getJob(task.jobId)!;
+    const machine = filesOn(store, task, job);
+    const files: Record<string, string> = {};
+    const missing: Record<string, string> = {};
+    let room = MAX_RESULT_BYTES;
+    for (const name of run.results) {
+      if (typeof machine === "string") {
+        missing[name] = machine;
+        continue;
+      }
+      try {
+        const stream = await executor.readFile(target(machine, job.user), runDir(job, task), name);
+        const content = stream && (await readAll(addAbortSignal(AbortSignal.any([this.stopping.signal, AbortSignal.timeout(READ_MS)]), stream), room));
+        if (content) {
+          files[name] = content.toString("base64");
+          room -= content.length;
+        } else missing[name] = stream ? "too large: the files in a report have 4 MB at most, all together" : "there is no such file";
+      } catch (e) {
+        if (Date.now() - task.finishedAt! < FILES_WAIT_MS) return null;
+        // Why is for the user to know, who sees it in slaim, and not for the source.
+        missing[name] = `the machine ${machine.name} could not be reached`;
+      }
+    }
+    return { files, missing };
+  }
+}
+
+function parseAnswer<T>(schema: z.ZodType<T>, text: string): T {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`the answer is not JSON: ${text.slice(0, 300)}`);
+  }
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) throw new Error(`the answer is not as it should be: ${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
+
+function parseOffer<T>(schema: z.ZodType<T>, data: unknown, what = ""): T {
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) throw new Refusal(`${what}${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}

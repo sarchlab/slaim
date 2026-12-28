@@ -1,4 +1,4 @@
-/** What a submitted job and its tasks may be. */
+/** What a job and its tasks may be, however they come to slaim: through the API, or from a task source (see sources.ts). */
 import { z } from "zod";
 import type { Job, NewTask } from "./db.ts";
 import { isRelativePath } from "./inputs.ts";

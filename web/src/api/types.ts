@@ -152,6 +152,24 @@ export interface SlurmView {
   }[];
 }
 
+/** `GET /api/sources`: a service from which slaim fetches work for the user. */
+export interface TaskSource {
+  id: number;
+  name: string;
+  url: string;
+  /** The end of the token, which is never given out. */
+  tokenHint: string;
+  /** Nothing new is taken from it. */
+  paused: boolean;
+  /** When it last answered a call as it should; null: never. */
+  contactAt: number | null;
+  /** Why the last call of a kind failed, for those that did. */
+  errors: { claim?: string; renew?: string; report?: string };
+  createdAt: number;
+  /** Its runs that are not settled: they wait for a machine, their files being fetched among them; run; or have ended, and the source is still to be told. */
+  runs: { waiting: number; running: number; ended: number };
+}
+
 /** An account that a user has connected, on one partition, as admins see it. */
 export interface SlurmAccess {
   user: string;
@@ -219,6 +237,8 @@ export interface Job {
   messages: number;
   /** The last of them is a question of the policy agent, and its owner can still answer. */
   awaitingReply: boolean;
+  /** The name of the task source that its tasks come from; null for a job that was submitted. */
+  source: string | null;
 }
 
 /** A task, with the resources it declares. */

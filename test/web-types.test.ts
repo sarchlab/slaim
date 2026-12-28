@@ -7,6 +7,7 @@ import type { OutputFile } from "../src/executor/types.ts";
 import type { JoinRequestView } from "../src/join.ts";
 import type { AgentStatus } from "../src/policy/engine.ts";
 import type { SchedulerParams } from "../src/scheduler.ts";
+import type { SourceView } from "../src/sources.ts";
 import type { Attention, ClusterSummary, MachineView, SlurmView } from "../src/views.ts";
 
 /**
@@ -45,6 +46,7 @@ test("the website's API types match the server's", () => {
   expectTypeOf<Extract<Web.Attention, { kind: "failures" }>>().toEqualTypeOf<Extract<Attention, { kind: "failures" }>>();
   expectTypeOf<Extract<Web.Attention, { kind: "waiting" }>>().toEqualTypeOf<Extract<Attention, { kind: "waiting" }>>();
   expectTypeOf<Extract<Web.Attention, { kind: "agent" }>>().toEqualTypeOf<Extract<Attention, { kind: "agent" }>>();
+  expectTypeOf<Web.TaskSource>().toEqualTypeOf<SourceView>();
   expectTypeOf<Web.JoinRequest>().toEqualTypeOf<JoinRequestView>();
   // The views the API builds on top of the stored rows (src/api.ts).
   type MachineUse = "capacity" | "runningTasks" | "usedCores" | "usedMemoryMb" | "scheduledMemoryMb" | "usedGpus" | "queue" | "inSlurm";

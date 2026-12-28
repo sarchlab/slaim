@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -15,7 +15,7 @@ import { z } from "zod";
 import { filesOn, targetOf } from "./accounts.ts";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
-import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
+import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Source, type Store, type User } from "./db.ts";
 import type { Dispatcher } from "./dispatcher.ts";
 import { addressKey, type Executor, type Target } from "./executor/types.ts";
 import { inputDir as inputDirOf, isRelativePath } from "./inputs.ts";
@@ -29,7 +29,8 @@ import type { PolicyEngine } from "./policy/engine.ts";
 import { cancelJob, cancelTask, emitRequeued } from "./policy/events.ts";
 import { testModel } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
-import { auditChanges, isSection, partitionWorkDirSchema, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
+import { API_KEY, API_KEY_FORM, auditChanges, isSection, partitionWorkDirSchema, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
+import type { Sources } from "./sources.ts";
 import { batchSchema, clash, jobSchema, newTask, type TaskDefaults, type taskSchema } from "./submission.ts";
 import { clusterSummary, machineViews, type SlurmView } from "./views.ts";
 
@@ -48,6 +49,7 @@ export interface ApiContext {
   partitions: Partitions;
   monitor: Monitor;
   policy: PolicyEngine;
+  sources: Sources;
   /** The model for these settings. With `evenAtRest` a ChatGPT subscription is used also while it is left alone. */
   agentModel: (settings: ModelSettings, evenAtRest?: boolean) => LanguageModel;
   /** Takes out the API keys the policy agent has at the time of this call, and those it has when the result is used. */
@@ -150,6 +152,14 @@ const machineSchema = z.strictObject({
 const clusterName = z.string().regex(/^[\w.][\w.-]*$/, 'only letters, digits, ".", "_" and "-", which it may not start with')
   .refine((n) => n !== "." && n !== "..", { message: 'must not be "." or ".."' });
 const slurmAccountSchema = z.strictObject({ username: clusterName, account: clusterName.nullable().default(null) });
+
+/** What may be changed of a task source; its address may not, as its token is for no other. */
+const sourceSchema = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  token: z.string().regex(API_KEY, `a token has ${API_KEY_FORM}`),
+  paused: z.boolean(),
+});
+const newSourceSchema = sourceSchema.omit({ paused: true }).extend({ url: z.string().trim() });
 
 const paramsSchema = z.strictObject({
   memoryReserve: z.number().min(0).max(0.9).optional(),
@@ -307,6 +317,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   // ---- public
 
   app.get("/llms.txt", (c) => c.text(instructions(config.publicUrl)));
+  /** For whoever writes a service that slaim is to fetch work from, whether or not they use slaim themselves. */
+  app.get("/task-sources.md", async (c) => c.text(await readFile(new URL("../docs/task-sources.md", import.meta.url), "utf8")));
   app.get("/join.sh", (c) => c.text(joinScript(config.publicUrl, settings.get("ssh").user, ctx.headPublicKey)));
   app.get("/api/info", (c) => c.json({ devMode: config.auth.devMode, agentEnabled: policy.enabled }));
 
@@ -687,6 +699,53 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json(slurmView(user));
   });
 
+  // ---- task sources: each user sees and changes theirs only
+
+  const { sources } = ctx;
+  const ownSource = (c: Context<Env>): Source => {
+    const source = store.getSource(id(c));
+    if (!source || userKey(source.user) !== userKey(c.get("user").login)) throw new HTTPException(404, { message: "you have no such task source" });
+    return source;
+  };
+  const sourceView = ({ id, user }: Pick<Source, "id" | "user">) => sources.views(user).find((s) => s.id === id);
+  const requireAnswer = async (source: Pick<Source, "url" | "token">) => {
+    const error = await sources.check(source);
+    if (error !== null) throw new HTTPException(400, { message: `the service at ${source.url} does not work as a task source: ${error}` });
+  };
+
+  app.get("/api/sources", (c) => c.json(sources.views(c.get("user").login)));
+  /** Adds one, if it answers as it should. */
+  app.post("/api/sources", async (c) => {
+    const { name, url: text, token } = parse(newSourceSchema, await json(c));
+    let url: string;
+    try {
+      url = sources.baseUrl(text);
+    } catch (e) {
+      throw new HTTPException(400, { message: `url: ${(e as Error).message}` });
+    }
+    await requireAnswer({ url, token });
+    const user = c.get("user").login;
+    return c.json(sourceView({ id: store.addSource({ user, name, url, token }), user }), 201);
+  });
+  app.put("/api/sources/:id", async (c) => {
+    const { url } = ownSource(c);
+    const changes = parse(sourceSchema.partial(), await json(c));
+    if (changes.token !== undefined) await requireAnswer({ url, token: changes.token });
+    // It may have changed, or be gone, since it was asked.
+    store.updateSource({ ...ownSource(c), ...changes });
+    return c.json(sourceView(ownSource(c)));
+  });
+  /** Asks the source for nothing, to see whether it answers, and tries again at once what had failed. */
+  app.post("/api/sources/:id/check", async (c) => {
+    await sources.checkNow(ownSource(c));
+    return c.json(sourceView(ownSource(c)));
+  });
+  /** Cancels its unfinished runs. The source is told nothing: their leases end. */
+  app.delete("/api/sources/:id", (c) => {
+    sources.remove(ownSource(c).id);
+    return c.json({ ok: true });
+  });
+
   // ---- cluster state for the dashboard
 
   const machineView = (m: Machine) => machineViews(store).find((v) => v.name === m.name)!;
@@ -1030,6 +1089,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (!user) throw new HTTPException(404, { message: "no such user" });
     if (user.login === actingAdmin(c).login) throw new HTTPException(409, { message: "you cannot remove yourself; another admin can" });
     requireUnused(c, user.login, store.slurmAccounts(user.login).map((a) => a.address));
+    for (const { id } of store.listSources(user.login)) ctx.sources.remove(id);
     store.deleteUser(user.login); // with their accounts on clusters
     ctx.userKeys.delete(user.login);
     dispatcher.schedule();

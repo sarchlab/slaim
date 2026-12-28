@@ -18,6 +18,7 @@ import { agentModel, modelName } from "./policy/model.ts";
 import { costOf, pricesOf } from "./policy/prices.ts";
 import { redactor, type Redact } from "./policy/redact.ts";
 import { Settings, type ModelSettings } from "./settings.ts";
+import { Sources } from "./sources.ts";
 import { TaskPolls } from "./taskpolls.ts";
 import { machineUse } from "./views.ts";
 
@@ -33,7 +34,7 @@ export interface Dependencies {
   agentPausesMs?: number[];
   /** How long after the last run's begin events that are not urgent start another; tests pass none. */
   agentGaps?: () => Gaps;
-  /** The pauses before a transfer of an input file that failed is tried again; tests pass short ones. */
+  /** The pauses before a transfer of an input file that failed is tried again, from a task source or to a machine; tests pass short ones. */
   inputPausesMs?: number[];
   /** For talking to GitHub, and to OpenAI with a ChatGPT subscription; tests pass a fake. */
   fetch?: typeof globalThis.fetch;
@@ -47,9 +48,10 @@ export interface Slaim {
   dispatcher: Dispatcher;
   monitor: Monitor;
   policy: PolicyEngine;
+  sources: Sources;
   /** Starts the monitor; its first tick reconciles the database with the workers. */
   start(): void;
-  /** Call before the HTTP server is closed: no task is started from here on, and nobody is kept waiting for messages. */
+  /** Call before the HTTP server is closed: no task is started or fetched from here on, and nobody is kept waiting for messages. */
   closing(): void;
   stop(): Promise<void>;
 }
@@ -67,8 +69,8 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
-  const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
-  /** Takes out the API keys of this moment, also once they have been replaced, and those there are when it is used. */
+  const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets(), ...store.listSources().map((s) => s.token)];
+  /** Takes out the API keys, and the tokens of task sources, of this moment, also once they have been replaced, and those there are when it is used. */
   const currentRedactor = (): Redact => {
     const atStart = apiKeys();
     return (value) => redactor([...atStart, ...apiKeys()])(value);
@@ -102,6 +104,13 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e), monitorOptions);
   const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
   const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
+  const sources = new Sources({
+    dataDir: deps.dataDir, store, executor, target, policy,
+    publicUrl: config.publicUrl,
+    anywhere: config.auth.devMode,
+    killsWaiting: () => void monitor.requestTick().catch((e) => console.error("monitor tick failed:", e)),
+    fetchPausesMs: deps.inputPausesMs,
+  });
   const closing = new AbortController();
   const auth = new Auth(store, config.auth, deps.fetch);
   // The use of the cluster and of each machine is recorded every few minutes, for the charts over time.
@@ -127,6 +136,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     partitions,
     monitor,
     policy,
+    sources,
     agentModel: model,
     currentRedactor,
     headPublicKey: deps.headPublicKey,
@@ -142,21 +152,25 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     dispatcher,
     monitor,
     policy,
+    sources,
     start() {
       dispatcher.putBackUnsent();
       policy.start();
       monitor.start();
+      sources.start();
       sample();
       sampler = setInterval(sample, USAGE_SAMPLE_MS);
     },
     closing() {
       dispatcher.pause();
+      sources.closing();
       closing.abort();
     },
     /** Call after the HTTP server has closed, so that no request starts new work. */
     async stop() {
       if (sampler) clearInterval(sampler);
       this.closing();
+      await sources.stop();
       await monitor.stop();
       await policy.stop();
       // The start commands that were sent are waited for.

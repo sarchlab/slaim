@@ -339,7 +339,7 @@ export function JobDetail({ id, me }: { id: string; me: User }) {
         <div style={{ minWidth: 0 }}>
           <h1 className="job-title">{jobTitle(j.name, j.intent) || `Job #${j.id}`}</h1>
           <div className="muted">
-            Submitted by <UserName user={j.user} /> {ago(j.createdAt)}. {j.taskResources ? `${resourceRange(j.taskResources)} per task` : "No tasks yet"}
+            Submitted by <UserName user={j.user} /> {ago(j.createdAt)}{j.source !== null && `, from the task source “${j.source}”`}. {j.taskResources ? `${resourceRange(j.taskResources)} per task` : "No tasks yet"}
             {constraints.length ? `, on ${constraints.join(", ")}` : ""}{j.acceptsTasks && ", open for more tasks"}. <StateChip state={j.state} />
           </div>
         </div>

@@ -11,7 +11,7 @@ const me: User = { login: "me", isAdmin: false, createdAt: 0 };
 const one = { cores: 1, memoryMb: 512, gpus: 0, diskMb: 0 };
 const job = (counts: Job["taskCounts"], name = "sweep"): Job => ({
   id: 1, user: "me", name, sessionId: 10, state: "running", intent: "", taskResources: { min: one, max: one }, coresInUse: counts.running ?? 0, os: null, arch: null, labels: [],
-  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, waitingInSlurm: 0, pendingOn: [], messages: 0, awaitingReply: false, createdAt: 1, taskCounts: counts,
+  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, waitingInSlurm: 0, pendingOn: [], messages: 0, awaitingReply: false, source: null, createdAt: 1, taskCounts: counts,
 });
 const task = (id: number, change: Partial<Task>): Task => ({
   id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
@@ -84,6 +84,12 @@ test("the title is the job's name, and its intent is in the conversation only", 
   renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
   expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe("sweep");
   expect((await screen.findByText(intent)).closest("#conversation")).toBeTruthy();
+});
+
+test("a job whose tasks come from a task source says so", async () => {
+  serve(() => ({ ...job({ running: 1 }), source: "Pool" }), () => ({ body: [] }));
+  renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
+  expect((await screen.findByText(/^Submitted by/)).textContent).toContain(", from the task source “Pool”.");
 });
 
 test("without failures, all tasks show in order; the counts and the time left come from the job and its summary", async () => {
