@@ -12,7 +12,7 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import type { LanguageModel } from "ai";
 import { z } from "zod";
-import { targetOf } from "./accounts.ts";
+import { filesOn, targetOf } from "./accounts.ts";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
 import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
@@ -26,11 +26,11 @@ import type { Monitor } from "./monitor.ts";
 import type { Partitions } from "./partitions.ts";
 import { SignInError, type Along, type ChatGPT, type ChatGPTAccountView } from "./policy/chatgpt.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
-import { cancelJob, emitRequeued } from "./policy/events.ts";
+import { cancelJob, cancelTask, emitRequeued } from "./policy/events.ts";
 import { testModel } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
-import { fingerprint } from "./scheduler.ts";
 import { auditChanges, isSection, partitionWorkDirSchema, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
+import { batchSchema, clash, jobSchema, newTask, type TaskDefaults, type taskSchema } from "./submission.ts";
 import { clusterSummary, machineViews, type SlurmView } from "./views.ts";
 
 export interface ApiContext {
@@ -80,112 +80,15 @@ export const TOKEN_MESSAGES = 20;
 /** How often a request that waits for messages looks for them. */
 const LOOK_MS = 1000;
 
-const resourcesSchema = z.strictObject({
-  cores: z.number().positive().optional(),
-  memoryMb: z.number().positive().optional(),
-  gpus: z.number().int().min(0).optional(),
-  diskMb: z.number().min(0).optional(),
-});
-
-/**
- * Whether every machine can make a file of this name in a task's directory:
- * a start that cannot would count as the machine's failure, again and again.
- * There, slaim keeps `stdout`, `stderr` and `.slaim` for itself; macOS does
- * not tell upper from lower case.
- */
-const isInputName = (name: string) =>
-  isRelativePath(name) && name.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(name) <= 1000 && !/^(stdout|stderr|\.slaim)(\/|$)/i.test(name);
-
-/**
- * Says which two of these names cannot be those of two files in one
- * directory, and why; undefined if all can. macOS does not tell upper from
- * lower case: there, one of two such files would silently replace the other.
- */
-function clash(names: string[]): string | undefined {
-  const known = new Map<string, string>();
-  for (const name of names) {
-    const same = known.get(name.toLowerCase());
-    if (same !== undefined) return `${same} and ${name}: on macOS they are the same file`;
-    known.set(name.toLowerCase(), name);
-  }
-  for (const name of names) {
-    const parts = name.toLowerCase().split("/");
-    for (let n = 1; n < parts.length; n++) {
-      const file = known.get(parts.slice(0, n).join("/"));
-      if (file !== undefined) return `${file} and ${name}: ${file} cannot be a file and a directory`;
+/** Submitted tasks as they are stored. One that cannot be taken refuses them all. */
+const newTasks = (tasks: z.infer<typeof taskSchema>[], defaults: TaskDefaults): NewTask[] =>
+  tasks.map((task, i) => {
+    try {
+      return newTask(task, defaults);
+    } catch (e) {
+      throw new HTTPException(400, { message: `tasks[${i}] ${(e as Error).message}` });
     }
-  }
-  return undefined;
-}
-
-/** Files that slaim puts in a task's directory: the path of each among the job's uploads, by its name there. */
-const inputsSchema = z.record(z.string(), z.string().refine(isRelativePath, "not a plain relative path"))
-  .superRefine((inputs, ctx) => {
-    for (const name of Object.keys(inputs).filter((n) => !isInputName(n))) {
-      const message = 'not a name for an input file: it must be a plain relative path, of at most 255 bytes between slashes and 1000 in all, and not "stdout", "stderr" or ".slaim"';
-      ctx.addIssue({ code: "custom", path: [name], message });
-    }
-  })
-  .default({});
-
-/** How long a task takes, as its owner expects: for planning only, it limits nothing. */
-const estimateSchema = z.number().positive().optional();
-
-const taskSchema = z.strictObject({
-  command: z.string().min(1),
-  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()).default({}),
-  resources: resourcesSchema.default({}),
-  estimateMinutes: estimateSchema,
-  inputs: inputsSchema,
-});
-
-const jobSchema = z.strictObject({
-  name: z.string().max(200).default(""),
-  intent: z.string().max(4000).default(""),
-  /** For the tasks that do not say otherwise, as are `estimateMinutes` and each name in `inputs`. */
-  resources: resourcesSchema.default({}),
-  estimateMinutes: estimateSchema,
-  inputs: inputsSchema,
-  constraints: z
-    .strictObject({
-      os: z.enum(["linux", "macos"]).optional(),
-      arch: z.string().optional(),
-      labels: z.array(z.string()).default([]),
-    })
-    .prefault({}),
-  hold: z.boolean().default(false),
-  /** Tasks may be added later, until the job is closed; it may start without any. */
-  open: z.boolean().default(false),
-  tasks: z.array(taskSchema).default([]),
-}).refine((j) => j.open || j.tasks.length > 0, { path: ["tasks"], message: "a job needs at least one task, unless it is open" });
-
-const batchSchema = z.strictObject({
-  /** Chosen by the client and unique within the job: sending a batch again under its id adds nothing. */
-  batchId: z.string().min(1).max(200)
-    // SQLite stores half a surrogate pair as U+FFFD: different ids would become the same.
-    .refine((s) => s.isWellFormed(), "must be valid Unicode, without lone surrogates"),
-  tasks: z.array(taskSchema).min(1),
-});
-
-/**
- * Submitted tasks as they are stored: each resource, the estimate, and each
- * input by its name, is the task's own, or else the job's default. One task
- * without cores or memory, or with inputs that cannot stand side by side,
- * refuses them all.
- */
-function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultResources" | "defaultEstimateMinutes" | "defaultInputs">): NewTask[] {
-  return tasks.map(({ command, env, resources, estimateMinutes = job.defaultEstimateMinutes, inputs: own }, i) => {
-    const { cores, memoryMb, gpus = 0, diskMb = 0 } = { ...job.defaultResources, ...resources };
-    if (cores === undefined || memoryMb === undefined) {
-      const missing = [cores === undefined && "cores", memoryMb === undefined && "memoryMb"].filter(Boolean).join(" and ");
-      throw new HTTPException(400, { message: `tasks[${i}] has no ${missing}: give it in the task's resources, or in the job's for all tasks` });
-    }
-    const inputs = { ...job.defaultInputs, ...own };
-    const clashing = clash(Object.keys(inputs));
-    if (clashing) throw new HTTPException(400, { message: `tasks[${i}] has the inputs ${clashing}` });
-    return { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint: fingerprint(command) };
   });
-}
 
 /** Shell text, on one line. */
 const shellLine = z.string().trim().min(1).regex(/^[^\r\n]*$/, "must be a single line");
@@ -665,16 +568,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const task = store.getTask(id(c));
     if (!task) throw new HTTPException(404, { message: "no such task" });
     requireOwner(c, store.getJob(task.jobId)!);
-    const cancelled = store.transaction(() => {
-      const before = store.cancelTask(task.id);
-      if (before) {
-        const machine = before.state === "queued" ? null : before.machine;
-        policy.emit({ type: "tasks_finished", jobId: task.jobId, machine, succeeded: 0, failed: 0, cancelled: 1 });
-      }
-      return before;
-    });
     // Kills it and reuses its resources right away, as when a job is cancelled.
-    if (cancelled) void monitor.requestTick().catch((e) => console.error(e));
+    if (cancelTask(store, (e) => policy.emit(e), task.id)) void monitor.requestTick().catch((e) => console.error(e));
     return c.json(store.getTask(task.id));
   });
 
@@ -682,16 +577,11 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   const taskLocation = (c: Context<Env>) => {
     const task = store.getTask(id(c));
     if (!task) throw new HTTPException(404, { message: "no such task" });
-    // A pending task's machine is the one in whose queue it waits.
-    const machine = task.machine && task.state !== "pending" ? store.getMachine(task.machine) : undefined;
-    if (!machine) throw new HTTPException(404, { message: "the task has no files: it has not started, or its machine was removed" });
     const job = store.getJob(task.jobId)!;
+    const machine = filesOn(store, task, job);
+    if (typeof machine === "string") throw new HTTPException(404, { message: machine });
     // What goes wrong with a user's own account on a cluster is for them and the admins to know.
-    const tellsWhy = !machine.slurm || isOwner(c, job);
-    if (machine.slurm && !store.getSlurmAccount(job.user, addressKey(machine))) {
-      throw new HTTPException(404, { message: "the task's files are in an account on the cluster that its owner has disconnected from slaim" });
-    }
-    return { target: ctx.target(machine, job.user), dir: runDir(job, task), tellsWhy };
+    return { target: ctx.target(machine, job.user), dir: runDir(job, task), tellsWhy: !machine.slurm || isOwner(c, job) };
   };
   const reach = async <T>(what: Promise<T>, tellsWhy: boolean): Promise<T> =>
     what.catch((e) => {
