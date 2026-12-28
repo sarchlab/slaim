@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
@@ -27,10 +27,10 @@ function cluster(slurm: Partial<SlurmTarget> = {}, timeoutMs?: number) {
   /** What squeue lists: lines of name, state, run time, expected start and reason. */
   const queue = (...jobs: [dir: string, state: string, ran?: string, starts?: string, reason?: string][]) =>
     writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00", starts = "N/A", reason = "None"]) => `slaim/${dir}|${state}|${ran}|${starts}|${reason}\n`).join(""));
-  /** Time goes by since a poll first found the attempt's job over, or none. */
+  /** Time goes by since a poll first found the attempt's job over, or none, or has marked it. */
   const longAgo = (dir = attempt) => {
     const then = Date.now() / 1000 - 61;
-    utimesSync(join(executor.dir(dir), ".slaim/ended"), then, then);
+    for (const file of ["ended", "killed"].map((name) => join(executor.dir(dir), ".slaim", name)).filter((path) => existsSync(path))) utimesSync(file, then, then);
   };
   const log = join(bin, "log");
   for (const name of ["sbatch", "scancel"]) command(name, `args=$(printf ' [%s]' "$@"); echo "${name}$args" >> ${log}; echo 'Submitted batch job 1'`);
@@ -186,8 +186,39 @@ describe("starting tasks through Slurm", () => {
     expect(c.has("stdout")).toBe(true);
     c.command("squeue", 'cat "$(dirname "$0")/jobs"');
     c.queue([attempt, "RUNNING"]);
+    c.longAgo(other);
     expect(await c.poll([], [attempt, other])).toMatchObject({ undelivered: [] });
     expect(c.calls().filter((call) => call.startsWith("scancel"))).toEqual([expect.stringContaining(`[--name=slaim/${attempt}]`)]);
+  });
+
+  it("takes no mark for an earlier one that came after Slurm was asked, as from a poll that was given up and hung", async () => {
+    const c = cluster();
+    for (const dir of [attempt, other]) {
+      await c.start({ runDir: dir });
+      writeFileSync(join(c.executor.dir(dir), ".slaim/wrapper.sh"), "touch began\n");
+    }
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    // Both jobs begin when Slurm has just answered that there are none, and only then the marks get there.
+    c.command("squeue", [attempt, other].map((dir) => `cd "$HOME/slaim/${dir}" && sh .slaim/batch.sh "$PWD" >&2; touch .slaim/killed`).join("\n"));
+    expect(await c.poll([attempt], [other])).toMatchObject({ tasks: new Map(), unreached: [], undelivered: [other] });
+    for (const dir of [attempt, other]) expect([c.has("began", dir), c.has(".slaim/killed", dir)]).toEqual([true, true]);
+    c.command("squeue", 'cat "$(dirname "$0")/jobs"');
+    c.queue([attempt, "RUNNING"], [other, "RUNNING"]);
+    expect(await c.poll([attempt], [other])).toMatchObject({ tasks: new Map([[attempt, { state: "running" }]]), undelivered: [] });
+    expect(c.calls().at(-1)).toContain(`[--name=slaim/${other}]`);
+  });
+
+  it("counts no mark as long as it cannot find out when it asks Slurm, for lack of room for a file", async () => {
+    const c = cluster();
+    for (let i = 0; i < 2; i++) {
+      await c.poll([attempt], [other]);
+      for (const dir of [attempt, other]) c.longAgo(dir);
+    }
+    c.command("touch", "exit 1");
+    expect(await c.poll([attempt], [other])).toMatchObject({ tasks: new Map(), undelivered: [other] });
+    c.command("touch", 'exec /usr/bin/touch "$@"');
+    expect(await c.poll([attempt], [other])).toMatchObject({ tasks: new Map([[attempt, { state: "gone" }]]), undelivered: [] });
   });
 
   it("goes on with a kill that finds neither a job nor room for its mark, and answers about the other tasks", async () => {
@@ -226,6 +257,7 @@ describe("a start without an answer", () => {
     c.longAgo();
     // From now on it does not run, but it may have got there since Slurm was asked.
     expect(await c.status()).toBeUndefined();
+    c.longAgo();
     expect(await c.status()).toMatchObject({ state: "gone", why: undefined });
     await c.start();
     expect(c.calls()).toEqual([]);
@@ -634,58 +666,61 @@ until [ $(wc -l < ${log}) -ge 8 ] || [ $tries = 400 ]; do sleep 0.05; tries=$((t
       for (const dirs of [[attempt, other], [other, attempt]]) expect([...(await c.poll(dirs)).tasks]).toMatchObject([[other, { state: "running" }]]);
       chmodSync(join(c.executor.dir(attempt), ".slaim"), 0o700);
       expect(await c.status()).toBeUndefined();
+      c.longAgo();
       expect(await c.status()).toMatchObject({ state: "gone" });
     });
 
-    describe("whose time is up", () => {
-      /** By the clock the time is up when Slurm has answered: each of the eight parts gets to one task then. The wait for exit codes, twice as long, is not over. */
-      const timeIsUp = (c: ReturnType<typeof cluster>) => c.command("date", 'case "$1" in +%s) echo $(($(/bin/date +%s) + 31)) ;; *) exec /bin/date "$@" ;; esac');
+    it("looks at the first of them in any case, then at those whose jobs are over", async () => {
+      const c = cluster();
+      const dirs = many(40);
+      const over = dirs.filter((_, i) => i % 8 === 7);
+      c.queue(...dirs.map((dir): [string, string] => [dir, over.includes(dir) ? "OUT_OF_MEMORY" : "RUNNING"]));
+      // Each of the eight parts tells of its five in the order in which it has looked at them.
+      const told = [...(await c.poll(dirs)).tasks.keys()];
+      const [first, second] = [0, 1].map((n) => told.filter((_, i) => i % 5 === n));
+      expect(first!.sort()).toEqual(dirs.slice(0, 8));
+      expect(second).toEqual(expect.arrayContaining(over.slice(1)));
+    });
 
-      it("answers about those it got to, and the next ones about the others, of which nothing changes until then", { timeout: 40_000 }, async () => {
+    describe("whose time is up", () => {
+      /** By the clock the time is up once each of the eight parts has called this command with such arguments, and none goes on before that. The wait for exit codes, twice as long, is not over then. */
+      const timeIsUpAfter = (c: ReturnType<typeof cluster>, name: string, args: string, script: string) => {
+        const log = join(c.executor.home, `calls of ${name}`);
+        writeFileSync(log, "");
+        const all = `[ $(wc -l < '${log}') -ge 8 ]`;
+        const wait = `echo call >> '${log}'; tries=0; until ${all} || [ $tries = 400 ]; do sleep 0.05; tries=$((tries + 1)); done`;
+        c.command(name, `case "$*" in ${args}) ${wait} ;; esac; ${script}`);
+        c.command("date", `if [ "$1" = +%s ] && ${all}; then echo $(($(/bin/date +%s) + 31)); else exec /bin/date "$@"; fi`);
+      };
+
+      it("answers about those it got to, and the next ones about the others, of which nothing changes until then", { timeout: 60_000 }, async () => {
         const c = cluster();
         const dirs = many(20);
-        for (const dir of dirs) leave(c, dir, { ".slaim/ended": "-|-\n" });
-        for (const dir of dirs) c.longAgo(dir);
-        // The time is up when each part has begun to mark one, and none goes on before that.
-        const log = join(c.executor.home, "marks");
-        const begun = `[ $(($(cat ${log} 2> /dev/null | wc -l))) -ge 8 ]`;
-        c.command("touch", `echo mark >> ${log}; tries=0; until ${begun} || [ $tries = 400 ]; do sleep 0.05; tries=$((tries + 1)); done; exec /usr/bin/touch "$@"`);
-        c.command("date", `if [ "$1" = +%s ] && ${begun}; then echo $(($(/bin/date +%s) + 31)); else exec /bin/date "$@"; fi`);
+        for (const dir of dirs) leave(c, dir, { ".slaim/ended": "-|-\n", ".slaim/node": "node7\n" });
         // Slurm knows none of them, for long: they are marked first, and lost if that is found.
         const marked = () => dirs.filter((dir) => c.has(".slaim/killed", dir));
-        const first = await c.poll(dirs);
+        const next = (watch: string[]) => {
+          for (const dir of dirs) c.longAgo(dir);
+          timeIsUpAfter(c, "cat", "*/node", 'exec /bin/cat "$@"');
+          return c.poll(watch);
+        };
+        const first = await next(dirs);
         expect([first.tasks.size, first.unreached, marked()]).toEqual([0, dirs.slice(8), dirs.slice(0, 8)]);
-        rmSync(log);
-        const second = await c.poll([...dirs.slice(8), ...dirs.slice(0, 8)]);
+        const second = await next([...first.unreached!, ...dirs.slice(0, 8)]);
         expect([second.tasks.size, second.unreached, marked()]).toEqual([0, [...dirs.slice(16), ...dirs.slice(0, 8)], dirs.slice(0, 16)]);
-        timeIsUp(c);
-        const third = await c.poll([...dirs.slice(16), ...dirs.slice(0, 16)]);
-        // Nor is one marked that late: the head may have given this poll up, and asked the next one already.
-        expect([[...third.tasks.keys()].sort(), third.unreached, marked()]).toEqual([dirs.slice(0, 4), dirs.slice(4, 16), dirs.slice(0, 16)]);
+        const third = await next([...second.unreached!, ...dirs.slice(8, 16)]);
+        expect([[...third.tasks.keys()].sort(), third.unreached, marked()]).toEqual([dirs.slice(0, 4), dirs.slice(4, 16), dirs]);
         expect([...third.tasks.values()]).toMatchObject(Array(4).fill({ state: "gone" }));
       });
 
-      it("has got to those whose jobs are over first", async () => {
-        const c = cluster();
-        const dirs = many(40);
-        const over = dirs.filter((_, i) => i % 8 === 7);
-        for (const dir of over) leave(c, dir, { ".slaim/exit_code": "0\n" });
-        c.queue(...dirs.map((dir): [string, string] => [dir, over.includes(dir) ? "COMPLETED" : "RUNNING"]));
-        timeIsUp(c);
-        const { tasks, unreached } = await c.poll(dirs);
-        const live = dirs.filter((dir) => !over.includes(dir));
-        expect([[...tasks.keys()].sort(), unreached]).toEqual([[...over, ...live.slice(0, 3)].sort(), live.slice(3)]);
-        for (const dir of over) expect(tasks.get(dir)).toMatchObject({ state: "exited", exitCode: 0 });
-      });
-
-      it("has done the kills of jobs that wait or run first, keeps the others, and answers about tasks all the same", async () => {
+      it("has done the kills of jobs that wait or run before most others, keeps the rest, and answers about tasks all the same", { timeout: 40_000 }, async () => {
         const c = cluster();
         const [kills, watched] = [many(20), many(20, 6)];
         c.queue(...[...kills.slice(10), ...watched].map((dir): [string, string] => [dir, "RUNNING"]));
-        timeIsUp(c);
+        timeIsUpAfter(c, "scancel", "*", `echo "$*" >> "$(dirname "$0")/log"`);
         const { tasks, unreached, undelivered } = await c.poll(watched, kills);
         expect([undelivered, tasks.size, unreached]).toEqual([[...kills.slice(0, 10), ...kills.slice(18)], 8, watched.slice(8)]);
-        expect([c.calls().length, kills.some((dir) => c.has(".slaim/killed", dir))]).toEqual([8, false]);
+        expect([c.calls().length, kills.filter((dir) => c.has(".slaim/killed", dir))]).toEqual([8, kills.slice(0, 8)]);
       });
     });
   });
@@ -767,6 +802,7 @@ until [ $(wc -l < ${log}) -ge 8 ] || [ $tries = 400 ]; do sleep 0.05; tries=$((t
     expect(await c.status(other)).toBeUndefined();
     c.longAgo(other);
     expect(await c.status(other)).toBeUndefined();
+    c.longAgo(other);
     expect(await c.status(other)).toMatchObject({ state: "gone", why: undefined, node: "node7" });
   });
 

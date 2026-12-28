@@ -604,8 +604,9 @@ accounts there are personal.
   its partition is hidden or the account's environment has `squeue` show less.
   How a task ended is in its files, which may take long to read where the shared
   storage is slow. So an answer may leave tasks out for lack of time: what is known
-  of them stays, and the next one begins with them. Those whose jobs are over come
-  before the others, as they make room for new ones.
+  of them stays, and the next one begins with a few of those that have waited
+  longest, so that each has its turn. Then come those whose jobs are over, before the
+  others, as they make room for new ones.
 - While the login node cannot be reached, tasks handed to Slurm **count as
   running** and are not run again. A user about whose tasks slaim gets no answer
   has an account that does not work, so their pending tasks go back to the global

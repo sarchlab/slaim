@@ -29,7 +29,8 @@ export const SETUP_FAILED = 97;
  * connection broke, or Slurm was slow. So an attempt is not taken for lost, or
  * for killed, or its start for failed, because Slurm has no job of it now: one
  * of the two marks must have been there before Slurm was asked. What gets there
- * later finds it, and does not run.
+ * later finds it, and does not run. To tell when that was, a poll touches `.asked`
+ * in the work directory.
  */
 
 /**
@@ -180,10 +181,10 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
 const AT_ONCE = 8;
 
 /**
- * Has a shell function of the poll go through tasks, those whose jobs are `first`
- * before the others, in parts that run at the same time (see `turn`): on shared
- * storage a look at the files of one task can take a second, nearly all of it
- * spent waiting.
+ * Has a shell function of the poll go through tasks in parts that run at the same
+ * time (see `turn`): on shared storage a look at the files of one task can take a
+ * second, nearly all of it spent waiting. Each part begins with one of the first
+ * tasks, and goes on with those whose jobs are `first`.
  */
 const inParts = (what: string, first: "live" | "over", tasks: string[]): string => {
   const parts = Array.from({ length: Math.min(tasks.length, AT_ONCE) }, (_, part) => part);
@@ -210,8 +211,8 @@ const inParts = (what: string, first: "live" | "over", tasks: string[]): string 
  *
  * An attempt that Slurm does not know may be on its way there. It gets its mark
  * when a poll has found that, and counts as lost, or as killed, only if a later
- * poll finds the mark, and Slurm still does not know it: what got there in
- * between is listed then.
+ * poll finds that the mark was there before it asked Slurm, and Slurm still does
+ * not know the attempt: what got there in between is listed then.
  */
 export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number, seconds: number): string {
   // A line that is in no job's name, whatever users call their jobs: it is another one each time.
@@ -225,19 +226,23 @@ ${LEFT_BEHIND}
 ${ownDirectories(workDir, slurm)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
 root=${sq(workDir)}
-in_time() { [ "$(date +%s)" -lt "$deadline" ]; }
 folder() { mkdir -p -m 700 "$1/.slaim"; }
-# Not when the time is up: the head may have given this poll up then, and the next one takes a mark for older than itself.
-mark() { in_time && folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
+mark() { [ -e "$1/.slaim/killed" ] || { folder "$1" && touch "$1/.slaim/killed"; }; } 2> /dev/null
+# Whether the attempt had its mark before Slurm was asked. A poll that the head has given up may still hang on slow storage,
+# and mark it after that: its job may have begun in between. Such a mark counts for the next poll.
+marked() { [ -e "$1/.slaim/killed" ] && [ "$(date -r "$1/.slaim/killed" +%s)" -lt "$asked" ]; }
 # Whether it is long enough ago that a poll first found the attempt's job over.
 late() { [ -e "$1/.slaim/ended" ] && [ $(($(date +%s) - $(date -r "$1/.slaim/ended" +%s))) -ge ${graceSeconds} ]; }
+# By the clock of the storage, as the times of the marks are. Read at once, as other polls touch it too. No mark is older than 0.
+asked=$({ touch .asked && date -r .asked +%s; } 2> /dev/null || echo 0)
 # Without --all it says nothing of jobs in a partition that is hidden.
 jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
-# A line for each task of a part, those whose jobs are $1 first: the task, whether its job is live or over, and what the list
-# has of it: its state, for how long it has run, when it started or will, and why it waits, which may be any text. In one
-# pass over the list: with many jobs and tasks, a search of it in the shell for each task takes longer than a poll may. awk
-# reads all on stdin, as arguments have a limit, and fails without the last line: a job that is not in a list that was cut
-# off may still run. Each part has a pass of its own, which costs little beside the look at its files.
+# A line for each task of a part: the task, whether its job is live or over, and what the list has of it: its state, for how
+# long it has run, when it started or will, and why it waits, which may be any text. For each part one of the first tasks,
+# then those whose jobs are $1, then the others. In one pass over the list: with many jobs and tasks, a search of it in the
+# shell for each task takes longer than a poll may. awk reads all on stdin, as arguments have a limit, and fails without the
+# last line: a job that is not in a list that was cut off may still run. Each part has a pass of its own, which costs little
+# beside the look at its files.
 rows() {
   printf '%s\\n' "$root" "$tasks" '' "$jobs" ${end} | LC_ALL=C awk -F'|' -v first="$1" -v part="$2" -v parts="$3" '
     NR == 1 { root = $0 "/"; next }
@@ -246,22 +251,22 @@ rows() {
     $0 == "${end}" { whole = 1 }
     END {
       if (!whole) exit 1
-      for (round = 1; round <= 2; round++) for (i = 1; i <= n; i++) {
+      for (round = 1; round <= 3; round++) for (i = 1; i <= n; i++) {
         name = root tasks[i]
         job = (name in jobs) ? jobs[name] : "-|-||"
         kind = job ~ /^(-|${OVER.join("|")})[|]/ ? "over" : "live"
-        if ((kind == first) == (round == 1) && ++k % parts == part) print tasks[i] "|" kind "|" job
+        if ((i <= parts ? 1 : kind == first ? 2 : 3) == round && ++k % parts == part) print tasks[i] "|" kind "|" job
       }
     }
   '
 }
-# Calls $1 for each task of a part (see above) until the time is up, but for one in any case: so each has its turn after
-# some polls, however slow all is.
+# Calls $1 for each task of a part (see above) until the time is up, but for one in any case. As the head puts first what the
+# last poll did not get to, each has its turn after some polls, however slow all is.
 each() {
   mine=$(rows "$2" "$3" "$4") || exit 1
   [ -z "$mine" ] || printf '%s\\n' "$mine" | while IFS='|' read -r t kind state ran starts why; do
     "$1"
-    in_time || break
+    [ "$(date +%s)" -lt "$deadline" ] || break
   done
 }
 # Runs a function at the same time as the others in the same pipeline do, but prints what it says, or an empty line, only
@@ -271,7 +276,7 @@ cancel() {
   if [ "$kind" = live ]; then
     # On stdin are the lines for the other tasks, which a site's own scancel may read.
     scancel --user="$me" --name="$root/$t" < /dev/null || exit 1
-  elif [ "$state" = - ] && [ ! -e "$t/.slaim/killed" ]; then
+  elif [ "$state" = - ] && ! marked "$t"; then
     mark "$t"
     return
   fi
@@ -291,7 +296,7 @@ tell() {
     # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
     # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
     if [ -z "$code" ] && { [ ! -e "$s/ended" ] || late "$t"; }; then
-      if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
+      if [ "$state" != - ] || marked "$t"; then lost=yes; fi
       if [ -e "$s/ended" ]; then mark "$t"; fi
     fi
   elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
