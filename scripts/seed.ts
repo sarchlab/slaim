@@ -593,7 +593,8 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const large = machine === "slurm-bigmem";
         at(now - hoursAgo * HOUR, () => {
           enqueue(t.jobId, t, machine);
-          store.startTask(t.id, large ? { askedMinutes: 7 * 1440, expectedWaitMs: 14 * HOUR } : { askedMinutes: 360, expectedWaitMs: hoursAgo > 2 ? 6 * HOUR : 0 });
+          store.startTask(t.id, true);
+          store.recordHandOver(t.id, large ? { askedMinutes: 7 * 1440, expectedWaitMs: 14 * HOUR } : { askedMinutes: 360, expectedWaitMs: hoursAgo > 2 ? 6 * HOUR : 0 });
         });
         if (node === null) return store.recordSlurmWait(t.id, { reason: "Priority", startsAt: large ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR, until: now });
         store.recordNode(t.id, node);

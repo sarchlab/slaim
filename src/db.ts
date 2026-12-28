@@ -58,7 +58,7 @@ export const TASK_EVENT_REASONS = [
   /** The same: its owner's account on the cluster does not work there any more. */
   "access_lost",
   "started",
-  /** In place of that on a partition of a Slurm cluster, where `started` follows once Slurm has started it. */
+  /** On a partition of a Slurm cluster, once its input files are there; `started` follows when Slurm has started it. */
   "handed_to_slurm",
   /** Back at its place in the machine's queue: the machine could no longer take it when the start was to be sent. */
   "start_not_sent",
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   attempt INTEGER NOT NULL DEFAULT 0,
   exitCode INTEGER,
   peakMemoryMb REAL,
-  placedAt INTEGER,                -- the dispatcher began to start it
+  placedAt INTEGER,                -- the dispatcher began to start it; on a partition: it was sent to Slurm
   startedAt INTEGER,               -- the worker confirmed the start; on a partition: Slurm started it
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
@@ -2280,27 +2280,27 @@ export class Store {
     return { tasks, runs, tasksNotShown, next: tasksNotShown ? next : null };
   }
 
-  /** The dispatcher begins to start a pending task, or to hand it to Slurm. False if it is no longer pending. */
-  startTask(id: number, slurm?: HandedOver | null): boolean {
+  /** The dispatcher begins to start a pending task; one `forSlurm` is handed over later (`recordHandOver`). False if it is no longer pending. */
+  startTask(id: number, forSlurm = false): boolean {
     return this.transaction(() => {
       const now = Date.now();
       const started = this.run(
         "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL, takeBackUntil = NULL WHERE id = ? AND state = 'pending'",
-        now, id,
+        forSlurm ? null : now, id,
       ).changes > 0;
       if (!started) return false;
-      this.record("running", slurm ? "handed_to_slurm" : "started", "t.id = ?", [id], slurm ?? {});
+      if (!forSlurm) this.record("running", "started", "t.id = ?", [id]);
       this.run("UPDATE jobs SET waitingSince = ? WHERE id = (SELECT jobId FROM tasks WHERE id = ?)", now, id);
       return true;
     });
   }
 
   /** A task goes to Slurm now: that its input files had to be delivered first, or it had to wait for a connection, is no part of the time that it waits there. */
-  recordHandOver(id: number): void {
+  recordHandOver(id: number, handedOver: HandedOver): void {
     this.transaction(() => {
       const now = Date.now();
       this.run("UPDATE tasks SET placedAt = ? WHERE id = ?", now, id);
-      this.run("UPDATE task_events SET at = ?1 WHERE taskId = ?2 AND reason = 'handed_to_slurm' AND attempt = (SELECT attempt FROM tasks WHERE id = ?2)", now, id);
+      this.record("running", "handed_to_slurm", "t.id = ?", [id], { ...handedOver, at: now });
     });
   }
 

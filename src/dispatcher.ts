@@ -1,4 +1,4 @@
-import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type HandedOver, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target, TaskInput } from "./executor/types.ts";
 import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
@@ -73,16 +73,15 @@ function minutesFor(store: Store, task: Task, { size }: Partition): number | nul
 }
 
 /**
- * What a task is handed to Slurm with. How long it will wait there is what Slurm
- * said last of a small new task that asks for an hour or for the longest time,
- * whichever is nearer to what this one asks for.
+ * How long a task that asks for so many minutes will wait in Slurm if it is
+ * handed over now: what Slurm said last of a small new task that asks for an
+ * hour or for the longest time, whichever is nearer.
  */
-function handOver(store: Store, task: Task, partition: Partition): HandedOver {
-  const askedMinutes = minutesFor(store, task, partition);
-  const { maxMinutes = null, hourStartsAt = null, longestStartsAt = null } = partition.size ?? {};
+function expectedWaitMs(askedMinutes: number | null, { size }: Partition): number | null {
+  const { maxMinutes = null, hourStartsAt = null, longestStartsAt = null } = size ?? {};
   const nearHour = askedMinutes !== null && askedMinutes - 60 < (maxMinutes ?? Infinity) - askedMinutes;
   const startsAt = nearHour ? hourStartsAt : longestStartsAt;
-  return { askedMinutes, expectedWaitMs: startsAt === null ? null : Math.max(0, startsAt - Date.now()) };
+  return startsAt === null ? null : Math.max(0, startsAt - Date.now());
 }
 
 /**
@@ -141,9 +140,8 @@ export class Dispatcher {
     const awaitingKill = this.store.awaitingKill();
     for (const p of schedule({ ...input, pending: input.pending.filter((t) => !awaitingKill.has(t.id)) })) {
       const machine = machines.get(p.machine)!;
-      const slurm = machine.slurm && handOver(this.store, this.store.getTask(p.taskId)!, machine.slurm);
       const started = this.store.transaction(() => {
-        if (!this.store.startTask(p.taskId, slurm)) return false;
+        if (!this.store.startTask(p.taskId, machine.slurm !== null)) return false;
         // The agent is told once, as the queue runs empty: it may leave it so.
         if (this.store.queueIsEmpty(p.machine) && this.store.hasQueuedTasks()) this.emit({ type: "queue_empty", machine: p.machine });
         return true;
@@ -151,7 +149,7 @@ export class Dispatcher {
       if (!started) continue;
       const task = this.store.getTask(p.taskId)!;
       const dir = runDir(this.store.getJob(task.jobId)!, task);
-      const done = this.start(task, machine, slurm).finally(() => this.starting.delete(dir));
+      const done = this.start(task, machine).finally(() => this.starting.delete(dir));
       this.starting.set(dir, { machine: p.machine, done });
     }
   }
@@ -221,11 +219,12 @@ export class Dispatcher {
     }
   }
 
-  private async start(task: Task, machine: Machine, slurm: HandedOver | null): Promise<void> {
+  private async start(task: Task, machine: Machine): Promise<void> {
     const job = this.store.getJob(task.jobId)!;
     const dir = runDir(job, task);
     const os = machine.os ?? "";
     const arch = machine.arch ?? "";
+    const askedMinutes = machine.slurm && minutesFor(this.store, task, machine.slurm);
     const current = () => {
       const now = this.store.getTask(task.id);
       return now?.state === "running" && now.attempt === task.attempt;
@@ -284,11 +283,12 @@ export class Dispatcher {
           inputs,
           cores: task.cores,
           memoryMb: task.bookedMemoryMb!,
-          ...(slurm && { minutes: slurm.askedMinutes }),
+          ...(machine.slurm && { minutes: askedMinutes }),
         },
         () => {
           const goes = !this.paused && current() && takes() && hasRoom();
-          if (goes && machine.slurm) this.store.recordHandOver(task.id);
+          const slurm = this.store.getMachine(machine.name)?.slurm;
+          if (goes && slurm) this.store.recordHandOver(task.id, { askedMinutes, expectedWaitMs: expectedWaitMs(askedMinutes, slurm) });
           return goes;
         },
       );

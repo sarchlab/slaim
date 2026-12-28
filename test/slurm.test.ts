@@ -843,30 +843,50 @@ describe("tasks on a partition", () => {
     expect(await task(c, 1)).toMatchObject({ state: "running", machine: "m1", attempt: 1 });
   });
 
-  it("wait in Slurm from when they are sent there, not while their input files are on the way", async () => {
-    const now = Date.now();
-    const c = await withPartition();
-    await connect(c, "alice");
-    const events: string[] = [];
-    c.slaim.policy.emit = (e) => void events.push(e.type);
-    await c.api("alice", "POST", "/api/jobs", job(1, { hold: true, inputs: { data: "data" } }));
-    await c.api("alice", "PUT", "/api/jobs/1/inputs/data", "much of it");
-    await c.api("alice", "POST", "/api/jobs/1/start");
-    let arrive!: () => void;
-    const arrived = new Promise<void>((resolve) => (arrive = resolve));
-    c.login.transfer = () => arrived;
-    c.enqueue(1, "cluster");
-    await vi.waitFor(() => expect(c.login.transfers).toBe(1));
-    vi.setSystemTime(now + 50 * MINUTE);
-    arrive();
-    await c.slaim.dispatcher.settled();
-    await pass(c, 20 * MINUTE);
-    expect(events).not.toContain("job_waiting_long");
-    c.executor.run(dir("1-0"), "node7", 21 * MINUTE); // by the next poll
-    await pass(c, MINUTE);
-    const [handedOver, started] = (await c.api("alice", "GET", "/api/tasks/1/history")).body.slice(-2);
-    expect(handedOver).toMatchObject({ reason: "handed_to_slurm", at: now + 50 * MINUTE });
-    expect(started).toMatchObject({ reason: "started", at: now + 50 * MINUTE, waitedMs: 0 });
+  describe("whose input files are on the way", () => {
+    /** They are, of the tasks of job 1, until `arrive`. */
+    async function delivering(c: Slurm, tasks: number) {
+      await connect(c, "alice");
+      await c.api("alice", "POST", "/api/jobs", job(tasks, { hold: true, inputs: { data: "data" } }));
+      await c.api("alice", "PUT", "/api/jobs/1/inputs/data", "much of it");
+      await c.api("alice", "POST", "/api/jobs/1/start");
+      let arrive!: () => void;
+      const arrived = new Promise<void>((resolve) => (arrive = resolve));
+      c.login.transfer = () => arrived;
+      c.enqueue(1, "cluster");
+      await vi.waitFor(() => expect(c.login.transfers).toBe(1));
+      return () => (arrive(), c.slaim.dispatcher.settled());
+    }
+
+    it("wait in Slurm from when they are sent there, by what is expected then", async () => {
+      const now = Date.now();
+      const c = await withPartition({ longestStartsAt: now + 30 * MINUTE });
+      const events: string[] = [];
+      c.slaim.policy.emit = (e) => void events.push(e.type);
+      const arrive = await delivering(c, 1);
+      c.login.slurm.partitions.get("batch")!.longestStartsAt = now + 90 * MINUTE;
+      vi.setSystemTime(now + 70 * MINUTE);
+      await c.slaim.monitor.requestTick();
+      await arrive();
+      await pass(c, 20 * MINUTE);
+      expect(events).not.toContain("job_waiting_long");
+      c.executor.run(dir("1-0"), "node7", 21 * MINUTE); // by the next poll
+      await pass(c, MINUTE);
+      const [enqueued, handedOver, started] = (await c.api("alice", "GET", "/api/tasks/1/history")).body.slice(1);
+      expect(enqueued).toMatchObject({ reason: "enqueued", at: now });
+      expect(handedOver).toMatchObject({ reason: "handed_to_slurm", at: now + 70 * MINUTE, askedMinutes: 1440, expectedWaitMs: 20 * MINUTE });
+      expect(started).toMatchObject({ reason: "started", at: now + 70 * MINUTE, waitedMs: 0, askedMinutes: 1440, expectedWaitMs: 20 * MINUTE });
+    });
+
+    it("were not handed over if they are not sent after all", async () => {
+      const c = await withPartition();
+      const arrive = await delivering(c, 2);
+      await c.api("alice", "POST", "/api/tasks/1/cancel");
+      await c.api("admin", "POST", "/api/admin/machines/cluster/drain");
+      await arrive();
+      expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "cancelled"]);
+      expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "start_not_sent"]);
+    });
   });
 
   it("make their job one that waits long if they wait long in Slurm, once in each such time", async () => {
