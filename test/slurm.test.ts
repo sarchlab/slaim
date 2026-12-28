@@ -538,6 +538,27 @@ describe("a cluster whose login node does not answer", () => {
     expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(true);
   });
 
+  it("keeps what waits in its queue of users who have nothing in Slurm, and the agent is told, as of any machine", async () => {
+    const c = await withPartition({}, { capCores: 1 });
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "cluster");
+    await c.tick();
+    const told = vi.spyOn(c.slaim.store, "addAgentEvent");
+    c.login.reachable = false;
+    for (let i = 0; i < 8; i++) await pass(c, MINUTE);
+    expect(told.mock.calls.map(([event]) => event)).toContainEqual({ type: "machine_changed", machine: "cluster", status: "unreachable" });
+    expect(await task(c, 2)).toMatchObject({ state: "pending", machine: "cluster" });
+    c.executor.finish(dir("1-0"), 0);
+    c.login.reachable = true;
+    await pass(c, 5 * MINUTE);
+    await c.tick();
+    expect(await task(c, 2)).toMatchObject({ state: "running", attempt: 0 });
+  });
+
   it("is asked what the partition is through any account, and every few minutes", async () => {
     const c = await withPartition();
     await connect(c, "alice");

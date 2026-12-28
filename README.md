@@ -220,11 +220,11 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
 | Jump host | `[user@]host[:port]` of a machine through which the head gets to the login node; only if it cannot reach that directly. |
 | Partition | Its name in Slurm. |
-| Max cores | How many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. |
+| Max cores | How many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. |
 | Max memory | The same for memory; may be left empty. |
 | Work directory | Relative to the home of each account. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |
-| Further arguments for `sbatch` | E.g. `--qos=low`. They come after slaim's own, so they win over them, e.g. `--time=60`. |
+| Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. |
 
 All users of slaim can read these settings: they must hold no secrets, the setup
 line and the arguments for `sbatch` in particular. To change them, remove the

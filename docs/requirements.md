@@ -524,7 +524,9 @@ accounts there are personal.
   booked memory, the longest time that the partition allows. The partition's
   core limit holds for all users' tasks together, those that wait in Slurm
   included. Such a task counts as running, and is shown as waiting in Slurm
-  until it starts; then its node is known.
+  until it starts; then its node is known. Cancelled ones do not count, also if
+  they cannot be ended yet as their user's account does not answer: one user's
+  account must not keep the others waiting.
 - **No task runs twice** because of a connection that breaks. A start has failed
   only if Slurm refused the task or the account did not take the key. If there is
   no answer, Slurm may have the task, now or later: it counts as running until
@@ -540,10 +542,11 @@ accounts there are personal.
   every few minutes, through the account of any user. An answer that Slurm does
   not give is never taken for "no such job".
 - While the login node cannot be reached, tasks handed to Slurm **count as
-  running** and are not run again; those that still wait in the partition's queue
-  go back to the global one, as no account works. The partition is
-  `unreachable`; before any account works it is `unprobed` and waits, which is
-  no failure.
+  running** and are not run again. A user about whose tasks slaim gets no answer
+  has an account that does not work, so their pending tasks go back to the global
+  queue; those of others stay, as on any unreachable machine, and the agent, which
+  is told, may take them back. The partition is `unreachable`; before any account
+  works it is `unprobed` and waits, which is no failure.
 - A finished job leaves its exit code in a file, which may be seen late on
   storage that nodes share: a task counts as lost only about two minutes after
   slaim first found that Slurm does not run it any more, or has no job of it.
