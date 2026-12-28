@@ -1,7 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
@@ -387,19 +387,23 @@ describe("input files on this machine", () => {
     await expect(executor.putInput(here, file, endless, abort.signal)).rejects.toThrow(/abort/);
   });
 
-  it("are deleted from the cache once no start has used them for long, when another one comes", async () => {
+  it("are deleted from the cache once no start has used them for long, when another one comes, and nothing else is", async () => {
     const executor = new LocalExecutor();
     const [used, unused, recent] = await Promise.all(["used", "unused", "recent"].map((s) => put(executor, Buffer.from(s))));
     const age = (name: string, days: number) => {
       const at = Date.now() / 1000 - days * 86_400;
       utimesSync(join(executor.dir("cache"), name), at, at);
     };
-    writeFileSync(join(executor.dir("cache"), "left-over.part"), "of a transfer that broke");
-    for (const name of [used!.hash, unused!.hash, "left-over.part"]) age(name, 16);
+    const part = `${"c".repeat(64)}.0123456789abcdef.part`; // of a transfer that broke
+    // Files that slaim did not put there, as the directory was there before.
+    const others = ["notes.part", `${"c".repeat(64)}.bak`, `sub/${"c".repeat(64)}`];
+    mkdirSync(executor.dir("cache/sub"));
+    for (const name of [part, ...others]) writeFileSync(join(executor.dir("cache"), name), "old");
+    for (const name of [used!.hash, unused!.hash, part, ...others]) age(name, 16);
     age(recent!.hash, 13);
     expect(await executor.missingInputs(here, [used!])).toEqual([]);
     const added = await put(executor, Buffer.from("new"));
-    expect(cached(executor)).toEqual([used!.hash, recent!.hash, added.hash].sort());
+    expect(readdirSync(executor.dir("cache"), { recursive: true }).sort()).toEqual([used!.hash, recent!.hash, added.hash, "sub", ...others].sort());
     expect(statSync(join(executor.dir("cache"), added.hash)).mode & 0o777).toBe(0o755);
   });
 

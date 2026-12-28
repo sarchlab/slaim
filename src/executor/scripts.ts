@@ -177,6 +177,9 @@ ${files.map(({ hash, size }) => `has ${hash} ${size} || echo ${hash}`).join("\n"
 /** An input file that no start has used for this many days is deleted from a cache when another one is added. */
 export const CACHE_DAYS = 14;
 
+/** A pattern for `find`: this many hex digits. */
+const hex = (digits: number) => "[0-9a-f]".repeat(digits);
+
 /**
  * Puts what comes on stdin in the cache. Unlike the other scripts it must be
  * given to the shell as an argument: a shell that reads its script from stdin
@@ -189,6 +192,7 @@ export const CACHE_DAYS = 14;
  */
 export function putInputScript(workDir: string, { hash, size }: CachedFile): string {
   const part = `${hash}.${randomBytes(8).toString("hex")}.part`;
+  const [anyFile, anyPart] = [`./${hex(64)}`, `./${hex(64)}.${hex(16)}.part`];
   return [
     "set -eu",
     `mkdir -p ${cacheDir(workDir)}`,
@@ -202,7 +206,8 @@ export function putInputScript(workDir: string, { hash, size }: CachedFile): str
     // Uploads say nothing of modes, and a program must be executable.
     `chmod 755 ${part}`,
     `mv -f ${part} ${hash}`,
-    `find . -type f -mtime +${CACHE_DAYS} -exec rm -f {} + || true`,
+    // Only what slaim itself has put there, by its names: the directory may have been there before, and hold other files.
+    `find . -type f -mtime +${CACHE_DAYS} "(" -path "${anyFile}" -o -path "${anyPart}" ")" -exec rm -f {} + || true`,
   ].join("; ");
 }
 
