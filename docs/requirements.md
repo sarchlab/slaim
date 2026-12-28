@@ -526,8 +526,11 @@ accounts there are personal.
   username in its name must belong to the account before slaim makes, reads or runs
   anything below it; also a link there must be the account's or root's. slaim makes
   that one if there is none, but none above it. If it cannot, or it is somebody
-  else's, the account does not work on that partition, and its user is told why. The
-  free disk that is shown is that of the storage with the work directory.
+  else's, the account does not work on that partition, and its user is told why. A
+  compute node may have another directory there, on a disk of its own: a job runs
+  only in one that is the account's, and else counts as one whose node does not see
+  the work directory. The free disk that is shown is that of the storage with the
+  work directory.
 - An account is **checked** without submitting anything (`sbatch --test-only`):
   when it is saved, on demand, when a partition is added at its address, and
   every few minutes while it does not work. The result is per partition, as an

@@ -246,9 +246,12 @@ On the other hand, files on scratch storage may be cleared after some time, and 
 slaim can no longer show them. The first directory in the path that has the username
 in it must belong to the account, as somebody else could swap the files in theirs. If
 there is none, slaim makes it if the account may, but not the ones above it. If
-that fails, the Account page says so. A partition that is added again with another
-work directory leaves the files of its earlier tasks in the old one, where slaim does
-not find them any more.
+that fails, the Account page says so. If others may write in the directory above it,
+that one should have the sticky bit (`chmod +t`), as `/tmp` has. Without it they can
+put a directory of their own in the user's place at any time, which slaim cannot
+prevent, so they must be people whom the user trusts. A partition that is added
+again with another work directory leaves the files of its earlier tasks in the old
+one, where slaim does not find them any more.
 
 **Users connect their accounts** on the Account page, once for each cluster:
 their username there and, if the cluster needs it, the Slurm account that jobs
