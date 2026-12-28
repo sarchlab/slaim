@@ -255,9 +255,10 @@ export class SshExecutor implements Executor {
     return true;
   }
 
-  async missingInputs(target: Target, files: CachedFile[]): Promise<string[]> {
-    const missing = await this.runOk(target, scripts.missingInputsScript(target.workDir, files));
-    return missing.split("\n").filter(Boolean);
+  async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
+    const r = await this.run(target, scripts.missingInputsScript(target.workDir, files), () => !signal.aborted);
+    if (r === null) throw signal.reason;
+    return this.ok(target, r).split("\n").filter(Boolean);
   }
 
   async putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {

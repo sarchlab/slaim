@@ -443,6 +443,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const j = parse(jobSchema, await bodyWithTasks(c));
     const user = c.get("user").login;
     const defaults = { defaultResources: j.resources, defaultEstimateMinutes: j.estimateMinutes ?? null, defaultInputs: j.inputs };
+    // Not only with its tasks: a job without any yet could never be given one.
+    const clashing = clash(Object.keys(j.inputs));
+    if (clashing) throw new HTTPException(400, { message: `the job has the inputs ${clashing}` });
     const tasks = newTasks(j.tasks, defaults);
     if (!j.hold && tasks.some((t) => Object.keys(t.inputs!).length > 0)) {
       throw new HTTPException(400, {

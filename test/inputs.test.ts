@@ -2,6 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { commandKey, contentHash, type Task } from "../src/db.ts";
+import { FakeExecutor } from "../src/executor/fake.ts";
+import { SshExecutor } from "../src/executor/ssh.ts";
 import { anySize, dir, job, testCluster, type TestCluster } from "./helpers.ts";
 
 /** Submits a held job of alice's, uploads its files and starts it; its tasks are then in the global queue. */
@@ -92,6 +94,11 @@ describe("inputs of a submission", () => {
       .toEqual([400, "tasks[0] has the inputs in/Data.txt and in/data.txt: on macOS they are the same file"]);
     const { status } = await testCluster().api("alice", "POST", "/api/jobs", { hold: true, ...one, tasks: [{ command: "true", inputs: { "In/a": "x", "in/b": "y" } }] });
     expect(status).toBe(201); // one directory there, but two files
+  });
+
+  it("of an open job are refused if they clash among themselves: no batch could ever be added", async () => {
+    expect(await refusal({ open: true, inputs: { data: "x", "data/file": "y" } })).toEqual([400, "the job has the inputs data and data/file: data cannot be a file and a directory"]);
+    expect(await refusal({ open: true, inputs: { "Data.txt": "x", "data.txt": "y" } })).toEqual([400, "the job has the inputs Data.txt and data.txt: on macOS they are the same file"]);
   });
 
   it("need a held job, as nothing can be uploaded before it exists, unless it has no tasks yet", async () => {
@@ -368,5 +375,37 @@ describe("while inputs are on their way", () => {
     await again.tick();
     expect(statesOf(again, id)).toEqual(["running", "pending"]);
     expect(given(again, "1-1", id)).toEqual({ a: "content" });
+  });
+
+  it("the head can stop while many starts wait for their turn to ask a machine that hangs for their files", async () => {
+    /** Runs commands that never end, in the sessions of the real executor, and counts them. */
+    class HungSsh extends SshExecutor {
+      sent = 0;
+      constructor() {
+        super({ keyPath: "/dev/null", hostKeysDir: "/dev/null", timeoutMs: 1000 });
+      }
+      protected override argv(_target: unknown, sshArgs: string[] = []): string[] {
+        if (sshArgs.length === 0) this.sent++;
+        return ["sleep", "60"];
+      }
+    }
+    const ssh = new HungSsh();
+    const executor = new FakeExecutor();
+    const asks = vi.spyOn(executor, "missingInputs").mockImplementation((...args) => ssh.missingInputs(...args));
+    const c = testCluster({ executor });
+    await c.addMachine("m1", { cores: 20 });
+    const tasks = Array.from({ length: 20 }, (_, i) => ({ command: "true", inputs: { a: `${i}` } }));
+    const id = await submit(c, { resources: { cores: 1, memoryMb: 1 }, tasks }, Object.fromEntries(tasks.map((_, i) => [`${i}`, `content ${i}`])));
+    c.enqueue(id, "m1");
+    await vi.waitFor(() => expect(asks).toHaveBeenCalledTimes(20));
+    expect(ssh.sent).toBe(4);
+    await c.slaim.stop();
+    expect(ssh.sent).toBe(4); // these ran into their timeout
+
+    const again = testCluster({ dataDir: c.dataDir });
+    const queue = again.slaim.store.listTasks({ jobId: id, limit: 100, order: "index" });
+    expect(queue.map((t) => [t.state, t.machine, t.attempt])).toEqual(tasks.map(() => ["pending", "m1", 1]));
+    expect(queue.map((t) => t.queuePos)).toEqual(queue.map((t) => t.queuePos).toSorted((a, b) => a! - b!));
+    expect(again.slaim.store.getMachine("m1")!.status).toBe("ready");
   });
 });

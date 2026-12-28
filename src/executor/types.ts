@@ -88,8 +88,12 @@ export interface Executor {
    * and if it says no, nothing is sent and the result is false.
    */
   startTask(target: Target, spec: TaskSpec, stillWanted?: () => boolean): Promise<boolean>;
-  /** The hashes of those of the files that are not in the worker's cache. The others are marked as used now. */
-  missingInputs(target: Target, files: CachedFile[]): Promise<string[]>;
+  /**
+   * The hashes of those of the files that are not in the worker's cache. The
+   * others are marked as used now. The question may have to wait for its turn;
+   * if `signal` is aborted by then, it is not sent, and the call rejects.
+   */
+  missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]>;
   /**
    * Puts a file in the worker's cache, whole or not at all, and deletes what
    * no start has used there for long. Rejects if `signal` breaks it off.

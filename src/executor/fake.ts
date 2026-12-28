@@ -103,7 +103,8 @@ export class FakeExecutor implements Executor {
     return true;
   }
 
-  async missingInputs(target: Target, files: CachedFile[]): Promise<string[]> {
+  async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
+    signal.throwIfAborted();
     const w = this.worker(target);
     return files.map((f) => f.hash).filter((hash) => !w.cache.has(hash));
   }

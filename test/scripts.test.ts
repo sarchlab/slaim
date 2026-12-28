@@ -324,9 +324,9 @@ describe("input files on this machine", () => {
     const contents = [text, Buffer.concat([Buffer.from(Array.from({ length: 256 }, (_, i) => i)), randomBytes(3_000_000)]), Buffer.alloc(0)];
     const program = Buffer.from("#!/bin/sh\necho \"ran with $1\"\n");
     const files = [...contents, program].map(fileOf);
-    expect(await executor.missingInputs(here, files)).toEqual(files.map((f) => f.hash));
+    expect(await executor.missingInputs(here, files, never)).toEqual(files.map((f) => f.hash));
     await Promise.all([...contents, program].map((c) => put(executor, c)));
-    expect(await executor.missingInputs(here, files)).toEqual([]);
+    expect(await executor.missingInputs(here, files, never)).toEqual([]);
     expect(cached(executor)).toEqual(files.map((f) => f.hash).sort());
 
     const names = ["plain", "a dir/it's \"in\" $HOME/x y", "-rf", "bin/run"];
@@ -354,7 +354,7 @@ describe("input files on this machine", () => {
 
     await put(executor, content);
     writeFileSync(join(executor.dir("cache"), file.hash), "01234"); // as after a crash of the machine
-    expect(await executor.missingInputs(here, [file])).toEqual([file.hash]);
+    expect(await executor.missingInputs(here, [file], never)).toEqual([file.hash]);
     await put(executor, content);
     expect(readFileSync(join(executor.dir("cache"), file.hash), "utf8")).toBe("0123456789");
   });
@@ -383,7 +383,7 @@ describe("input files on this machine", () => {
     await vi.waitFor(() => expect(cached(executor)).toHaveLength(1));
     abort.abort();
     await expect(sending).rejects.toThrow(/abort/);
-    expect(await executor.missingInputs(here, [file])).toEqual([file.hash]);
+    expect(await executor.missingInputs(here, [file], never)).toEqual([file.hash]);
     await expect(executor.putInput(here, file, endless, abort.signal)).rejects.toThrow(/abort/);
   });
 
@@ -401,7 +401,7 @@ describe("input files on this machine", () => {
     for (const name of [part, ...others]) writeFileSync(join(executor.dir("cache"), name), "old");
     for (const name of [used!.hash, unused!.hash, part, ...others]) age(name, 16);
     age(recent!.hash, 13);
-    expect(await executor.missingInputs(here, [used!])).toEqual([]);
+    expect(await executor.missingInputs(here, [used!], never)).toEqual([]);
     const added = await put(executor, Buffer.from("new"));
     expect(readdirSync(executor.dir("cache"), { recursive: true }).sort()).toEqual([used!.hash, recent!.hash, added.hash, "sub", ...others].sort());
     expect(statSync(join(executor.dir("cache"), added.hash)).mode & 0o777).toBe(0o755);

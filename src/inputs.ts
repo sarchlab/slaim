@@ -132,7 +132,7 @@ export class InputDelivery {
     const key = (f: CachedFile) => JSON.stringify([target.user, target.host, target.port, target.workDir, f.hash]);
     const mine = [...new Map(files.map((f) => [f.hash, f])).values()].filter((f) => !this.underWay.has(key(f)));
     if (mine.length > 0) {
-      const missing = this.insist(() => this.executor.missingInputs(target, mine));
+      const missing = this.insist(() => this.executor.missingInputs(target, mine, this.stopping.signal));
       for (const f of mine) {
         const there = missing.then((hashes) => (hashes.includes(f.hash) ? this.send(target, f) : undefined));
         this.underWay.set(key(f), there.finally(() => this.underWay.delete(key(f))));
