@@ -277,7 +277,9 @@ must be reached in the same way.
   has run into its limit, the longest time is asked for.
 - A task that waits in Slurm can still be taken back: the policy agent is told of
   a job whose tasks have waited there for long (Admin > Monitor), and may put them
-  on a machine that starts them sooner.
+  on a machine that starts them sooner. There it starts once slaim has told Slurm to
+  drop it, mostly within seconds. While the partition is unreachable, or the owner's
+  account does not work there, the task stays: it may have started.
 - Slurm ends a task that runs into the time limit and, if the cluster enforces
   memory, one that uses more than was booked. It goes back to the global queue
   with that reason in its history; for memory also if its command ended with 0,

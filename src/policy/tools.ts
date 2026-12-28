@@ -610,8 +610,9 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       execute: async ({ taskId }) => {
         const t = store.getTask(taskId);
         if (!t) return fail(`no task ${taskId}`);
+        const notYetOutOfSlurm = store.awaitingKill().get(taskId);
         return {
-          taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, ...slurmWait(t),
+          taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, ...slurmWait(t), ...(notYetOutOfSlurm && { notYetOutOfSlurm }),
           machine: t.machine, ...(t.node === null ? {} : { node: t.node }), attempt: t.attempt,
           cores: t.cores, declaredMemoryMb: t.memoryMb, bookedMemoryMb: t.bookedMemoryMb, peakMemoryMb: mb(t.peakMemoryMb), gpus: t.gpus, diskMb: t.diskMb,
           history: store.taskHistory(taskId).map(historyEntry),
@@ -641,7 +642,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_machine: tool({
-      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job, bookedMemoryMb being what they hold together: what is booked for each, or its peak so far if that is more; of those that wait in Slurm (waitingInSlurm) also why, and expectedWaitMinutes of the first to start. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room. roomNow is what a task may need at most to start now, on a partition of Slurm to be handed to it, if it is no more than a largestTask. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
+      description: `One machine's queue in its order, as runs of tasks of one job that follow each other and need the same (their indices, what each needs, since when they wait, and what keeps each from starting now), ${QUEUE_RUNS} runs at a time; and its running tasks by job, bookedMemoryMb being what they hold together: what is booked for each, or its peak so far if that is more; of those that wait in Slurm (waitingInSlurm) also why, and expectedWaitMinutes of the first to start. waitsFor names what there is too little of now: cores_booked, memory_booked and gpus_booked, as running tasks hold them; load, as the machine is busy whoever uses it; free_memory, as measured, without what is kept free; free_disk. Without waitsFor there is room for one of them now: it starts with the next pass of the dispatcher, if the machine takes tasks (startsTasks) and those ahead leave the room; but none of notYetOutOfSlurm, which were taken back from a partition and wait until slaim can tell Slurm there to drop them, or they could run twice. roomNow is what a task may need at most to start now, on a partition of Slurm to be handed to it, if it is no more than a largestTask. If more follow, the answer says how many tasks (tasksNotShown) and gives next: call again with after set to it for the runs that follow. A task keeps its position while it waits, so a later call shows tasks added or moved to the end meanwhile (a task moved there may show twice), but not those moved to the front, and no longer those that left the queue; for a fresh view, start again without after.`,
       inputSchema: z.object({
         machine: z.string(),
         after: z.number().int().optional().describe("Go on from an earlier answer: its next."),
@@ -658,6 +659,10 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const waitsFor = (r: (typeof runs)[number]) => obstacles({ cores: r.cores, memoryMb: r.bookedMemoryMb, gpus: r.gpus, diskMb: r.diskMb }, room);
         const held = new Map(input.running.map((t) => [t.id, holds(t)]));
         const sum = (tasks: { id: number }[], of: "cores" | "memoryMb") => tasks.reduce((n, t) => n + held.get(t.id)![of], 0);
+        const notYetOut = [...store.awaitingKill()].flatMap(([id, partition]) => {
+          const { jobId, state, machine } = store.getTask(id)!;
+          return state === "pending" && machine === name ? [{ jobId, taskId: id, partition }] : [];
+        });
         // Rounded down, to hundredths of a core.
         const least = (...of: number[]) => Math.max(0, Math.floor(Math.min(...of) * 100) / 100);
         return {
@@ -670,6 +675,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           queuedTasks: tasks,
           queue: runs.map((r) => ({ ...r, since: iso(r.since), ...(waitsFor(r).length ? { waitsFor: waitsFor(r) } : {}) })),
           ...(next !== null ? { tasksNotShown, next } : {}),
+          ...(notYetOut.length && { notYetOutOfSlurm: notYetOut }),
           running: [...running].map(([jobId, tasks]) => {
             const waiting = Map.groupBy(tasks.filter((t) => t.waitsInSlurm), (t) => t.slurmReason);
             return {
@@ -758,7 +764,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
     }),
     dequeue: tool({
       description:
-        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on, but with waitingInSlurm also those come back that were handed to Slurm and wait there, after the pending ones and the last handed over first. What Slurm has started is seen about a minute later: a task that it started since the last look is stopped and starts over.",
+        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on, but with waitingInSlurm also those come back that were handed to Slurm and wait there, after the pending ones and the last handed over first. What Slurm has started is seen about a minute later: a task that it started since the last look is stopped and starts over. Put in a queue again, such a task starts once Slurm has been told to drop it, mostly within seconds (query_machine: notYetOutOfSlurm). Tasks that slaim cannot ask Slurm about at the moment stay there, as they may long have started: the answer counts them (stayInSlurm).",
       inputSchema: z.object({
         machine: z.string().optional(),
         jobId: z.number().int().optional(),
@@ -772,10 +778,12 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           if (count !== undefined && machine === undefined) return "count needs a machine: it takes tasks from the end of its queue";
           if (machine !== undefined && !store.getMachine(machine)) return `no machine ${machine}`;
           const changes = store.dequeue({ machine, jobId, count, waitingInSlurm, by: { runId, reason } });
-          return changes.length ? changes : `no pending tasks${jobId === undefined ? "" : ` of job ${jobId}`}${machine === undefined ? "" : ` in ${machine}'s queue`}${waitingInSlurm ? ", and none that wait in Slurm" : ""}`;
+          return changes.length ? changes : `no pending tasks${jobId === undefined ? "" : ` of job ${jobId}`}${machine === undefined ? "" : ` in ${machine}'s queue`}${waitingInSlurm ? ", and none in Slurm that can be taken back now" : ""}`;
         });
-        if (result.ok && waitingInSlurm) hooks.killsWaiting();
-        return result;
+        if (!waitingInSlurm) return result;
+        if (result.ok) hooks.killsWaiting();
+        const stay = store.countOutOfReach({ machine, jobId });
+        return { ...result, ...(stay && { stayInSlurm: { tasks: stay, why: "the partition is unreachable, or their owner's account does not work there: they may have started" } }) };
       },
     }),
     reorder: tool({

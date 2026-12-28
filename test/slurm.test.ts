@@ -695,6 +695,132 @@ describe("tasks on a partition", () => {
     }
   });
 
+  it("start nowhere else before Slurm has been told to drop them, as it may have started them", async () => {
+    const c = await withPartition();
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    c.enqueue(1, "cluster", 2);
+    await c.tick();
+    // The login node has just answered, and does not any more. Slurm goes on.
+    c.login.reachable = false;
+    c.executor.run(dir("1-0"), "node7");
+    expect(c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true })).toEqual([{ machine: "cluster", jobId: 1, tasks: 2 }]);
+    c.enqueue(1, "m1");
+    const where = async () => Promise.all([1, 2, 3].map(async (id) => ((t) => [t.state, t.attempt])(await task(c, id))));
+    for (let i = 0; i < 6; i++) {
+      expect(await where()).toEqual([["pending", 1], ["pending", 1], ["running", 0]]);
+      await pass(c, MINUTE);
+    }
+    expect(await machine(c)).toMatchObject({ status: "unreachable" });
+
+    // Slurm answers, but one of the two it cannot drop yet.
+    c.login.reachable = true;
+    const poll = c.executor.poll.bind(c.executor);
+    const full = vi.spyOn(c.executor, "poll").mockImplementation(async (target, watch, kill) => {
+      const left = kill.filter((d) => d === dir("2-0"));
+      return { ...(await poll(target, watch, kill.filter((d) => !left.includes(d)))), undelivered: left };
+    });
+    await pass(c, 5 * MINUTE);
+    expect(c.login.killed).toEqual([dir("1-0")]);
+    expect(await where()).toEqual([["running", 1], ["pending", 1], ["running", 0]]);
+    full.mockRestore();
+    await pass(c, MINUTE);
+    expect(c.login.killed).toEqual([dir("1-0"), dir("2-0")]);
+    expect(await where()).toEqual([["running", 1], ["running", 1], ["running", 0]]);
+    await c.tick();
+    expect((await task(c, 1)).machine).toBe("m1");
+  });
+
+  it("stay in Slurm if it cannot be asked about them, for one user as for all", async () => {
+    const c = await withPartition();
+    await c.addMachine("m1");
+    const { store } = c.slaim;
+    const back = () => store.dequeue({ machine: "cluster", waitingInSlurm: true }).map(({ jobId, tasks }) => [jobId, tasks]);
+    for (const [i, user] of ["alice", "bob"].entries()) {
+      await connect(c, user);
+      await c.api(user, "POST", "/api/jobs", job(2));
+      c.enqueue(i + 1, "cluster");
+    }
+    await c.tick();
+    // Alice's account takes the key no more, which slaim does not know when the first of her tasks is taken back.
+    c.login.slurm.keys.set("alice-hpc", []);
+    expect(store.dequeue({ machine: "cluster", jobId: 1, count: 1, waitingInSlurm: true })).toHaveLength(1);
+    c.enqueue(1, "m1");
+    for (let i = 0; i < 6; i++) await pass(c, MINUTE);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(false);
+    expect(await machine(c)).toMatchObject({ status: "ready" });
+    expect(back()).toEqual([[2, 2]]);
+    expect([store.countOutOfReach({}), store.countOutOfReach({ machine: "cluster", jobId: 1 }), store.countOutOfReach({ jobId: 2 }), store.countOutOfReach({ machine: "m1" })]).toEqual([1, 1, 0, 0]);
+    c.enqueue(2, "m1");
+    await c.tick();
+    const places = async () => Promise.all([1, 2, 3, 4].map(async (id) => ((t) => `${t.state} ${t.machine}`)(await task(c, id))));
+    expect(await places()).toEqual(["running cluster", "pending m1", "running m1", "running m1"]);
+
+    await connect(c, "alice");
+    await c.tick();
+    expect(await places()).toEqual(["running cluster", "running m1", "running m1", "running m1"]);
+    expect(c.login.killed).toContain(dir("2-0"));
+
+    store.updateMachine("cluster", { status: "unreachable" });
+    expect([back(), store.countOutOfReach({})]).toEqual([[], 1]);
+    store.updateMachine("cluster", { status: "ready" });
+    expect(back()).toEqual([[1, 1]]);
+  });
+
+  it("do not wait for ever for a cluster that is given up", async () => {
+    for (const giveUp of [
+      (c: TestCluster) => c.api("alice", "DELETE", `/api/slurm/${LOGIN}?force=true`),
+      (c: TestCluster) => c.api("admin", "DELETE", "/api/admin/machines/cluster?force=true"),
+    ]) {
+      const c = await withPartition();
+      await c.addMachine("m1");
+      await connect(c, "alice");
+      await c.api("alice", "POST", "/api/jobs", job(1));
+      c.enqueue(1, "cluster");
+      await c.tick();
+      c.login.reachable = false;
+      c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true });
+      c.enqueue(1, "m1");
+      await pass(c, MINUTE);
+      expect(await task(c, 1)).toMatchObject({ state: "pending" });
+      await c.api("admin", "POST", "/api/admin/machines/cluster/drain");
+      expect((await giveUp(c)).status).toBe(200);
+      await c.tick();
+      await c.tick();
+      expect(await task(c, 1)).toMatchObject({ state: "running", machine: "m1", attempt: 1 });
+    }
+  });
+
+  it("start elsewhere at once if Slurm never got them, also while their owner's account does not work", async () => {
+    const c = await withPartition();
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    c.login.slurm.keys.set("alice-hpc", []);
+    // The first is refused; the second is taken back before that is known of it, and the third before it is sent.
+    const start = c.executor.startTask.bind(c.executor);
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    vi.spyOn(c.executor, "startTask").mockImplementation(async (target, spec, stillWanted) => {
+      if (spec.runDir !== dir("1-0")) await answered;
+      return start(target, spec, spec.runDir === dir("2-0") ? undefined : stillWanted);
+    });
+    c.enqueue(1, "cluster");
+    await vi.waitFor(async () => expect((await reasons(c, 1)).at(-1)).toBe("start_failed"));
+    c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", null);
+    expect(c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true })).toMatchObject([{ tasks: 2 }]);
+    c.enqueue(1, "m1");
+    const states = async () => Promise.all([1, 2, 3].map(async (id) => (await task(c, id)).state));
+    await c.slaim.monitor.requestSchedule();
+    expect(await states()).toEqual(["running", "pending", "pending"]);
+    answer();
+    await c.slaim.dispatcher.settled();
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+    await c.slaim.monitor.requestSchedule();
+    expect(await states()).toEqual(["running", "running", "running"]);
+  });
+
   it("make their job one that waits long if they wait long in Slurm, once in each such time", async () => {
     const c = await withPartition({}, {}, { monitor: { longWaitMinutes: 60 } });
     await connect(c, "alice");
@@ -739,7 +865,7 @@ describe("tasks on a partition", () => {
     await c.slaim.dispatcher.settled();
     expect(await task(c, 3)).toMatchObject({ state: "running" });
     await c.tick();
-    expect(c.login.killed).toEqual([dir("1-0")]); // whatever may have got there
+    expect(c.login.killed).toEqual([]); // Slurm has nothing of it
 
     await pass(c, 5 * MINUTE);
     expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: true, error: null });
@@ -1095,11 +1221,36 @@ describe("the policy agent", () => {
     expect(run.steps.slice(0, 3).map((s) => s.toolCalls[0]!.output)).toEqual([
       { ok: false, error: "no pending tasks in cluster's queue" },
       { ok: true, changes: [{ machine: "cluster", jobId: 1, tasks: 2 }] },
-      { ok: false, error: "no pending tasks in cluster's queue, and none that wait in Slurm" },
+      { ok: false, error: "no pending tasks in cluster's queue, and none in Slurm that can be taken back now" },
     ]);
     expect((await c.api("alice", "GET", "/api/tasks/1/history")).body.at(-1)).toMatchObject({ reason: "dequeued", state: "queued", machine: "cluster", runId: 1, agentReason: "m1 is free" });
     await c.slaim.monitor.settled();
     expect(c.login.killed.sort()).toEqual([dir("1-0"), dir("2-0")]);
+  });
+
+  it("is told what stays in Slurm as nobody can ask there, and what waits until it is out", async () => {
+    const back = (machine: string) => call(["dequeue", { machine, reason: "m1 is free", waitingInSlurm: true }]);
+    const place = call(["enqueue", { entries: [{ machine: "m1", jobId: 1, count: 1 }], reason: "m1 is free" }]);
+    const model = scripted(back("cluster"), place, call(["query_machine", { machine: "m1" }]), call(["query_task", { taskId: 1 }]), back("cluster"), say("Taken back."));
+    const c = await withPartition({}, {}, { agentModel: () => model });
+    await c.addMachine("m1");
+    for (const [i, user] of ["alice", "bob"].entries()) {
+      await connect(c, user);
+      await c.api(user, "POST", "/api/jobs", job(1));
+      c.enqueue(i + 1, "cluster");
+    }
+    await c.tick();
+    c.login.slurm.keys.set("bob-hpc", []);
+    for (let i = 0; i < 6; i++) await pass(c, MINUTE);
+    c.login.reachable = false;
+    await turnAgent(c, true);
+    await c.settle();
+    const stayInSlurm = { tasks: 1, why: expect.stringContaining("they may have started") };
+    const [first, , onM1, first1, again] = c.slaim.store.getAgentRun(1)!.steps.map((s) => s.toolCalls[0]?.output as any);
+    expect(first).toEqual({ ok: true, changes: [{ machine: "cluster", jobId: 1, tasks: 1 }], stayInSlurm });
+    expect(onM1).toMatchObject({ queuedTasks: 1, notYetOutOfSlurm: [{ jobId: 1, taskId: 1, partition: "cluster" }] });
+    expect(first1).toMatchObject({ state: "pending", machine: "m1", notYetOutOfSlurm: "cluster" });
+    expect(again).toEqual({ ok: false, error: "no pending tasks in cluster's queue, and none in Slurm that can be taken back now", stayInSlurm });
   });
 
   it("is told when an account begins to work, if its user has tasks that wait for a machine", async () => {

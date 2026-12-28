@@ -138,7 +138,8 @@ export class Dispatcher {
     const machines = new Map(this.store.listMachines().map((m) => [m.name, m]));
     const input = schedulerInput(this.store);
     this.returnTooLarge(input, machines);
-    for (const p of schedule(input)) {
+    const awaitingKill = this.store.awaitingKill();
+    for (const p of schedule({ ...input, pending: input.pending.filter((t) => !awaitingKill.has(t.id)) })) {
       const machine = machines.get(p.machine)!;
       const slurm = machine.slurm && handOver(this.store, this.store.getTask(p.taskId)!, machine.slurm);
       const started = this.store.transaction(() => {
@@ -243,12 +244,17 @@ export class Dispatcher {
       const now = this.store.getMachine(machine.name)!;
       return now.slurm !== null || now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
     };
+    /** Slurm has no job of this attempt and gets none. If the task was cancelled or taken back meanwhile, there is nothing to kill, so that it need not wait for that (`Store.awaitingKill`). */
+    const nothingInSlurm = () => {
+      if (machine.slurm) this.store.clearKills(machine.name, [dir]);
+    };
     /**
      * Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
      * If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
      * may have taken back what it saw pending there.
      */
     const putBack = () => {
+      nothingInSlurm();
       this.store.transaction(() => {
         if (this.store.putBack(task) && !takes()) this.emit({ type: "tasks_returned", jobId: task.jobId, machine: machine.name, tasks: 1 });
       });
@@ -289,6 +295,7 @@ export class Dispatcher {
       );
       if (!sent) return putBack();
     } catch (e) {
+      nothingInSlurm(); // see `Executor.startTask`
       if (e instanceof InputMissing) {
         const failed = this.store.transaction(() => {
           if (!this.store.failUnstarted(task, e.message)) return false;
@@ -303,14 +310,15 @@ export class Dispatcher {
       const message = `starting task ${task.id} failed: ${(e as Error).message}`;
       console.error(`${machine.name}: ${message}`);
       // The start may have half happened, so whatever is left of it is
-      // killed. If the task is still on this attempt it is queued again, for
-      // the policy agent to place anew; if it was cancelled or lost
-      // meanwhile, it is left alone.
+      // killed; on a partition nothing is. If the task is still on this
+      // attempt it is queued again, for the policy agent to place anew; if it
+      // was cancelled or lost meanwhile, it is left alone.
       this.store.transaction(() => {
-        const lost = this.store.loseTask(task, "start_failed", { kill: sending });
+        const kill = sending && !machine.slurm;
+        const lost = this.store.loseTask(task, "start_failed", { kill });
         if (lost) this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
-        if (!lost && sending) this.store.addKill(machine.name, dir);
+        if (!lost && kill) this.store.addKill(machine.name, dir);
         // Others' accounts may work on a partition: only this user's tasks are kept from it, until a check of the account succeeds.
         // If they are already, what is known stays: it may be something that no check can find (`DIRECTORY_NOT_SEEN`).
         if (machine.slurm) {
