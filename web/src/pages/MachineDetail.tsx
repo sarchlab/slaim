@@ -318,7 +318,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
             <Fact label="Labels" value={m.labels.join(", ") || "none"} />
             <Fact label={m.slurm ? "Login node" : "Address"} value={login({ ...m, user: m.sshUser })} />
             {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} taken={now.partition?.takenCores == null ? null : { cores: now.partition.takenCores, of: m.cores! }} starts={expectedStarts(m)} />}
-            <Fact label="Work directory" value={`~/${m.workDir}`} />
+            <Fact label="Work directory" value={m.workDir.startsWith("/") ? m.workDir : `~/${m.workDir}`} />
             <Fact label="Last measured" value={ago(m.measuredAt) || "never"} />
           </SimpleGrid>
           {m.note && <Fact label="Note" value={<span style={{ whiteSpace: "pre-wrap" }}>{m.note}</span>} />}
