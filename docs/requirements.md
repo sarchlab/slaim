@@ -550,8 +550,9 @@ accounts there are personal.
   slaim gets no answers, nor when they come again before one is about this task. If
   Slurm has started it since, it is stopped and starts over, also if it was over
   already. It starts nowhere before Slurm has been told to drop the job. If the
-  answers end before that, it waits until they come again, the owner disconnects the
-  account, or an admin removes the partition; the agent sees what it waits for.
+  answers end before that, it waits until they come again, or until the owner
+  disconnects the account or an admin removes the partition, which both have to
+  force as long as that is left to do; the agent sees what it waits for.
 - **Limits are hard** there: Slurm ends a task that runs into the time limit and,
   if the cluster enforces memory, one that uses more than booked. It goes back to
   the global queue with that reason in its history; for memory also if its
