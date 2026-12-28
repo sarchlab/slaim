@@ -623,6 +623,49 @@ accounts there are personal.
   stay away from the partition until they ask for one. The login node and the
   compute nodes must share the storage that it is on.
 
+## Task sources
+
+A service with work of its own cannot know how much of it slaim can use, so slaim
+fetches it. The service implements three calls, which
+[task-sources.md](task-sources.md) describes for those who write one.
+
+- **slaim always asks**: it claims runs, renews their leases while it has them, and
+  reports each when it is over. The service needs no address of slaim, and no token
+  for it. Nothing in slaim is made for one service.
+- A source belongs to **one user**, who adds it on the Account page with a name, a base
+  address and a token. Its runs are that user's tasks: they run where the user's own
+  may. Only that user sees the source, an admin neither; that a job came from it, and
+  its name, is shown to all who see the job. The token is write-only.
+- A **run** is one try, and becomes one task. If it fails, slaim reports that, and the
+  source decides whether to offer another run. What slaim starts again by itself, it
+  does for these tasks as for any.
+- The runs of one **job** of the source go into one open job, which slaim closes when a
+  day has passed without a run. To the policy agent it is a job like any other.
+- slaim asks for **as many runs as it can use**: what fits on the machines now, or as
+  many tasks as ended in the last half hour if that is more, less all that waits
+  already; but always so many that ten of a source wait, or the agent would not know
+  of them. Sources that are asked at the same moment are each asked for that much, and
+  what is too much then waits. It asks for none while the source is paused, or the agent
+  is off or fails.
+- The job's **files** are fetched by the head, checked by their SHA-256 and put among
+  the job's uploads. They cannot change within a job, nor can anybody upload to it. A run that is not as it should
+  be, or whose files cannot be had, is refused, and the source is told why.
+- The report has the content of the **result files** that the run names, 4 MB at most:
+  the service cannot get at them otherwise. If the machine that has them is away, the report
+  waits for up to an hour.
+- What has ended stays to be reported until the source has taken it, also over a
+  restart of the head. A run that the source does not want any more is cancelled.
+- When a **lease is over** the source may give the work out again, but until it says so
+  slaim goes on: if the source was away for an hour, its work is not thrown away. After
+  such an interruption, or its own, slaim renews what it has before it claims more, as
+  most sources look for lost runs when they are asked for work.
+- **Safety**: only `https`, and no address in the head's own network, for the source
+  as for files, nor by a redirect: the address that is really connected to counts. The
+  token goes only to addresses below the base address, and calls follow no
+  redirects. It is in no log, error or answer. The policy agent can see the name of a
+  source with a job that came from it, and nothing else about sources. Dev mode allows
+  `http` and all addresses.
+
 ## Website
 
 - A fixed **instructions page** that tells users' agents how to submit work
@@ -658,7 +701,9 @@ accounts there are personal.
     accounts work.
   - **Account**: the user's API tokens and, if there is a partition of a Slurm
     cluster, their accounts there: username, Slurm account, the state on each
-    partition, and the public key to put there.
+    partition, and the public key to put there. And their task sources: how many runs
+    wait and run, when each last answered and why it does not; they can be checked,
+    paused, renamed, given another token and removed.
   - **Join**: where the join command's link leads: which machine asks to join,
     and an admin's buttons to add or refuse it. Made for a phone.
   - A **Go to** box: a job, a task or a machine by its id or name.
@@ -700,6 +745,10 @@ accounts there are personal.
   time, jump hosts that want each user's own account, limits per user, and
   editing what else is set for a partition: its address, name in Slurm, jump
   host, work directory, setup line and arguments for `sbatch`.
+- For task sources: results larger than 4 MB, a task's output while it runs, a
+  service that tells slaim that it has work, limits per source, a source of several
+  users, choosing runs by which machines are free, and sources in the head's own
+  network.
 - GPU index assignment.
 - Data retention: deleting old job data, or under disk pressure.
 - A separate URL for workers, for when the website is exposed through a

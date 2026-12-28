@@ -19,6 +19,7 @@ export function Docs() {
       <Text c="dimmed" size="sm">
         Instructions for your agent: how to submit jobs, upload inputs and fetch outputs. Give your agent this text, or the address{" "}
         <Anchor href="/llms.txt" inherit>/llms.txt</Anchor>, and an API token from your account page.
+        To write a service from which slaim fetches tasks by itself, see <Anchor href="/task-sources.md" inherit>/task-sources.md</Anchor>.
       </Text>
       <QueryError error={text.error} updatedAt={text.dataUpdatedAt} />
       {text.isPending ? <Loader size="sm" /> : text.data && <Paper withBorder p="md"><pre className="mono">{text.data}</pre></Paper>}

@@ -7,6 +7,9 @@
  * dev mode with fake workers, which finish a few tasks every few seconds so
  * that the pages move. A stand-in for the policy agent's model keeps the
  * machines' queues fed, so no API key is needed. Not part of the shipped head.
+ *
+ * What comes from a task source (Account page) goes first and ends within a
+ * minute, so that one can be watched at work, e.g. examples/task-source.ts.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,14 +28,14 @@ import { addSlurmCluster, measured, seed } from "./seed.ts";
 
 /**
  * What the demo's stand-in agent puts in the machines' queues in a run: each
- * ready machine's queue is topped up to twice its cores, with the oldest jobs
- * that suit it. A real agent decides by the jobs' intents and the notes.
+ * ready machine's queue is topped up to twice its cores, with the jobs of task
+ * sources and then the oldest that suit it. A real agent decides by the jobs' intents and the notes.
  */
 function topUp(store: Store) {
   const jobs = store
     .listJobs({ state: "unfinished", limit: 1000 })
     .filter((j) => !j.held && (j.taskCounts.queued ?? 0) > 0)
-    .sort((a, b) => a.createdAt - b.createdAt)
+    .sort((a, b) => Number(b.source !== null) - Number(a.source !== null) || a.createdAt - b.createdAt)
     .map((j) => ({ job: j, left: j.taskCounts.queued!, cores: j.taskResources?.max.cores ?? 1 }));
   const entries: { machine: string; jobId: number; count: number }[] = [];
   for (const m of machineViews(store)) {
@@ -63,9 +66,13 @@ const demoModel = (store: Store) =>
       if (prompt.at(-1)!.role === "tool") return say("Topped up the machines' queues (the demo's stand-in for the agent).");
       const entries = topUp(store);
       if (!entries.length) return say("The machines' queues are full enough.");
-      const input = { entries, reason: "The demo keeps every ready machine's queue at about twice its cores, oldest jobs first" };
+      const call = (toolName: string, id: string, input: object) => ({ type: "tool-call" as const, toolCallId: id, toolName, input: JSON.stringify(input) });
+      const ofSources = [...new Set(entries.map((e) => e.jobId))].filter((id) => store.getJobSummary(id)!.source !== null);
       return {
-        content: [{ type: "tool-call" as const, toolCallId: "enqueue", toolName: "enqueue", input: JSON.stringify(input) }],
+        content: [
+          call("enqueue", "enqueue", { entries, reason: "The demo keeps every ready machine's queue at about twice its cores, oldest jobs first" }),
+          ...ofSources.map((jobId) => call("reorder", `first-${jobId}`, { jobId, to: "front", reason: "The demo puts what comes from task sources first" })),
+        ],
         finishReason: { unified: "tool-calls" as const, raw: undefined },
         usage,
         warnings: [],
@@ -91,6 +98,8 @@ const slaim = createSlaim(parseConfig(raw), {
   headPublicKey: "ssh-ed25519 AAAADEMO slaim-demo",
   webDir: existsSync(webDir) ? webDir : undefined,
   agentModel: () => demoModel(slaim.store),
+  // Far more often than a real agent, whose runs cost something.
+  agentGaps: () => ({ soon: 10_000, routine: 60_000 }),
 });
 if (!existsSync(webDir)) console.warn("web/dist is missing: run `npm run build` first to see the website.");
 
@@ -129,17 +138,27 @@ const measure = () => {
 measure();
 const measuring = setInterval(measure, 10_000);
 
+/** What each task leaves: a task source may want it back, as examples/task-source.ts does. */
+const RESULT = { "result.json": '{ "demo": true }\n' };
 // Every few seconds some running tasks end; about one in a hundred fails.
 const FAILURES = ["Segmentation fault (core dumped)", "Error: config configs/mi300x-096.json not found", "Killed"];
 let n = 0;
 const churn = setInterval(() => {
-  for (const worker of executor.workers.values()) {
+  const ofSources = slaim.store.listJobs({ state: "unfinished", limit: 1000 }).filter((j) => j.source !== null);
+  /** Machines that make room for what comes from task sources. */
+  const hurry = new Set(ofSources.flatMap((j) => j.pendingOn.map((p) => p.machine)));
+  for (const job of ofSources) {
+    for (const t of slaim.store.listTasks({ jobId: job.id, state: "running", limit: -1 })) {
+      if (Math.random() < 0.1 && executor.task(runDir(job, t))) executor.finish(runDir(job, t), 0, 20 + Math.random() * 30, RESULT);
+    }
+  }
+  for (const [name, worker] of executor.workers) {
     for (const [dir, task] of worker.tasks) {
       if (task.status.state === "waiting" && Math.random() < 0.01) executor.run(dir, `node${1 + (n++ % 40)}`);
-      if (task.status.state !== "running" || Math.random() > 0.00015) continue; // about the rate the seed finishes tasks at
+      if (task.status.state !== "running" || Math.random() > (hurry.has(name) ? 0.02 : 0.00015)) continue; // the second is about the rate the seed finishes tasks at
       const failed = Math.random() < 0.01;
       const stderr = failed ? `${FAILURES[n++ % FAILURES.length]}\n` : "";
-      executor.finish(dir, failed ? (stderr.startsWith("Seg") ? 139 : 1) : 0, 800 + Math.random() * 1500, { stderr });
+      executor.finish(dir, failed ? (stderr.startsWith("Seg") ? 139 : 1) : 0, 800 + Math.random() * 1500, { stderr, ...RESULT });
     }
   }
 }, 3000);

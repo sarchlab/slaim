@@ -24,6 +24,13 @@ members submit work through AI agents.
 A task is `queued` (in the global queue), then `pending` (in a machine's
 queue), `running`, and at last `succeeded`, `failed` or `cancelled`.
 
+slaim can also fetch work by itself: a user names a service that has some, on the
+Account page, and slaim takes as much as its machines can use and reports what came
+of it. Such a **task source** needs three HTTP calls.
+[docs/task-sources.md](docs/task-sources.md), which every slaim also serves at
+`/task-sources.md`, says how to write one, and
+[examples/task-source.ts](examples/task-source.ts) is one.
+
 The full specification is in [docs/requirements.md](docs/requirements.md).
 
 ## Quick start (development)
@@ -42,7 +49,8 @@ The argument is the data directory (default: the current directory). It holds
 `config.json`, and slaim keeps everything else it stores there too.
 
 `devMode` skips GitHub: anyone who can reach the server can log in as any
-known user. Never use it in a deployment.
+known user. It also lets task sources and their files be at `http` addresses and in
+the head's own network. Never use it in a deployment.
 
 During development, `npm run dev` restarts the head on changes (Node runs the
 TypeScript directly, with `./data` as the data directory) and `npm run dev:web` serves the site with hot reload.
@@ -52,6 +60,13 @@ machines, about 40 users and 2,500 jobs, one of them with 100,000 tasks, and
 a day of use) and serves it with fake workers at http://127.0.0.1:8420, in
 dev mode (log in as `admin`). `npm run perf` times the API calls of the
 website's pages against the same data.
+
+To see a task source at work, run the example beside the demo, and add it there
+under Account > Task sources, with the address `http://127.0.0.1:8421` and the same
+token. The demo's fake workers run no programs: they send back made-up results
+within a minute or two.
+
+    TOKEN=a-long-random-secret node examples/task-source.ts
 
 ## Deployment
 
@@ -596,7 +611,7 @@ See [config.example.json](config.example.json).
 | `listen.host`, `listen.port` | `127.0.0.1`, `8420` | Where the HTTP server binds. |
 | `publicUrl` | `http://127.0.0.1:8420` | URL at which users and workers reach the head. Given to tasks as `SLAIM_URL`. |
 | `auth.admins` | `[]` | GitHub usernames made admins at every start. |
-| `auth.devMode` | `false` | Log in as any known user without GitHub. Development only. |
+| `auth.devMode` | `false` | Log in as any known user without GitHub; task sources may be in the head's own network. Development only. |
 
 Keys of earlier versions (`dataDir`, `retentionDays`, `auth.githubClientId`,
 `ssh`, `monitor`, `agent`) are refused at start-up with a message that says
@@ -612,7 +627,7 @@ The data directory holds:
 | `user_keys/<user>/` | The SSH key pair of a user who has connected an account on a Slurm cluster. |
 | `host_keys/` | The SSH host keys of machines that joined with the join command, one file per address. |
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
-| `staging/` | Uploads in progress. |
+| `staging/` | Uploads in progress, and files being fetched for task sources. |
 
 This version of slaim keeps its database in schema version 14. It converts a
 `slaim.db` of version 13, the one before, when it starts: in place, all of it or
@@ -691,9 +706,12 @@ Source layout:
 | `src/executor/` | What the head does on workers: `SshExecutor`, the sh scripts it runs, those for Slurm (`slurm.ts`), `FakeExecutor`. |
 | `src/join.ts` | The join command's script, and the machines that ask to join. |
 | `src/policy/` | Events, when they start a run, batches and retries; the agent and its tools; how much work each machine has. |
+| `src/submission.ts` | What a job and its tasks may be, from the API or a task source. |
+| `src/sources.ts`, `src/outside.ts` | Fetches work from task sources and reports what came of it; its HTTP client, which keeps out of the head's own network. |
 | `src/api.ts`, `src/auth.ts` | REST API, GitHub device flow and tokens. |
 | `src/config.ts`, `src/settings.ts` | The start-up config file; the settings admins edit on the website. |
 | `src/db.ts` | SQLite schema and data access. |
+| `examples/task-source.ts` | A task source to copy; the tests use it. |
 | `web/` | The website (Vite + React, Mantine, TanStack Query). |
 
 ## License

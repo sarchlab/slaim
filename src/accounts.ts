@@ -1,4 +1,4 @@
-import type { Machine, Store } from "./db.ts";
+import type { Job, Machine, Store, Task } from "./db.ts";
 import { addressKey, type Target } from "./executor/types.ts";
 import type { UserKeys } from "./keys.ts";
 
@@ -26,4 +26,15 @@ export function targetFor(store: Store, keys: UserKeys, machine: Machine, user: 
     host, port, user: own.username, workDir: named(workDir), keyPath: keys.path(user), jumpHost,
     slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes, ...(ownDir && { ownDir: named(ownDir) }) },
   };
+}
+
+/** The machine that has a task's files; or, as text, why there are none to be had. */
+export function filesOn(store: Store, task: Pick<Task, "machine" | "state">, job: Pick<Job, "user">): Machine | string {
+  // A pending task's machine is the one in whose queue it waits.
+  const machine = task.machine && task.state !== "pending" ? store.getMachine(task.machine) : undefined;
+  if (!machine) return "the task has no files: it has not started, or its machine was removed";
+  if (machine.slurm && !store.getSlurmAccount(job.user, addressKey(machine))) {
+    return "the task's files are in an account on the cluster that its owner has disconnected from slaim";
+  }
+  return machine;
 }

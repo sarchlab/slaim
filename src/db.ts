@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { addressKey, type Login, type PartitionSize } from "./executor/types.ts";
@@ -362,6 +362,37 @@ CREATE TABLE IF NOT EXISTS machine_samples ( -- each machine's use at the same t
   takenCores INTEGER,              -- by anybody, as Slurm said last; null: it had not said for a while
   PRIMARY KEY (at, machineId)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sources (     -- services from which slaim fetches work for a user (see sources.ts)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,               -- the base address, without a slash at its end
+  token TEXT NOT NULL,             -- what slaim shows there; never given out
+  paused INTEGER NOT NULL DEFAULT 0,
+  contactAt INTEGER,               -- when it last answered a call as it should
+  errors TEXT NOT NULL DEFAULT '{}', -- JSON: by call, why the last one failed; without those that went well
+  createdAt INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_jobs ( -- the jobs in which slaim runs what sources gave it
+  jobId INTEGER PRIMARY KEY REFERENCES jobs(id),
+  sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,               -- the source's name for the job; once this one takes no more tasks, another one gets it
+  files TEXT NOT NULL DEFAULT '{}', -- JSON: the SHA-256 of each file that was fetched for it, by path
+  givenAt INTEGER NOT NULL         -- when the source last gave a run for it
+);
+CREATE INDEX IF NOT EXISTS source_jobs_key ON source_jobs(sourceId, key);
+CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so that nothing is taken twice
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: an answer about a run may come after its source was removed
+  sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  runId TEXT NOT NULL,             -- the source's name for the run
+  taskId INTEGER UNIQUE REFERENCES tasks(id), -- null: refused
+  refusal TEXT,                    -- why it was refused
+  results TEXT NOT NULL,           -- JSON: the names of the files that the source wants
+  settledAt INTEGER,               -- when the source was told the run's end, or said that it is no longer slaim's; null: neither yet
+  UNIQUE (sourceId, runId)
+);
+CREATE INDEX IF NOT EXISTS source_runs_open ON source_runs(sourceId, id) WHERE settledAt IS NULL;
+CREATE INDEX IF NOT EXISTS source_runs_taken ON source_runs(sourceId, id, taskId) WHERE taskId IS NOT NULL;
 `;
 
 /**
@@ -412,6 +443,40 @@ export interface SlurmAccount {
   username: string;
   /** The Slurm account that their jobs are charged to; null: as the cluster has it. */
   account: string | null;
+}
+
+/** What slaim asks of a task source: work, more time for what it has, and to take what came of it. */
+export type SourceCall = "claim" | "renew" | "report";
+
+/** A service from which slaim fetches work for a user (see sources.ts). */
+export interface Source {
+  id: number;
+  user: string;
+  name: string;
+  /** The base address, without a slash at its end. */
+  url: string;
+  token: string;
+  /** Nothing new is taken from it. */
+  paused: boolean;
+  /** When it last answered a call as it should; null: never. */
+  contactAt: number | null;
+  /** Why the last call of a kind failed, for those that did. */
+  errors: Partial<Record<SourceCall, string>>;
+  createdAt: number;
+}
+
+/** A piece of work that a source gave slaim, and that is not settled between them yet. */
+export interface SourceRun {
+  id: number;
+  /** The source's name for it. */
+  runId: string;
+  /** Null for one that slaim refused, as `refusal` says. */
+  taskId: number | null;
+  refusal: string | null;
+  /** The names of the files that the source wants. */
+  results: string[];
+  /** The task's; null for a refused run. */
+  state: TaskState | null;
 }
 
 /** Such an account on one of the cluster's partitions. */
@@ -511,6 +576,8 @@ export interface JobSummary extends Omit<Job, "token"> {
   messages: number;
   /** The last of them is a question of the policy agent, and its owner can still answer. */
   awaitingReply: boolean;
+  /** The name of the task source that its tasks come from; null for a job that was submitted. */
+  source: string | null;
 }
 
 /** Tasks that were added to a job together. Their indices follow each other. */
@@ -1677,7 +1744,8 @@ export class Store {
       job.id, job.sessionId,
     )!;
     const awaitingReply = unfinished && question === 1;
-    return { ...rest, intent, state, taskCounts, taskResources: resourceRange(byState), coresInUse, waitingInSlurm, pendingOn, messages, awaitingReply };
+    const source = this.get<{ name: string }>("SELECT s.name FROM source_jobs j JOIN sources s ON s.id = j.sourceId WHERE j.jobId = ?", job.id)?.name ?? null;
+    return { ...rest, intent, state, taskCounts, taskResources: resourceRange(byState), coresInUse, waitingInSlurm, pendingOn, messages, awaitingReply, source };
   }
 
   getJobSummary(id: number): JobSummary | undefined {
@@ -1943,6 +2011,146 @@ export class Store {
       `SELECT ${SCHEDULED_COLUMNS.join(", ")} FROM tasks WHERE state = ? ORDER BY ${state === "running" ? "id" : "machine, queuePos"}`,
       state,
     );
+  }
+
+  // ---- task sources (see sources.ts)
+
+  private toSource = (r: Row): Source => ({ ...(r as unknown as Source), paused: !!r.paused, errors: JSON.parse(r.errors as string) });
+
+  addSource(s: Pick<Source, "user" | "name" | "url" | "token">): number {
+    return this.run(
+      "INSERT INTO sources (user, name, url, token, contactAt, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+      s.user, s.name, s.url, s.token, Date.now(),
+    ).id;
+  }
+
+  /** Of one user, or of all. */
+  listSources(user?: string): Source[] {
+    return this.all<Row>("SELECT * FROM sources WHERE ?1 IS NULL OR user = ?1 ORDER BY id", user ?? null).map(this.toSource);
+  }
+
+  getSource(id: number): Source | undefined {
+    const r = this.get<Row>("SELECT * FROM sources WHERE id = ?", id);
+    return r && this.toSource(r);
+  }
+
+  updateSource({ id, name, token, paused }: Pick<Source, "id" | "name" | "token" | "paused">): void {
+    this.run("UPDATE sources SET name = ?, token = ?, paused = ? WHERE id = ?", name, token, paused ? 1 : 0, id);
+  }
+
+  /** With what is kept of its jobs and runs; the jobs themselves stay. */
+  deleteSource(id: number): void {
+    this.run("DELETE FROM sources WHERE id = ?", id);
+  }
+
+  /** How a call to it went; `error` null: well. */
+  noteSourceCall(id: number, call: SourceCall, error: string | null): void {
+    if (error === null) this.run("UPDATE sources SET contactAt = ?, errors = json_remove(errors, '$.' || ?) WHERE id = ?", Date.now(), call, id);
+    else this.run("UPDATE sources SET errors = json_set(errors, '$.' || ?, ?) WHERE id = ?", call, error, id);
+  }
+
+  /** The job that takes a source's runs under this name, if there is one, and the SHA-256 of each file it has from there. */
+  sourceJob(sourceId: number, key: string): { jobId: number; files: Record<string, string> } | undefined {
+    const r = this.get<{ jobId: number; files: string }>(
+      "SELECT s.jobId, s.files FROM source_jobs s JOIN jobs j ON j.id = s.jobId WHERE s.sourceId = ? AND s.key = ? AND j.acceptsTasks = 1",
+      sourceId, key,
+    );
+    return r && { jobId: r.jobId, files: JSON.parse(r.files) };
+  }
+
+  addSourceJob(sourceId: number, key: string, jobId: number): void {
+    this.run("INSERT INTO source_jobs (jobId, sourceId, key, givenAt) VALUES (?, ?, ?, ?)", jobId, sourceId, key, Date.now());
+  }
+
+  addSourceFiles(jobId: number, files: Record<string, string>): void {
+    this.run("UPDATE source_jobs SET files = json_patch(files, ?) WHERE jobId = ?", JSON.stringify(files), jobId);
+  }
+
+  /** Whether a source gave the job, and vouches for its files. */
+  isSourceJob(jobId: number): boolean {
+    return !!this.get("SELECT 1 FROM source_jobs WHERE jobId = ?", jobId);
+  }
+
+  /** Jobs that still take a source's runs, though it has given none since `before` and all it gave are settled. */
+  idleSourceJobs(before: number): number[] {
+    return this.all<{ jobId: number }>(
+      `SELECT s.jobId FROM source_jobs s JOIN jobs j ON j.id = s.jobId WHERE j.acceptsTasks = 1 AND s.givenAt < ?
+         AND NOT EXISTS (SELECT 1 FROM source_runs r JOIN tasks t ON t.id = r.taskId WHERE r.sourceId = s.sourceId AND r.settledAt IS NULL AND t.jobId = s.jobId)`,
+      before,
+    ).map((r) => r.jobId);
+  }
+
+  /** The jobs that still take a source's runs. */
+  openSourceJobs(sourceId: number): number[] {
+    return this.all<{ jobId: number }>("SELECT s.jobId FROM source_jobs s JOIN jobs j ON j.id = s.jobId WHERE s.sourceId = ? AND j.acceptsTasks = 1", sourceId).map((r) => r.jobId);
+  }
+
+  /** Adds runs of a source to the job that takes them, one task for each. */
+  addSourceRuns(sourceId: number, jobId: number, runs: { runId: string; results: string[]; task: NewTask }[]): void {
+    this.transaction(() => {
+      // Which runs there are is known by their own names: the batch needs one only as every batch has one.
+      const added = this.appendTasks(jobId, randomUUID(), "", () => runs.map((r) => r.task));
+      if (added.outcome !== "added") throw new Error(`job ${jobId} takes no tasks`);
+      const { firstIndex } = added.batch;
+      // That they are queued goes without saying, but only so are they found by an index.
+      runs.forEach(({ runId, results }, i) =>
+        this.run(
+          "INSERT INTO source_runs (sourceId, runId, taskId, results) SELECT ?, ?, id, ? FROM tasks WHERE jobId = ? AND idx = ? AND state = 'queued'",
+          sourceId, runId, JSON.stringify(results), jobId, firstIndex + i,
+        ));
+      this.run("UPDATE source_jobs SET givenAt = ? WHERE jobId = ?", Date.now(), jobId);
+    });
+  }
+
+  addRefusedRun(sourceId: number, runId: string, refusal: string): void {
+    this.run("INSERT INTO source_runs (sourceId, runId, refusal, results) VALUES (?, ?, ?, '[]')", sourceId, runId, refusal);
+  }
+
+  /** Whether slaim was given this run before, whatever became of it. */
+  knowsSourceRun(sourceId: number, runId: string): boolean {
+    return !!this.get("SELECT 1 FROM source_runs WHERE sourceId = ? AND runId = ?", sourceId, runId);
+  }
+
+  /** The runs of a source that are not settled, the oldest first; with `ended` only those whose end it can be told. */
+  openSourceRuns(sourceId: number, { ended = false } = {}): SourceRun[] {
+    return this.all<Row>(
+      `SELECT r.id, r.runId, r.taskId, r.refusal, r.results, t.state FROM source_runs r LEFT JOIN tasks t ON t.id = r.taskId
+       WHERE r.sourceId = ? AND r.settledAt IS NULL ${ended ? `AND (r.taskId IS NULL OR t.state NOT IN ${LIVE})` : ""} ORDER BY r.id`,
+      sourceId,
+    ).map((r) => ({ ...(r as unknown as SourceRun), results: JSON.parse(r.results as string) }));
+  }
+
+  /** Whether a run is still to be reported: not if it was settled meanwhile, or its source removed. */
+  isOpenSourceRun(id: number): boolean {
+    return !!this.get("SELECT 1 FROM source_runs WHERE id = ? AND settledAt IS NULL", id);
+  }
+
+  /** The source was told the run's end, or it is no longer slaim's: nothing more is said of it. */
+  settleSourceRun(id: number): void {
+    this.run("UPDATE source_runs SET settledAt = ? WHERE id = ?", Date.now(), id);
+  }
+
+  /** How many tasks wait for a machine, whosever they are, without those that their owner holds back. */
+  countWaiting(): number {
+    return this.get<{ n: number }>(
+      `SELECT (SELECT count(*) FROM tasks WHERE state = 'pending')
+         + (SELECT total(q.n) FROM (SELECT jobId, count(*) AS n FROM tasks WHERE state = 'queued' GROUP BY jobId) q JOIN jobs j ON j.id = q.jobId WHERE j.held = 0) AS n`,
+    )!.n;
+  }
+
+  /** How many tasks ran to their end since then, on whatever machine. */
+  countFinishedSince(at: number): number {
+    return this.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE state IN ('succeeded', 'failed') AND finishedAt >= ?", at)!.n;
+  }
+
+  /** What one of a source's latest runs needs, on average; undefined before the first. */
+  usualNeedOf(sourceId: number): Pick<Resources, "cores" | "memoryMb" | "gpus"> | undefined {
+    const r = this.get<{ cores: number | null; memoryMb: number; gpus: number }>(
+      `SELECT avg(cores) AS cores, avg(memoryMb) AS memoryMb, avg(gpus) AS gpus FROM tasks
+       WHERE id IN (SELECT taskId FROM source_runs WHERE sourceId = ? AND taskId IS NOT NULL ORDER BY id DESC LIMIT 100)`,
+      sourceId,
+    )!;
+    return r.cores === null ? undefined : { ...r, cores: r.cores };
   }
 
   // ---- the machines' queues

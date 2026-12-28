@@ -33,7 +33,8 @@ export const partitionWorkDirSchema = z
  * ordinary words with it, and one that JSON writes differently would be missed
  * in encoded text. All of it can stand in an HTTP header.
  */
-const API_KEY = /^[!#-&(-[\]-~]{8,}$/;
+export const API_KEY = /^[!#-&(-[\]-~]{8,}$/;
+export const API_KEY_FORM = "at least 8 characters, all of them ASCII and none a space, a quote or a backslash";
 
 const modelName = z.string({ error: ({ input }) => (input === undefined ? "a model is required for this provider" : undefined) }).min(1);
 const price = z.number().nonnegative();
@@ -46,7 +47,7 @@ const keyed = {
   /** Never sent back to a client: see `modelView`. */
   apiKey: z
     .string({ error: ({ input }) => (input === undefined ? "an API key is needed, and again with every change of the provider or base URL" : undefined) })
-    .regex(API_KEY, "an API key has at least 8 characters, all of them ASCII and none a space, a quote or a backslash"),
+    .regex(API_KEY, `an API key has ${API_KEY_FORM}`),
 };
 /** Where a model for the policy agent is and how to reach it. */
 const modelSchema = z.discriminatedUnion("provider", [

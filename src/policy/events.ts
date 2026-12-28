@@ -1,4 +1,4 @@
-import type { ByAgent, QueueChange, Store } from "../db.ts";
+import type { ByAgent, QueueChange, Store, Task } from "../db.ts";
 import type { Redact } from "./redact.ts";
 
 /**
@@ -125,6 +125,15 @@ export function cancelJob(store: Store, emit: (event: PolicyEvent) => void, jobI
     const cancelled = store.cancelJob(jobId, by);
     for (const { machine, tasks } of cancelled) emit({ type: "tasks_finished", jobId, machine, succeeded: 0, failed: 0, cancelled: tasks });
     return cancelled;
+  });
+}
+
+/** Cancels one task and tells the agent, likewise. Returns the task as it was; undefined, with nothing changed, if it had finished. */
+export function cancelTask(store: Store, emit: (event: PolicyEvent) => void, taskId: number): Task | undefined {
+  return store.transaction(() => {
+    const before = store.cancelTask(taskId);
+    if (before) emit({ type: "tasks_finished", jobId: before.jobId, machine: before.state === "queued" ? null : before.machine, succeeded: 0, failed: 0, cancelled: 1 });
+    return before;
   });
 }
 

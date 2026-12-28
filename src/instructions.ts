@@ -512,6 +512,11 @@ What is different there:
 - \`GET /api/memory\`: declared and observed memory by job, program and
   declared memory. \`scheduledMb\` is the most that is booked now for one of
   these tasks, null if none runs or is in a machine's queue
+- \`GET /api/sources\`: your user's task sources, i.e. services from which slaim
+  fetches work by itself; \`errors\` says which of its calls fail and why.
+  ${url}/task-sources.md tells how to write such a service. To add one, use the
+  Account page or \`POST /api/sources\` with \`name\`, \`url\` and \`token\`, but only
+  if your user asks for that: whoever can put work into it runs programs as your user
 - \`GET /api/agent/runs\`
 - \`GET /api/tokens\`, \`DELETE /api/tokens/<id>\`
 `;

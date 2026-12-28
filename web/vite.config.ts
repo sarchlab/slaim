@@ -7,5 +7,5 @@ const head = "http://127.0.0.1:8420";
 
 export default defineConfig({
   plugins: [react()],
-  server: { proxy: { "/api": head, "/llms.txt": head, "/join.sh": head } },
+  server: { proxy: { "/api": head, "/llms.txt": head, "/task-sources.md": head, "/join.sh": head } },
 });

@@ -42,7 +42,7 @@ describe("the database's schema version", () => {
     store.sampleUsage([{ id: 1, ...use }], 1000);
     store.close();
     const old = new DatabaseSync(path);
-    old.exec("DROP TABLE machine_samples");
+    for (const table of ["machine_samples", "source_runs", "source_jobs", "sources"]) old.exec(`DROP TABLE ${table}`);
     old.close();
 
     const again = new Store(path);
@@ -51,6 +51,10 @@ describe("the database's schema version", () => {
     expect(again.machineHistory(0)).toEqual({ at: [], machines: {} });
     again.sampleUsage([{ id: 1, ...use }], 1_000_000);
     expect(again.machineHistory(0).machines.m1).toEqual({ usedCores: [2], scheduledMemoryMb: [500], load1: [1.5], memoryInUseMb: [800] });
+    again.upsertUser("alice", false);
+    const id = again.addSource({ user: "alice", name: "Pool", url: "https://example.com", token: "pool-token" });
+    expect(again.listSources()).toMatchObject([{ id, name: "Pool" }]);
+    expect(again.openSourceRuns(id)).toEqual([]);
     again.close();
     expect(versionOf(path)).toBe(SCHEMA_VERSION);
   });
