@@ -2328,9 +2328,11 @@ export class Store {
 
   /** Slurm's latest starts on a partition after `since`, the last one first. */
   slurmStarts(machine: string, since: number, limit: number): SlurmStart[] {
-    // Those that were handed over within the same five minutes, and started within the same five, count as one. Not all starts of a busy week are looked through.
+    // Those that were handed over within the same five minutes, and started within the same five, count as one.
+    // All that is said of them is of the one that waited the shortest: SQLite takes it from the row of min(), if that is the only one.
+    // Not all starts of a busy week are looked through.
     return this.all<SlurmStart>(
-      `SELECT min(e.at) AS at, e.jobId, count(*) AS tasks, t.cores, e.askedMinutes, min(e.expectedWaitMs) AS expectedWaitMs, min(e.waitedMs) AS waitedMs
+      `SELECT e.at, e.jobId, count(*) AS tasks, t.cores, e.askedMinutes, e.expectedWaitMs, min(e.waitedMs) AS waitedMs
        FROM (SELECT * FROM task_events WHERE machine = ? AND waitedMs IS NOT NULL AND at > ? ORDER BY at DESC LIMIT 1000) e JOIN tasks t ON t.id = e.taskId
        GROUP BY e.jobId, (e.at - e.waitedMs) / 300000, e.at / 300000, t.cores, e.askedMinutes ORDER BY at DESC LIMIT ?`,
       machine, since, limit,

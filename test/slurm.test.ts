@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { admits } from "../src/db.ts";
 import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
 import { snapshot } from "../src/policy/tools.ts";
@@ -1279,6 +1280,26 @@ describe("the policy agent", () => {
     expect((await c.api("admin", "DELETE", "/api/admin/machines/cluster")).status).toBe(200);
     await add(c, "cluster", "batch");
     expect(starts()).toBeUndefined();
+  });
+
+  it("sees of tasks that went together what the one that waited the shortest was expected to wait, also if that is not known", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    const { store } = c.slaim;
+    vi.setSystemTime(Math.ceil(Date.now() / (5 * MINUTE)) * 5 * MINUTE);
+    for (const [jobId, second] of [[1, 30 * MINUTE], [2, null]] as const) {
+      await c.api("alice", "POST", "/api/jobs", job(2));
+      store.enqueue({ machine: "cluster", jobId, count: 2, fit: admits(store.getMachine("cluster")!, store.getParams()) });
+      const ids = store.listTasks({ jobId, limit: 2 }).map((t) => t.id);
+      for (const [i, expectedWaitMs] of [10 * MINUTE, second].entries()) {
+        store.startTask(ids[i]!, true);
+        store.recordHandOver(ids[i]!, { askedMinutes: 60, expectedWaitMs });
+        vi.setSystemTime(Date.now() + 1000);
+      }
+      const at = Date.now();
+      for (const [i, id] of ids.entries()) store.recordSlurmStart(id, at + 500 * i);
+      expect(store.slurmStarts("cluster", 0, 10).find((s) => s.jobId === jobId)).toMatchObject({ at: at + 500, tasks: 2, waitedMs: 1500, expectedWaitMs: second });
+    }
   });
 
   it("can take back what waits in Slurm, which is told of it at once", async () => {
