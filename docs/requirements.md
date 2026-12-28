@@ -561,7 +561,8 @@ accounts there are personal.
   only if Slurm refused the task or the account did not take the key. If there is
   no answer, Slurm may have the task, now or later: it counts as running until
   slaim can ask. An attempt that is cancelled or given up while its submission
-  may still be on its way is marked first, and does not run when it gets there.
+  may still be on its way is marked, and does not run if it gets there later. It
+  counts as stopped once Slurm, asked again after that, still does not know it.
 - **Taking back** what waits in Slurm is for the agent to decide, e.g. if another
   machine is free sooner. The task goes back to the global queue, and its job is
   taken out of Slurm. That goes only for a task of which Slurm's last answer was that
@@ -601,6 +602,12 @@ accounts there are personal.
   every few minutes, through the account of any user. An answer that Slurm does
   not give is never taken for "no such job", and slaim overlooks no job because
   its partition is hidden or the account's environment has `squeue` show less.
+  How a task ended is in its files, which may take long to read where the shared
+  storage is slow. So an answer may leave tasks out for lack of time: what is known
+  of them stays, and the next one begins with a few of those that have waited
+  longest, so that each has its turn. Then come those whose jobs are over, before the
+  others, as they make room for new ones. That Slurm ended a task for its memory is
+  never left out: no file is needed for it.
 - While the login node cannot be reached, tasks handed to Slurm **count as
   running** and are not run again. A user about whose tasks slaim gets no answer
   has an account that does not work, so their pending tasks go back to the global
