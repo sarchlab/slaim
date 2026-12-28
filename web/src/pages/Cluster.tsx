@@ -117,6 +117,7 @@ function AttentionItem({ item, machines }: { item: Attention; machines: Machine[
     const seen = lost.flatMap((m) => m.lastSeen ?? []);
     const states = [...new Set(item.machines.map((m) => m.status))].join(" or ");
     title = `${plural(item.machines.length, "machine")} ${states}${seen.length ? ` since ${clock(Math.min(...seen))}` : ""}`;
+    const unreachable = (inSlurm: boolean) => down.filter((m) => m.status === "unreachable" && !!m.slurm === inSlurm).map((m) => m.name).join(", ");
     const downCores = down.reduce((n, m) => n + (m.cores ?? 0), 0);
     const gpus = down.reduce((n, m) => n + (m.gpus ?? 0), 0);
     detail = (
@@ -124,8 +125,8 @@ function AttentionItem({ item, machines }: { item: Attention; machines: Machine[
         {item.machines.map((m, i) => <span key={m.name}>{i ? ", " : ""}<Link href={machinePath(m.name)}>{m.name}</Link></span>).slice(0, 6)}
         {item.machines.length > 6 && ` and ${item.machines.length - 6} more`}.
         {downCores > 0 && ` ${cores(downCores)} cores${gpus ? ` and ${count(gpus)} GPUs` : ""} out of service.`}
-        {down.some((m) => m.status === "unreachable" && !m.slurm) && " Their running tasks are queued again for the policy agent to place; tasks in their queues wait there."}
-        {down.some((m) => m.status === "unreachable" && m.slurm) && " What was given to Slurm goes on there, and counts as running."}
+        {unreachable(false) && ` The running tasks of ${unreachable(false)} are queued again for the policy agent to place; tasks in the queues wait there.`}
+        {unreachable(true) && ` What was given to Slurm on ${unreachable(true)} goes on there, and counts as running.`}
         {unprobed[0] && ` The probe of ${unprobed[0].name} failed: ${unprobed[0].error}`}
       </>
     );

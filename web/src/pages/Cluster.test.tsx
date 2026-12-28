@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { ClusterSummary } from "../api/types.ts";
-import { partition } from "../test/machines.ts";
+import { machine, partition } from "../test/machines.ts";
 import { fakeFetch, renderApp } from "../test/render.tsx";
 import { UserColors } from "../components/marks.tsx";
 import { Cluster } from "./Cluster.tsx";
@@ -123,16 +123,17 @@ test("explains a long wait by what even the smallest waiting task needs", async 
   expect(await screen.findByText(/each needs 3 to 4 cores, 1\.0 GB; the most free on any machine is 2 cores\./)).toBeTruthy();
 });
 
-test("an unreachable partition's tasks are not said to be queued again, and those waiting in Slurm are counted", async () => {
+test("of unreachable machines it is said whose tasks are queued again, not those of partitions, and those waiting in Slurm are counted", async () => {
+  const names = ["cluster", "m1", "m2"];
   vi.stubGlobal("fetch", fakeFetch({
     "GET /api/cluster/summary": {
-      body: { ...summary, tasks: { ...summary.tasks, waitingInSlurm: 17 }, attention: [{ kind: "machines", machines: [{ name: "cluster", status: "unreachable", error: null, lastSeen: 1_800_000_000_000 }] }] },
+      body: { ...summary, tasks: { ...summary.tasks, waitingInSlurm: 17 }, attention: [{ kind: "machines", machines: names.map((name) => ({ name, status: "unreachable", error: null, lastSeen: 1_800_000_000_000 })) }] },
     },
     "GET /api/cluster/history?hours=24": { body: [] },
-    "GET /api/machines": { body: [partition({ status: "unreachable" })] },
+    "GET /api/machines": { body: [partition({ status: "unreachable" }), ...names.slice(1).map((name, i) => machine({ id: 10 + i, name, status: "unreachable" }))] },
   }));
   renderApp(<Cluster />, "/");
-  expect(await screen.findByText(/What was given to Slurm goes on there, and counts as running\./)).toBeTruthy();
-  expect(screen.queryByText(/queued again/)).toBeNull();
+  const detail = (await screen.findByText(/What was given to Slurm on cluster goes on there, and counts as running\./)).textContent;
+  expect(detail).toContain(" The running tasks of m1, m2 are queued again for the policy agent to place;");
   expect(screen.getByText("waiting in Slurm").textContent).toBe("17waiting in Slurm");
 });
