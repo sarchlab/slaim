@@ -90,7 +90,7 @@ describe("the database's schema version", () => {
     const fresh = { partition: "long", jumpHost: null, setup: null, sbatchArgs: null, size: null };
     /**
      * A database as version 13 left it: two machines and a third that was removed, a partition and one that was never
-     * probed, an open job with a finished, a running, a pending and a queued task and one that waits in Slurm, a run of
+     * probed, an open job with a finished, a running, a pending and a queued task, one that waits in Slurm and one that has run there, a run of
      * the agent, a sample of the machines' use, and these rows of `params`.
      */
     const version13 = (params: Record<string, unknown> = {}) => {
@@ -115,8 +115,12 @@ describe("the database's schema version", () => {
           (1, 1, './sim 1', 1, 200, 0, 0, NULL, './sim _', 'b', 'running', 'm1', NULL, 500, 70, 2000, 2000, NULL, 250),
           (1, 2, './sim 2', 1, 300, 0, 0, NULL, './sim _', 'c', 'pending', 'm1', 1, 600, NULL, NULL, NULL, NULL, 350),
           (1, 3, './sim 3', 1, 400, 0, 0, NULL, './sim _', 'd', 'queued', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
-          (1, 4, './sim 4', 3, 500, 0, 0, NULL, './sim _', 'e', 'running', 'cluster', 1, 700, NULL, 3000, NULL, NULL, 550);
-        INSERT INTO task_events (taskId, jobId, attempt, at, state, reason, machine, bookedMemoryMb) VALUES (2, 1, 0, 2000, 'running', 'started', 'm1', 250);
+          (1, 4, './sim 4', 3, 500, 0, 0, NULL, './sim _', 'e', 'running', 'cluster', 1, 700, NULL, 3000, NULL, NULL, 550),
+          (1, 5, './sim 5', 2, 500, 0, 0, NULL, './sim _', 'f', 'succeeded', 'cluster', NULL, 700, 90, 3000, 63000, 64000, 550);
+        UPDATE tasks SET attempt = 1, node = 'n7' WHERE id = 6;
+        INSERT INTO task_events (taskId, jobId, attempt, at, state, reason, machine, bookedMemoryMb) VALUES
+          (2, 1, 0, 2000, 'running', 'started', 'm1', 250), (5, 1, 0, 3000, 'running', 'started', 'cluster', 550),
+          (6, 1, 0, 2500, 'running', 'started', 'cluster', 550), (6, 1, 0, 2600, 'queued', 'process_gone', 'cluster', 550), (6, 1, 1, 3000, 'running', 'started', 'cluster', 550);
         INSERT INTO agent_runs (startedAt, finishedAt, attempt, provider, model, instructions, prompt, summary) VALUES (1, 3, 1, 'openai', 'some-model', 'i', 'p', 'Done.');
         INSERT INTO agent_steps (runId, step, at, text, toolCalls, inputTokens, outputTokens) VALUES (1, 1, 2, 'Done.', '[]', 100, 10);
         INSERT INTO usage_samples (at, running, waiting) VALUES (5000, 1, 2);
@@ -164,7 +168,7 @@ describe("the database's schema version", () => {
       });
       expect(store.getJobSummary(1)).toMatchObject({
         name: "sweep", intent: "soon, please", defaultResources: { cores: 1, memoryMb: 100 }, defaultEstimateMinutes: 5,
-        defaultInputs: { sim: "bin/sim" }, taskCounts: { succeeded: 1, running: 2, pending: 1, queued: 1 }, waitingInSlurm: 1,
+        defaultInputs: { sim: "bin/sim" }, taskCounts: { succeeded: 2, running: 2, pending: 1, queued: 1 }, waitingInSlurm: 1,
       });
       expect(store.listTasks({ jobId: 1, limit: 10 })).toMatchObject([
         { command: "./sim 0", state: "succeeded", peakMemoryMb: 90, finishedAt: 61000, estimateMinutes: 2.5, bookedMemoryMb: 150, inputs: {}, node: null },
@@ -172,8 +176,17 @@ describe("the database's schema version", () => {
         { command: "./sim 2", state: "pending", enqueuedAt: 600, bookedMemoryMb: 350, inputs: {} },
         { command: "./sim 3", state: "queued", bookedMemoryMb: null, inputs: {} },
         { command: "./sim 4", state: "running", placedAt: 3000, startedAt: null, bookedMemoryMb: 550, waitsInSlurm: true, node: null, slurmReason: null, slurmStartsAt: null },
+        { command: "./sim 5", state: "succeeded", node: "n7" },
       ]);
-      expect(store.taskHistory(2)).toMatchObject([{ state: "running", reason: "started", bookedMemoryMb: 250 }]);
+      const notRecorded = { askedMinutes: null, expectedWaitMs: null };
+      const history = (id: number) => store.taskHistory(id).map(({ reason, at, waitedMs, node }) => [reason, at, waitedMs, node]);
+      expect(store.taskHistory(2)).toMatchObject([{ state: "running", reason: "started", bookedMemoryMb: 250, waitedMs: null, ...notRecorded }]);
+      // Of an attempt that is over nobody knows whether Slurm had started it.
+      expect([history(5), history(6)]).toEqual([
+        [["handed_to_slurm", 3000, null, null]],
+        [["handed_to_slurm", 2500, null, null], ["process_gone", 2600, null, null], ["started", 63000, 60000, "n7"]],
+      ]);
+      expect(store.slurmStarts("cluster", 0, 10)).toEqual([{ at: 63000, jobId: 1, tasks: 1, cores: 2, waitedMs: 60000, ...notRecorded }]);
       // Until the partition is probed again, no one stumbles over what is not known of it.
       expect(machineUse(store).find((m) => m.id === 4)).toMatchObject({ usedCores: 3, partition: { waitingCores: 3, takenCores: null } });
       expect(snapshot(store).machines.find((m) => m.name === "cluster")).toMatchObject({
@@ -221,7 +234,7 @@ describe("the database's schema version", () => {
     it("is converted with what is still in its write-ahead log, as after a crash", () => {
       const { path, db } = version13();
       const store = new Store(path);
-      expect(store.countTasks({})).toBe(5);
+      expect(store.countTasks({})).toBe(6);
       store.close();
       db.close();
     });

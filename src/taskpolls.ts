@@ -91,8 +91,11 @@ export class TaskPolls {
   private record(machine: Machine, task: Running, status: TaskStatus): void {
     if (status.node) this.store.recordNode(task.id, status.node);
     if (status.state === "waiting") return this.store.recordSlurmWait(task.id, status.reason ?? null, status.startsAt ?? null);
+    // Of one that is over only Slurm can tell the start: it may have ended long before this poll.
+    const startedAt = status.state === "running" && status.ranMs != null ? Date.now() - status.ranMs : status.startedAt;
+    if (startedAt != null) this.store.recordSlurmStart(task.id, startedAt);
     if (status.state === "running") {
-      this.store.confirmTaskStart(task.id, status.ranMs ?? 0);
+      this.store.confirmTaskStart(task.id);
       const seen = Math.max(status.peakMemoryMb ?? 0, status.memoryMb ?? 0);
       if (seen > 0) this.store.recordTaskPeak(task.id, seen);
       return;

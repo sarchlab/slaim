@@ -485,10 +485,14 @@ What is different there:
 - \`GET /api/tasks?state=running\`: tasks across all jobs, newest first
 - \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
   first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
-  dequeued, machine_removed, too_large, access_lost, started, start_not_sent, start_failed,
-  low_memory, machine_lost, process_gone, time_limit, memory_limit, exited, input_missing,
-  cancelled), \`machine\`,
-  \`attempt\`, and what was known then of its memory and the machine's
+  dequeued, machine_removed, too_large, access_lost, started, handed_to_slurm,
+  start_not_sent, start_failed, low_memory, machine_lost, process_gone,
+  time_limit, memory_limit, exited, input_missing, cancelled), \`machine\`,
+  \`attempt\`, and what was known then of its memory and the machine's. On a
+  Slurm cluster a task is first \`handed_to_slurm\`, with \`askedMinutes\`, the
+  time asked for (null: no limit), and \`started\` once Slurm has started it,
+  with \`waitedMs\` and \`expectedWaitMs\`, how long it waited there and how long
+  that was expected to take
 - \`GET /api/agent/runs?job=<jobId>\`: the policy agent's runs that were woken
   by an event about the job or changed something about it, newest first;
   also \`?session=<id>\` and \`?user=<login>\`.

@@ -1,4 +1,4 @@
-import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type HandedOver, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target, TaskInput } from "./executor/types.ts";
 import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
@@ -73,6 +73,19 @@ function minutesFor(store: Store, task: Task, { size }: Partition): number | nul
 }
 
 /**
+ * What a task is handed to Slurm with. How long it will wait there is what Slurm
+ * said last of a small new task that asks for an hour or for the longest time,
+ * whichever is nearer to what this one asks for.
+ */
+function handOver(store: Store, task: Task, partition: Partition): HandedOver {
+  const askedMinutes = minutesFor(store, task, partition);
+  const { maxMinutes = null, hourStartsAt = null, longestStartsAt = null } = partition.size ?? {};
+  const nearHour = askedMinutes !== null && askedMinutes - 60 < (maxMinutes ?? Infinity) - askedMinutes;
+  const startsAt = nearHour ? hourStartsAt : longestStartsAt;
+  return { askedMinutes, expectedWaitMs: startsAt === null ? null : Math.max(0, startsAt - Date.now()) };
+}
+
+/**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
  * records that, brings their input files to their workers and starts them
  * there. A start that fails sends the task back to the global queue, as does
@@ -126,8 +139,10 @@ export class Dispatcher {
     const input = schedulerInput(this.store);
     this.returnTooLarge(input, machines);
     for (const p of schedule(input)) {
+      const machine = machines.get(p.machine)!;
+      const slurm = machine.slurm && handOver(this.store, this.store.getTask(p.taskId)!, machine.slurm);
       const started = this.store.transaction(() => {
-        if (!this.store.startTask(p.taskId)) return false;
+        if (!this.store.startTask(p.taskId, slurm)) return false;
         // The agent is told once, as the queue runs empty: it may leave it so.
         if (this.store.queueIsEmpty(p.machine) && this.store.hasQueuedTasks()) this.emit({ type: "queue_empty", machine: p.machine });
         return true;
@@ -135,7 +150,7 @@ export class Dispatcher {
       if (!started) continue;
       const task = this.store.getTask(p.taskId)!;
       const dir = runDir(this.store.getJob(task.jobId)!, task);
-      const done = this.start(task, machines.get(p.machine)!).finally(() => this.starting.delete(dir));
+      const done = this.start(task, machine, slurm).finally(() => this.starting.delete(dir));
       this.starting.set(dir, { machine: p.machine, done });
     }
   }
@@ -205,7 +220,7 @@ export class Dispatcher {
     }
   }
 
-  private async start(task: Task, machine: Machine): Promise<void> {
+  private async start(task: Task, machine: Machine, slurm: HandedOver | null): Promise<void> {
     const job = this.store.getJob(task.jobId)!;
     const dir = runDir(job, task);
     const os = machine.os ?? "";
@@ -268,7 +283,7 @@ export class Dispatcher {
           inputs,
           cores: task.cores,
           memoryMb: task.bookedMemoryMb!,
-          ...(machine.slurm && { minutes: minutesFor(this.store, task, machine.slurm) }),
+          ...(slurm && { minutes: slurm.askedMinutes }),
         },
         () => !this.paused && current() && takes() && hasRoom(),
       );

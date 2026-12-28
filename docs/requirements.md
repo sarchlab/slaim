@@ -116,8 +116,10 @@ Items under **Deferred** are agreed to be left out of the first version.
   which state, why (a fixed set of reasons), on which machine, in which run of
   the policy agent and with what reason of its own, how much memory was booked,
   what the task had used, how much was free on the machine and how many tasks
-  ran there. The policy agent is shown it before it places a task again, and
-  the website shows it with the task. Tasks from before have none.
+  ran there; on a Slurm cluster also when it was handed over, when Slurm started
+  it, and how long that took and was expected to take. The policy agent is shown
+  it before it places a task again, and the website shows it with the task. Tasks
+  from before have none.
 - Job states: `held` (by its owner, until they start it), `queued`,
   `pending`, `running`, `idle`, `succeeded`, `failed`, `cancelled`. A job's
   page and the API say in which machines' queues its pending tasks are.
@@ -563,7 +565,10 @@ accounts there are personal.
   no node is idle. And the **expected start** of a small new task, asked of Slurm
   without submitting one: of one that asks for an hour, and of one that asks for
   the longest time. It is usually too late, as others' tasks end before their time is
-  up, and is always shown as such ("by 14:20").
+  up, and is always shown as such ("by 14:20"). How far off it is, the agent
+  judges by the latest starts of slaim's own tasks there: about ten of the last week,
+  each with how long it waited and was expected to. slaim draws no conclusion from
+  them itself.
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does

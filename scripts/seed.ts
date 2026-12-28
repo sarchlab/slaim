@@ -590,13 +590,15 @@ export function seed(store: Store, now = Date.now()): Seeded {
       };
       /** Hands a task to Slurm, which starts it on a node after a while (or has it wait still). */
       const submit = (t: Task, machine: string, hoursAgo: number, node: string | null) => {
+        const large = machine === "slurm-bigmem";
         at(now - hoursAgo * HOUR, () => {
           enqueue(t.jobId, t, machine);
-          store.startTask(t.id);
+          store.startTask(t.id, large ? { askedMinutes: 7 * 1440, expectedWaitMs: 14 * HOUR } : { askedMinutes: 360, expectedWaitMs: hoursAgo > 2 ? 6 * HOUR : 0 });
         });
-        if (node === null) return store.recordSlurmWait(t.id, "Priority", machine === "slurm-bigmem" ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR);
-        at(now - (hoursAgo - 0.1) * HOUR, () => store.confirmTaskStart(t.id));
+        if (node === null) return store.recordSlurmWait(t.id, "Priority", large ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR);
         store.recordNode(t.id, node);
+        const waited = large ? 1.4 * HOUR : (4 + (t.idx % 4) * 7) * MINUTE;
+        at(now - hoursAgo * HOUR + waited, () => store.recordSlurmStart(t.id, Date.now()));
         store.recordTaskPeak(t.id, t.memoryMb * r.log(0.3, 0.9));
       };
       const mesh = slurmJob("syifan", "mesh-study", (i) => `./solve --mesh meshes/m${i}.msh --order 3`, 90, { cores: 4, memoryMb: 16_000, gpus: 0, diskMb: 0 }, 9);

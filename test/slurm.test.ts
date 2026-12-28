@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
+import { snapshot } from "../src/policy/tools.ts";
 import { dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
 
@@ -562,6 +563,44 @@ describe("tasks on a partition", () => {
     expect(await task(c, 1)).toMatchObject({ state: "running", waitsInSlurm: false, ...none });
   });
 
+  it("keep in their history when Slurm started them, how long they waited there, and how long that was expected to take", async () => {
+    const now = Date.now();
+    const c = await withPartition({ hourStartsAt: now + 30 * MINUTE, longestStartsAt: now + 360 * MINUTE });
+    await connect(c, "alice");
+    const tasks = [{ estimateMinutes: 5 }, { estimateMinutes: 400 }, {}, {}, {}, {}].map((t, i) => ({ command: `./sim ${i}`, ...t }));
+    await c.api("alice", "POST", "/api/jobs", { ...job(0), tasks });
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const status = (id: number) => c.executor.task(dir(`${id}-0`))!.status;
+    vi.setSystemTime(now + 21 * MINUTE);
+    c.executor.run(dir("1-0"), "node7", 50_000);
+    c.executor.run(dir("2-0"), "node7", 50_000);
+    // These were over before anybody looked. Of the second Slurm has forgotten when it started it.
+    for (const id of [3, 4]) c.executor.finish(dir(`${id}-0`), 0);
+    Object.assign(status(3), { node: "node8", ranMs: MINUTE, startedAt: now + 5 * MINUTE });
+    status(4).ranMs = MINUTE;
+    // By the clock of the cluster this one started before it was handed over.
+    Object.assign(status(5), { state: "gone", ranMs: 22 * MINUTE, startedAt: now - 1000 });
+    await c.tick();
+    await pass(c, MINUTE);
+
+    const history = async (id: number) => (await c.api("alice", "GET", `/api/tasks/${id}/history`)).body.slice(2);
+    const asked = (askedMinutes: number, minutes: number) => ({ state: "running", machine: "cluster", askedMinutes, expectedWaitMs: minutes * MINUTE });
+    expect(await history(1)).toMatchObject([
+      { reason: "handed_to_slurm", at: now, ...asked(60, 30), waitedMs: null, node: null },
+      { reason: "started", at: now + 21 * MINUTE - 50_000, ...asked(60, 30), waitedMs: 21 * MINUTE - 50_000, node: "node7" },
+    ]);
+    expect((await task(c, 1)).startedAt).toBe(now + 21 * MINUTE - 50_000);
+    // It asks for more than half of a day, so for the longest time rather than for an hour.
+    expect((await history(2)).at(-1)).toMatchObject({ reason: "started", ...asked(1200, 360) });
+    expect(await history(3)).toMatchObject([
+      { reason: "handed_to_slurm", ...asked(1440, 360) }, { reason: "started", at: now + 5 * MINUTE, waitedMs: 5 * MINUTE, node: "node8" }, { reason: "exited", ranMs: MINUTE },
+    ]);
+    expect((await history(4)).map((e: any) => e.reason)).toEqual(["handed_to_slurm", "exited"]);
+    expect(await history(5)).toMatchObject([{ reason: "handed_to_slurm" }, { reason: "started", at: now, waitedMs: 0 }, { reason: "process_gone" }]);
+    expect((await history(6)).map((e: any) => e.reason)).toEqual(["handed_to_slurm"]);
+  });
+
   it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {
     const c = await withPartition();
     await connect(c, "alice");
@@ -605,7 +644,7 @@ describe("tasks on a partition", () => {
     expect(store.dequeue({ machine, count: 3, waitingInSlurm: true })).toEqual([{ machine, jobId: 2, tasks: 2 }, { machine, jobId: 1, tasks: 1 }]);
     expect(await where()).toEqual(["running", "queued", "running", "running", "queued", "queued"]);
     expect(await task(c, 2)).toMatchObject({ machine: null, attempt: 1, placedAt: null, waitsInSlurm: false });
-    expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "started", "dequeued"]);
+    expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "handed_to_slurm", "dequeued"]);
     expect(store.dequeue({ machine })).toEqual([]);
     expect(store.dequeue({ jobId: 2, waitingInSlurm: true })).toEqual([{ machine, jobId: 2, tasks: 1 }]); // not the one that runs
     // Slurm has started this one, which slaim cannot know yet.
@@ -688,7 +727,7 @@ describe("tasks on a partition", () => {
     await c.slaim.dispatcher.settled();
     await c.slaim.monitor.settled();
     c.login.slurm.refuses = null;
-    expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "started", "start_failed"]);
+    expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "handed_to_slurm", "start_failed"]);
     expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "access_lost"]);
     expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: expect.stringContaining("starting task 1 failed: sbatch: error: Invalid account") });
     expect(await machine(c)).toMatchObject({ status: "ready", error: null, inSlurm: { accounts: { connected: 2, working: 1 } } });
@@ -977,6 +1016,65 @@ describe("the policy agent", () => {
     expect(ofMachine.running).toMatchObject([{
       jobId: 1, tasks: 5, waitingInSlurm: [{ slurmReason: "Priority", tasks: 2, expectedWaitMinutes: 60 }, { slurmReason: "Resources", tasks: 1 }, { tasks: 1 }],
     }]);
+  });
+
+  it("sees with each partition how long the latest tasks waited there and were expected to, those that went together as one", async () => {
+    const c = await withPartition({}, { capCores: 400 });
+    await connect(c, "alice");
+    const size = c.login.slurm.partitions.get("batch")!;
+    const starts = () => snapshot(c.slaim.store).machines[0]!.slurm!.latestStarts;
+    expect(snapshot(c.slaim.store).machines[0]!.slurm).not.toHaveProperty("latestStarts");
+    let last = 0;
+    /** A job of so many tasks is handed over, and Slurm starts them after so many minutes. */
+    const go = async (minutes: number[], more = {}) => {
+      const { id } = (await c.api("alice", "POST", "/api/jobs", job(minutes.length, more))).body;
+      c.enqueue(id, "cluster");
+      await c.tick();
+      const first = last + 1;
+      last += minutes.length;
+      for (let i = 1; i <= Math.max(...minutes); i++) {
+        for (const [k, m] of minutes.entries()) if (m === i) c.executor.run(dir(`${first + k}-0`, id), "node7");
+        await pass(c, MINUTE);
+      }
+      return id;
+    };
+    const first = await go([2, 2, 2, 20], { resources: { cores: 2.5, memoryMb: 100 }, estimateMinutes: 30 });
+    size.hourStartsAt = Date.now() + 95 * MINUTE;
+    await pass(c, 5 * MINUTE); // it is probed again
+    const second = await go([1], { estimateMinutes: 30 });
+    expect(starts()).toMatchObject([
+      { jobId: second, tasks: 1, cores: 1, askedMinutes: 90, waitedMinutes: 1, expectedWaitMinutes: 90 },
+      { jobId: first, tasks: 1, cores: 2.5, askedMinutes: 90, waitedMinutes: 20 },
+      { jobId: first, tasks: 3, cores: 2.5, askedMinutes: 90, waitedMinutes: 2 },
+    ]);
+    expect(starts()![1]).not.toHaveProperty("expectedWaitMinutes"); // Slurm had not said
+    expect(starts()![0]!.at).toBe(new Date().toISOString());
+
+    // Handed over one after the other, and started together.
+    const { id } = (await c.api("alice", "POST", "/api/jobs", job(2))).body;
+    for (let i = 0; i < 2; i++) {
+      c.enqueue(id, "cluster", 1);
+      await pass(c, 10 * MINUTE);
+    }
+    for (const t of [last + 1, last + 2]) c.executor.run(dir(`${t}-0`, id), "node7");
+    await pass(c, MINUTE);
+    expect(starts()!.slice(0, 2).map((s) => [s.jobId, s.tasks, s.waitedMinutes]).sort()).toEqual([[id, 1, 11], [id, 1, 21]]);
+    last += 2;
+
+    for (let i = 0; i < 7; i++) await go([1]);
+    expect(starts()).toHaveLength(10);
+    expect(starts()!.at(-1)).toMatchObject({ jobId: second });
+    // After a week they tell nothing any more, nor to another partition of that name.
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * MINUTE);
+    expect(starts()).toBeUndefined();
+    await go([1]);
+    expect(starts()).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 1000);
+    for (const t of c.slaim.store.runningTasks("cluster")) c.slaim.store.finishTask(t.id, 0);
+    await c.api("admin", "POST", "/api/admin/machines/cluster/drain");
+    expect((await c.api("admin", "DELETE", "/api/admin/machines/cluster")).status).toBe(200);
+    await add(c, "cluster", "batch");
+    expect(starts()).toBeUndefined();
   });
 
   it("can take back what waits in Slurm, which is told of it at once", async () => {

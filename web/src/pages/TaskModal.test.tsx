@@ -85,7 +85,8 @@ test("the files of a task are not asked for while its start is under way: there 
 
 const entry = (id: number, change: Partial<TaskEvent>): TaskEvent => ({
   id, taskId: 7, jobId: 1, attempt: 0, at: id, state: "queued", reason: "submitted", machine: null, runId: null, agentReason: null, bookedMemoryMb: null, memoryMb: null,
-  peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null, ...change,
+  peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null,
+  node: null, askedMinutes: null, expectedWaitMs: null, waitedMs: null, ...change,
 });
 const withHistory = (history: TaskEvent[]) => {
   const answers: Record<string, unknown> = { "/api/tasks/7": task({ bookedMemoryMb: 4096 }), "/api/tasks/7/history": history };
@@ -129,6 +130,25 @@ test("the history of an unfinished task is looked at again, also if the task its
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a task on a Slurm cluster has been handed over, and then waited until Slurm started it", async () => {
+  const [cluster, hour] = [{ state: "running", machine: "cluster" } as const, 3_600_000];
+  withHistory([
+    entry(1, {}),
+    entry(2, { ...cluster, reason: "handed_to_slurm", askedMinutes: 180, expectedWaitMs: 6 * hour }),
+    entry(3, { ...cluster, reason: "started", node: "node7", askedMinutes: 180, expectedWaitMs: 6 * hour, waitedMs: 22 * 60_000 }),
+    entry(4, { ...cluster, reason: "started", node: "node8", expectedWaitMs: 0, waitedMs: 12_000 }),
+    // From before it was recorded what was expected, and with a node that is not known.
+    entry(5, { ...cluster, reason: "started", waitedMs: 2 * hour }),
+  ]);
+  await screen.findByText("Handed to Slurm on cluster");
+  expect(screen.getAllByRole("listitem").slice(1).map((li) => [...li.children].slice(1).map((p) => p.textContent))).toEqual([
+    ["Handed to Slurm on cluster", "asked for 3 h"],
+    ["Slurm started it on node7, after 22 min (expected: up to 6 h)"],
+    ["Slurm started it on node8, after 12 s (expected: at once)"],
+    ["Slurm started it on cluster, after 2 h"],
+  ]);
 });
 
 test("a task from before its history was kept says so", async () => {

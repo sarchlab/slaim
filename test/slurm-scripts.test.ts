@@ -479,11 +479,12 @@ describe("what Slurm says of a task that waits", () => {
       c.target.slurm!.setup += `; export TZ=${zone}`;
       const later = new Date(Math.floor(Date.now() / 60_000 + 90) * 60_000);
       const odd = "ReqNodeNotAvail, UnavailableNodes:n[1-3] (100% $HOME \\n | `x` * 'y')";
-      c.queue([attempt, "PENDING", "0:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T"), odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", "2026-01-01T00:00:00"]);
+      c.queue([attempt, "PENDING", "0:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T"), odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T")]);
       const { tasks } = await c.poll([attempt, other, "third"]);
       expect(tasks.get(attempt)).toMatchObject({ state: "waiting", reason: odd, startsAt: later.getTime() });
       expect(tasks.get(other)).toMatchObject({ state: "waiting", reason: null, startsAt: null });
-      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000 });
+      // Of one that has started it is when.
+      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000, startedAt: later.getTime() });
     }
   });
 });
@@ -494,6 +495,12 @@ describe("what Slurm's answer means", () => {
 
   it.each(["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD"])("%s: the task waits", (state) => {
     expect(says(state, { ran: "0:00", node: "-" })).toMatchObject({ state: "waiting", node: null, ranMs: null });
+  });
+  it("tells the start of a job that is over, but not of one that never started, whatever time Slurm gives for that", () => {
+    const over = (line: string) =>
+      parsePoll(`task ${attempt} ${line}\nstarts ${attempt} 2026-01-01T10:00:00 None\nclock 2026-01-01T11:00:00\ndone`, Date.UTC(2026, 0, 1, 11)).tasks.get(attempt);
+    expect(over("COMPLETED 10:00 0 node7 - -")).toMatchObject({ state: "exited", startedAt: Date.UTC(2026, 0, 1, 10) });
+    expect(over("CANCELLED 0:00 - - - yes")).toMatchObject({ state: "gone", startedAt: null });
   });
   it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
     expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });

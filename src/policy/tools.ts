@@ -105,10 +105,16 @@ const slurmWait = ({ waitsInSlurm, slurmReason, slurmStartsAt }: Task) =>
   !waitsInSlurm ? {} : { waitsInSlurm, ...(slurmReason && { slurmReason }), ...(slurmStartsAt && { expectedWaitMinutes: minutesUntil(slurmStartsAt) }) };
 
 /** One entry of a task's history, without what is not known of it or does not apply. */
-const historyEntry = ({ id: _, taskId: _task, jobId: _job, at, ranMs, ...e }: TaskEvent) => ({
+const historyEntry = ({ id: _, taskId: _task, jobId: _job, at, ranMs, expectedWaitMs, waitedMs, ...e }: TaskEvent) => ({
   at: iso(at),
   ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null).map(([k, v]) => [k, k.endsWith("Mb") ? Math.round(v as number) : v])),
   ...(ranMs === null ? {} : { ranMinutes: minutes(ranMs) }),
+  ...waitedInSlurm({ expectedWaitMs, waitedMs }),
+});
+/** How long a task waited in Slurm and was expected to, as far as that is known. */
+const waitedInSlurm = ({ expectedWaitMs, waitedMs }: Pick<TaskEvent, "expectedWaitMs" | "waitedMs">) => ({
+  ...(waitedMs === null ? {} : { waitedMinutes: minutes(waitedMs) }),
+  ...(expectedWaitMs === null ? {} : { expectedWaitMinutes: minutes(expectedWaitMs) }),
 });
 
 /** The state shows this many of the tasks that were sent back, and of each this many entries of its history, the last ones; it counts the rest. */
@@ -226,10 +232,15 @@ const size = (store: Store, m: Machine) => {
 const largestTask = (store: Store, partition: Machine) =>
   admits(partition, store.getParams()).map(({ cores, memoryMb }) => ({ cores, memoryMb: Math.floor(memoryMb) }));
 
+/** The state shows this many of Slurm's latest starts of slaim's tasks on each partition. */
+const SLURM_STARTS = 10;
+
 /** What there is to know of a machine at this moment besides what tasks hold: of a partition, what Slurm says of it and who can use it; of the others, what was measured. */
 function conditions(store: Store, m: Machine) {
   if (!m.slurm) return { measuredLoad: m.load1, measuredFreeMemoryMb: mb(m.freeMemoryMb) };
   const said = m.slurm.size;
+  // Another partition may have had the name before.
+  const starts = store.slurmStarts(m.name, Math.max(m.createdAt, Date.now() - 7 * 86_400_000), SLURM_STARTS);
   return {
     slurm: {
       ...(said && {
@@ -240,6 +251,9 @@ function conditions(store: Store, m: Machine) {
       }),
       waitingInSlurm: store.runningTasks(m.name).filter((t) => t.waitsInSlurm).length,
       users: store.slurmAccess(m).filter(accessWorks).map((a) => a.user),
+      ...(starts.length && {
+        latestStarts: starts.map(({ at, jobId, tasks, cores, askedMinutes, ...waited }) => ({ at: iso(at), jobId, tasks, cores, ...(askedMinutes !== null && { askedMinutes }), ...waitedInSlurm(waited) })),
+      }),
     },
   };
 }
@@ -591,7 +605,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       },
     }),
     query_task: tool({
-      description: "One task with all that happened to it, oldest first: when it was put in which queue with how much memory booked, when it started, and when and why it left a machine, with its memory and the machine's at that moment. Tasks from before this was recorded have no history, or not its beginning.",
+      description: "One task with all that happened to it, oldest first: when it was put in which queue with how much memory booked, when it started (on a partition also when it was handed to Slurm, and how long it waited there), and when and why it left a machine, with its memory and the machine's at that moment. Tasks from before this was recorded have no history, or not its beginning.",
       inputSchema: z.object({ taskId: z.number().int() }),
       execute: async ({ taskId }) => {
         const t = store.getTask(taskId);

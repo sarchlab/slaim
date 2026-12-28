@@ -267,7 +267,9 @@ must be reached in the same way.
 - A task is handed to Slurm with `sbatch`: one node, its cores rounded up, the
   memory that the policy agent booked, and a time limit.
   The task's page shows that it waits in Slurm, why, and by when Slurm expects to
-  start it, and then the node it runs on.
+  start it, and then the node it runs on. Its history keeps how long it waited
+  there, and how long that was expected to take; the policy agent is shown the latest
+  of these waits on each partition.
 - The time limit is three times as long as the task can be expected to take (see
   "How much work a machine has" below), but at least an hour and at most the
   partition's longest run time. The less a task asks for, the sooner Slurm may
@@ -587,11 +589,12 @@ The data directory holds:
 
 This version of slaim keeps its database in schema version 14. It converts a
 `slaim.db` of version 13, the one before, when it starts: in place, all of it or
-nothing. Version 14 keeps how many cores of a Slurm partition are taken in place of its idle
-nodes, whose history is gone. Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
-the data directory first, with the head stopped, if you may want to go back. A
-database of any other version is refused and left as it is: start with a new
-data directory.
+nothing. Version 14 keeps how many cores of a Slurm partition are taken in place
+of its idle nodes, whose history is gone, and tells in a task's history when Slurm
+started it. Everything else stays as it was. The slaim that wrote it cannot open
+the file any more after that, so copy the data directory first, with the head
+stopped, if you may want to go back. A database of any other version is refused
+and left as it is: start with a new data directory.
 
 ### Admin console
 

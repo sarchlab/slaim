@@ -274,7 +274,7 @@ export interface Task extends Resources {
 
 /** Why a task's state changed. */
 export type TaskEventReason =
-  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "access_lost" | "started" | "start_not_sent"
+  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "access_lost" | "started" | "handed_to_slurm" | "start_not_sent"
   | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "time_limit" | "memory_limit" | "exited" | "input_missing" | "cancelled";
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
@@ -303,6 +303,13 @@ export interface TaskEvent {
   runningTasks: number | null;
   ranMs: number | null;
   exitCode: number | null;
+  /** On a partition of a Slurm cluster: the node on which it runs or ran, once that is known. */
+  node: string | null;
+  /** When it was handed to Slurm, and again when Slurm started it: the time that was asked for (null also for no limit), and how long a task like it was expected to wait there. */
+  askedMinutes: number | null;
+  expectedWaitMs: number | null;
+  /** When Slurm started it: how long it did wait. */
+  waitedMs: number | null;
 }
 
 /** The groups the job list offers as filters, with how many jobs each holds. */

@@ -107,9 +107,10 @@ export type TaskStatus = (
   | { state: "gone"; why?: GoneReason | undefined }
 ) & {
   peakMemoryMb: number | null;
-  /** Only on a partition: the node it runs or ran on, and for how long, as far as that is known. */
+  /** Only on a partition: the node it runs or ran on, for how long, and when Slurm started it, as far as that is known. */
   node?: string | null;
   ranMs?: number | null;
+  startedAt?: number | null;
 };
 
 /** Its time was up, it used more memory than Slurm was asked for, or its node has not found its directory. */

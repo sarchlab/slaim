@@ -284,6 +284,10 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const tasks = [await start("alice", "batch", "sleep 324"), await start("alice", "batch", "sleep 324", { estimateMinutes: 70 })];
     for (const id of tasks) await waitFor(id, runs);
     expect(await onHead("squeue --noheader --format=%l --sort=i")).toBe("1-00:00:00\n3:30:00");
+    const [handedOver, started] = (await api("alice", "GET", `/api/tasks/${tasks[1]}/history`)).body.slice(-2);
+    expect(handedOver).toMatchObject({ reason: "handed_to_slurm", askedMinutes: 210, node: null });
+    expect(started).toMatchObject({ reason: "started", askedMinutes: 210, node: "head", waitedMs: started.at - handedOver.at });
+    expect(started.waitedMs).toBeLessThan(30_000);
     for (const id of tasks) await api("alice", "POST", `/api/jobs/${(await api("alice", "GET", `/api/tasks/${id}`)).body.jobId}/cancel`);
     await vi.waitFor(async () => expect(await onHead("squeue --noheader")).toBe(""), { timeout: 20_000, interval: 500 });
   });
