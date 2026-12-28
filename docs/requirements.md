@@ -150,9 +150,10 @@ outputs stay where they are written.
     differ only in upper and lower case, which macOS does not tell apart.
   - Before a task starts, the head sends the files that the worker lacks, over
     the SSH connection that it has to it anyway. The worker keeps them in
-    `~/<work directory>/cache/`, by content: a file goes to a worker once,
+    `<work directory>/cache/`, by content: a file goes to a worker once,
     whatever job or path it comes from, and never twice at the same time. The
-    start gives the task copies of its own, which are executable.
+    start gives the task copies of its own, which are executable. (The work
+    directory is `~/slaim` by default; see also "Slurm clusters".)
   - A file is in the cache whole or not at all. A transfer that breaks is
     tried again a few times; then the start has failed, as if its command could
     not be sent. While files travel the task counts as running and holds what is
@@ -171,7 +172,7 @@ outputs stay where they are written.
     it needs: from the head with a per-job token (`curl "$SLAIM_URL/..."`), or
     from elsewhere (git clone, any URL).
 - **Outputs** stay on the worker in the task's directory,
-  `~/<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
+  `<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
   for a task's files through the API, the head reads them from the worker
   over SSH and streams them back. The head keeps no copy of them, except the
   text preview of the end of `stderr` described above, which it stores for

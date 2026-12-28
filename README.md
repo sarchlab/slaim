@@ -641,20 +641,21 @@ an admin's word.
 
 ## How tasks run
 
+All that slaim keeps on a machine is in its work directory. That is `slaim` by
+default, in the home of the account that the tasks run under; a partition of a Slurm
+cluster may have it outside of the homes.
 Each task runs as `sh` in its own directory on a worker,
-`~/<workDir>/users/<user>/jobs/<job>/<task>-<attempt>/` (`<workDir>` is the
-machine's work directory, `slaim` by default), with `stdout` and `stderr`
-captured there.
+`<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`, with `stdout` and
+`stderr` captured there.
 The input files that a task names (`inputs`) are put there first. The head sends
-them over SSH to the machine's cache, `~/<workDir>/cache/`, where they are kept
+them over SSH to the machine's cache, `<work directory>/cache/`, where they are kept
 by their content, so that each goes to a machine once; every task gets a copy.
 When a new file comes, those that no task has used for 14 days are deleted.
 A cancelled task gets SIGTERM with the next poll of its machine, which takes
 new tasks only after that. A process that ignores it is killed 5 s later, and
 may overlap with its replacement until then.
-On a Slurm cluster the directory is in the account of the task's owner, in the
-home or where the partition's work directory is, its job in Slurm is named after it,
-and `scancel` ends it.
+On a Slurm cluster a task runs under the account of its owner, its job in Slurm is
+named after its directory, and `scancel` ends it.
 A small wrapper records the exit code and samples the memory of the task's
 process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
 limits are not enforced, except by Slurm on clusters set up for it; the measured
