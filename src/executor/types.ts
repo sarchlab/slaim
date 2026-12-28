@@ -90,9 +90,10 @@ export interface TaskSpec {
   env: Record<string, string>;
   /** Copied from the worker's cache, where they must be, before the command runs (default: none). */
   inputs?: TaskInput[];
-  /** What Slurm is asked for on a partition, and holds the task to (default: what it gives if not asked). */
+  /** What Slurm is asked for on a partition, and holds the task to (default: what it gives if not asked); of the time, null is for no limit. */
   cores?: number;
   memoryMb?: number;
+  minutes?: number | null;
 }
 
 export type TaskStatus = (
@@ -111,7 +112,7 @@ export type TaskStatus = (
   ranMs?: number | null;
 };
 
-/** It ran for as long as a job may, it used more memory than Slurm was asked for, or its node has not found its directory. */
+/** Its time was up, it used more memory than Slurm was asked for, or its node has not found its directory. */
 export type GoneReason = "time_limit" | "memory_limit" | "directory_not_seen";
 
 export interface PollResult {

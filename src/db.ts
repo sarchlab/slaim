@@ -46,7 +46,7 @@ export const TASK_EVENT_REASONS = [
   "start_not_sent",
   /** Back in the global queue after an attempt: it could not be started, it was stopped as the machine ran short of memory, its machine stopped answering, or its process vanished. */
   "start_failed", "low_memory", "machine_lost", "process_gone",
-  /** The same: Slurm ended it, for running as long as a job may there, or for using more memory than was booked for it. */
+  /** The same: Slurm ended it, as its time was up, or for using more memory than was booked for it. */
   "time_limit", "memory_limit",
   "exited",
   /** Failed without having run: an input file it names was not uploaded. */
@@ -508,7 +508,7 @@ export interface Task extends Resources {
   idx: number;
   command: string;
   env: Record<string, string>;
-  /** How long it takes, as its owner expects; null if they did not say. It limits nothing. */
+  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long; elsewhere it limits nothing. */
   estimateMinutes: number | null;
   /**
    * The files that slaim puts in its directory before it starts: by their
@@ -1778,6 +1778,11 @@ export class Store {
     return this.all<TaskEvent>("SELECT * FROM task_events WHERE taskId = ? ORDER BY id DESC LIMIT ?", taskId, latest).reverse();
   }
 
+  /** Whether Slurm has ended an attempt of the task as its time was up. */
+  ranIntoTimeLimit(taskId: number): boolean {
+    return !!this.get("SELECT 1 FROM task_events WHERE taskId = ? AND reason = 'time_limit' LIMIT 1", taskId);
+  }
+
   countTaskEvents(taskId: number): number {
     return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE taskId = ?", taskId)!.n;
   }
@@ -1959,6 +1964,11 @@ export class Store {
    */
   expectedDurations(): Map<number, number | null> {
     return this.expected("state IN ('pending', 'running')");
+  }
+
+  /** The same of one task. */
+  expectedDuration(taskId: number): number | null {
+    return this.expected("id = ?", taskId).get(taskId) ?? null;
   }
 
   /**

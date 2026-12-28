@@ -22,7 +22,7 @@ export type PolicyEvent =
   | { type: "tasks_queued"; jobId: number; tasks: number }
   // Tasks ended: on a machine, or in the global queue (`machine` null: cancelled before they were put in a machine's queue).
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
-  // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended at their time limit: they are queued again.
+  // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended as their time was up: they are queued again.
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   // Tasks the dispatcher had begun to start on a machine that stopped taking tasks (drained or in error) before the start was sent: they wait in its queue again, at their places.
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }

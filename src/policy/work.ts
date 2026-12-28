@@ -10,8 +10,8 @@ export interface Work {
   tasksWithoutEstimate: number;
 }
 
-/** Minutes as the agent is shown them: three digits, also for tasks of a few seconds. */
-export const minutes = (ms: number): number => Number((ms / 60_000).toPrecision(3));
+/** Minutes as the agent is shown them: whole ones, but with three digits where it is less than 100, also for tasks of a few seconds. */
+export const minutes = (ms: number): number => (ms >= 6_000_000 ? Math.round(ms / 60_000) : Number((ms / 60_000).toPrecision(3)));
 
 /**
  * How much work each machine has. A task's share of a resource is how long it

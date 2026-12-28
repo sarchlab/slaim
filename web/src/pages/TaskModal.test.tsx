@@ -155,7 +155,7 @@ test("a task on a Slurm cluster says that it waits there, then on which node it 
   expect(await screen.findByText("waits in Slurm")).toBeTruthy();
   expect(screen.queryByText("Node")).toBeNull();
   const [time, memory, access] = await screen.findAllByRole("listitem");
-  expect(time!.textContent).toContain("Ended by Slurm on cluster, as it ran for as long as a job may there; back in the global queue");
+  expect(time!.textContent).toContain("Ended by Slurm on cluster, as its time was up; back in the global queue");
   expect(memory!.textContent).toContain("Ended by Slurm on cluster, as it used more memory than was booked for it; back in the global queue");
   expect(access!.textContent).toContain("as its owner's account on the cluster of cluster does not work there");
 

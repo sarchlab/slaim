@@ -102,18 +102,22 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
 - A machine shown with slurm is a partition of a Slurm cluster, which others use too. The dispatcher
   hands its tasks to Slurm, up to the machine's cores in all, those that still wait there among them.
   Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
-  (waitingInSlurm). freeCores tells how much fits there at once, whoever uses the partition.
-  expectedWaitMinutes is how long Slurm expects a small new task to wait, one that asks for an hour
-  and one that asks for the longest time. Usually it starts sooner, as Slurm takes the others' tasks to
-  run for as long as they may. Where the wait is long, prefer other machines for what is urgent. Only
-  tasks of the users listed can run there, and a task may need no more than one of largestTask. Take its booking for a hard limit there: Slurm ends a task that uses more (memory_limit)
-  if the cluster enforces memory, so leave more room above what such tasks used. Slurm also ends one
-  that has run for maxMinutes (time_limit; null: no limit): place no tasks there that take longer.
-  enqueue leaves out those whose owner said so (estimateMinutes); the others are for you to judge. One
-  that was ended so must not simply be placed there again, where it would start over and end the same
-  way: choose a machine without that limit, or if there is none leave it queued and say so in its job's
-  session. What was handed to Slurm goes on while the partition is unreachable, but how it ended may
-  not be known afterwards: a task that is lost then (process_gone) may have run into a limit too.
+  (waitingInSlurm). Only tasks of the users listed can run there, and a task may need no more than one
+  of largestTask. freeCores tells how much fits there at once, whoever uses the partition.
+  expectedWaitMinutes is how long Slurm expects a small new task to wait, one that asks for an hour and
+  one that asks for the longest time. Usually it starts sooner, as Slurm takes the others' tasks to run
+  for as long as they may. Where the wait is long, prefer other machines for what is urgent.
+- Slurm ends a task that uses more memory than its booking (memory_limit) if the cluster enforces it:
+  take the booking for a hard limit there, and leave more room above what such tasks used. It also ends
+  one whose time is up (time_limit). slaim asks for three times as long as a task is expected to take,
+  at least an hour and at most maxMinutes (null: no limit), and for maxMinutes if nothing tells how long
+  it takes, or once its time was up. So a task that was ended after less than maxMinutes (ranMinutes)
+  may be placed there once more. One that ran for maxMinutes must not, as it would start over and end
+  the same way: choose a machine without that limit, or if there is none leave it queued and say so in
+  its job's session. Place no tasks there that take longer than maxMinutes: enqueue leaves out those
+  whose owner said so (estimateMinutes); the others are for you to judge. What was handed to Slurm goes
+  on while the partition is unreachable, but how it ended may not be known afterwards: a task that is
+  lost then (process_gone) may have run into a limit too.
 - tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it

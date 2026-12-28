@@ -94,8 +94,9 @@ Items under **Deferred** are agreed to be left out of the first version.
   agent estimates these.
 - A task may also say how long it is expected to take, in minutes, with a
   default for the job. The instructions for users' agents ask for it where
-  there is a basis for it. It only helps to judge how much work a machine's
-  queue holds: it never limits, stops or delays a task.
+  there is a basis for it. It helps to judge how much work a machine's
+  queue holds, and tells how much time Slurm is asked for on its clusters.
+  Elsewhere it never limits, stops or delays a task.
 - A job may have constraints (OS, arch, labels), which hold for all its tasks.
 - GPUs are only counted. slaim does not pick GPU indices; every task on a
   machine sees all its GPUs and the program decides.
@@ -522,7 +523,11 @@ accounts there are personal.
 - The username on the cluster, and what ssh and Slurm say about the account, are
   shown to its user and to admins only.
 - **Starting** a task means to submit it: one node, its cores rounded up, the
-  booked memory, the longest time that the partition allows. The partition's
+  booked memory, and a time limit. That is three times what the task can be expected
+  to take (as for a machine's work), but at least an hour and at most the longest
+  that the partition allows: a short one can go into a gap that Slurm has before a
+  larger job. The longest is asked for if nothing is known, and from then on if an
+  attempt has run into its limit. This is fixed; the agent is told. The partition's
   core limit holds for all users' tasks together, those that wait in Slurm
   included. Such a task counts as running, and is shown as waiting in Slurm
   until it starts; then its node is known. Cancelled ones do not count, also if

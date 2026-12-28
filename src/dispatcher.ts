@@ -1,4 +1,4 @@
-import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target, TaskInput } from "./executor/types.ts";
 import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
@@ -57,6 +57,20 @@ export function usageInput(store: Store): SchedulerInput {
 
 /** Reads the scheduler's input from the database. */
 export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput(store), pending: base(store, store.tasksToSchedule("pending")) });
+
+/**
+ * For how long a task is to run on a partition at most, in minutes, as Slurm is
+ * asked; null: no limit. The less that is, the sooner Slurm finds a gap for it.
+ * But Slurm ends the task then, which starts over: so it is three times as long
+ * as can be expected, an hour at least; and the longest that a job may run there if
+ * nothing tells how long it takes, or if its time was up before.
+ */
+function minutesFor(store: Store, task: Task, { size }: Partition): number | null {
+  const longest = size?.maxMinutes ?? null;
+  const expectedMs = store.expectedDuration(task.id);
+  if (expectedMs === null || store.ranIntoTimeLimit(task.id)) return longest;
+  return Math.min(Math.max(Math.ceil((3 * expectedMs) / 60_000), 60), longest ?? Infinity);
+}
 
 /**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
@@ -254,6 +268,7 @@ export class Dispatcher {
           inputs,
           cores: task.cores,
           memoryMb: task.bookedMemoryMb!,
+          ...(machine.slurm && { minutes: minutesFor(this.store, task, machine.slurm) }),
         },
         () => !this.paused && current() && takes() && hasRoom(),
       );

@@ -22,7 +22,7 @@ function what(e: TaskEvent): string {
     case "low_memory": return `Stopped, as ${e.machine} ran short of memory; back in the global queue`;
     case "machine_lost": return `Lost, as ${e.machine} stopped answering; back in the global queue`;
     case "process_gone": return `Lost, as its process on ${e.machine} was gone; back in the global queue`;
-    case "time_limit": return `Ended by Slurm on ${e.machine}, as it ran for as long as a job may there; back in the global queue`;
+    case "time_limit": return `Ended by Slurm on ${e.machine}, as its time was up; back in the global queue`;
     case "memory_limit": return `Ended by Slurm on ${e.machine}, as it used more memory than was booked for it; back in the global queue`;
     case "exited": return `Exited on ${e.machine} with code ${e.exitCode}`;
     case "input_missing": return `Failed without having run on ${e.machine}, as an input file was missing`;

@@ -265,8 +265,13 @@ must be reached in the same way.
 **What is different** from other machines:
 
 - A task is handed to Slurm with `sbatch`: one node, its cores rounded up, the
-  memory that the policy agent booked, and the partition's longest run time.
+  memory that the policy agent booked, and a time limit.
   The task's page shows that it waits in Slurm, and then the node it runs on.
+- The time limit is three times as long as the task can be expected to take (see
+  "How much work a machine has" below), but at least an hour and at most the
+  partition's longest run time. The less a task asks for, the sooner Slurm may
+  find a gap for it. If nothing tells how long it takes, or once an attempt of it
+  has run into its limit, the longest time is asked for.
 - Slurm ends a task that runs into the time limit and, if the cluster enforces
   memory, one that uses more than was booked. It goes back to the global queue
   with that reason in its history; for memory also if its command ended with 0,
@@ -278,8 +283,9 @@ must be reached in the same way.
   place slaim asks Slurm how many cores of the partition are free, on nodes that
   take jobs now, and when it would start a new small task
   (`sbatch --test-only`). All other cores count as taken on the website. The
-  time is usually too late: Slurm takes others' tasks to run for as long as they may. Arguments for `sbatch` that leave out nodes, e.g.
-  `--exclude`, count for that time, but not for the free cores.
+  time is usually too late: Slurm takes others' tasks to run for as long as they
+  may. Arguments for `sbatch` that leave out nodes, e.g. `--exclude`, count for
+  that time, but not for the free cores.
 - The head asks Slurm about once a minute, for each user with tasks there, and
   every few minutes what the partition is like (Admin > Monitor). As it has no
   account of its own there, it believes what any connected account says of the
@@ -400,8 +406,9 @@ default), else by the last run of the same command with the same environment,
 else by the median of the same program's last 20 runs, of any job; only runs
 that succeeded count. slaim adds up the tasks that run on the machine and those in its
 queue, by their share of its cores, memory or GPUs, and shows the agent the
-minutes, and how many tasks nothing is known of. These are rough figures, for
-the agent only: no task is stopped or held back for taking longer.
+minutes, and how many tasks nothing is known of. These are rough figures: no task
+is stopped or held back for taking longer, but on a Slurm cluster, where they
+tell how much time slaim asks for (section 5).
 
 **How much memory a task gets** the agent decides too, when it puts the task in
 a machine's queue: above or below what the task declares, by what similar tasks

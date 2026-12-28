@@ -63,7 +63,7 @@ function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memory
     "sbatch",
     `--partition=${sq(partition)}`,
     account !== null && `--account=${sq(account)}`,
-    // Without it a partition may give a job less than the longest time. 0 asks for no limit.
+    // Without it a partition gives a job whatever it has for those that do not say. 0 asks for no limit.
     time !== undefined && `--time=${time ?? 0}`,
     "--nodes=1 --ntasks=1",
     cores !== undefined && `--cpus-per-task=${Math.ceil(cores)}`,
@@ -114,7 +114,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     heredoc(".slaim/batch.sh", BATCH),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
-    `${sbatch(slurm, spec, slurm.maxMinutes)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
+    `${sbatch(slurm, spec, spec.minutes)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
     // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
     // of its own, as that of a kill that comes meanwhile is not to be taken away.
     `touch .slaim/refused || exit ${NO_ANSWER}`,
@@ -127,7 +127,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
   ].join("\n");
 }
 
-/** Fails, with what Slurm says, if it would not take a small task. */
+/** Fails, with what Slurm says, if it would not take a small task that may run for the longest time. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
   [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
 

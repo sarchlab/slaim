@@ -312,7 +312,7 @@ describe("tasks on a partition", () => {
     c.enqueue(2, "cluster");
     await c.slaim.dispatcher.settled();
     expect(c.executor.task(dir("1-0"))).toMatchObject({
-      spec: { cores: 1.5, memoryMb: 1000 },
+      spec: { cores: 1.5, memoryMb: 1000, minutes: 1440 },
       job: { username: "alice-hpc", slurm: { partition: "batch", setup: "module load slurm", sbatchArgs: "--qos=low", account: "lab-1", maxMinutes: 1440 } },
     });
     expect(c.executor.task(dir("2-0", 2, "bob"))).toMatchObject({ job: { username: "bob-hpc", slurm: { account: null } } });
@@ -484,6 +484,47 @@ describe("tasks on a partition", () => {
     full.mockRestore();
     await pass(c, MINUTE);
     expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+  });
+
+  it("ask for three times as long as they are expected to take, for an hour at least and what the partition allows at most", async () => {
+    const c = await withPartition({ maxMinutes: 600 }, { capCores: 100 });
+    c.login.slurm.partitions.get("other")!.maxMinutes = null;
+    await add(c, "endless", "other", { capCores: 100 });
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    const asked = async (id: number, attempt = 0) => {
+      await c.slaim.dispatcher.settled();
+      return c.executor.task(dir(`${id}-${attempt}`, id))!.spec.minutes;
+    };
+    const submit = async (machine: string, task: Record<string, unknown>) => {
+      const { id } = (await c.api("alice", "POST", "/api/jobs", { ...job(0), tasks: [{ command: "./other", ...task }] })).body;
+      c.enqueue(id, machine);
+      return id; // each job has one task
+    };
+    // By what the owner says.
+    for (const [machine, estimateMinutes, minutes] of [["cluster", 90.1, 271], ["cluster", 5, 60], ["cluster", 599, 600], ["endless", 599, 1797], ["endless", undefined, null]] as const) {
+      expect(await asked(await submit(machine, { estimateMinutes }))).toBe(minutes);
+    }
+    const before = await submit("cluster", { command: "./sim 1" });
+    expect(await asked(before)).toBe(600);
+    // By how long the program took, on whatever machine.
+    const learned = await submit("m1", { command: "./sim 2" });
+    await c.slaim.dispatcher.settled();
+    expect(c.executor.task(dir(`${learned}-0`, learned))!.spec).not.toHaveProperty("minutes");
+    vi.setSystemTime(Date.now() + 40 * MINUTE);
+    c.executor.finish(dir(`${learned}-0`, learned), 0);
+    await c.tick();
+    expect(await task(c, learned)).toMatchObject({ state: "succeeded" });
+    expect(await asked(await submit("cluster", { command: "./sim 3" }))).toBe(120);
+
+    // Its time was up: whatever was expected, it is not to happen again.
+    const short = await submit("cluster", { estimateMinutes: 30 });
+    expect(await asked(short)).toBe(90);
+    await c.tick();
+    c.executor.end(dir(`${short}-0`, short), "time_limit", 90 * MINUTE);
+    await pass(c, MINUTE);
+    c.enqueue(short, "cluster");
+    expect(await asked(short, 1)).toBe(600);
   });
 
   it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {

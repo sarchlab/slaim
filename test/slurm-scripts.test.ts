@@ -69,13 +69,13 @@ describe("starting tasks through Slurm", () => {
     expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0, node: "node7", ranMs: 123_000, stderrTail: "problem\n" });
   });
 
-  it("asks for the user's Slurm account and the longest time, and puts the admin's arguments behind, as a shell reads them", async () => {
+  it("asks for the user's Slurm account and the time it is told, and puts the admin's arguments behind, as a shell reads them", async () => {
     const c = cluster({ account: "lab-1", maxMinutes: 2880, sbatchArgs: "--qos=low --comment='for slaim' --time=5" });
-    await c.start();
-    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=2880] [--nodes=1]");
+    await c.start({ minutes: 90 });
+    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=90] [--nodes=1]");
     expect(c.calls()[0]).toContain("[--output=/dev/null] [--qos=low] [--comment=for slaim] [--time=5] [--job-name=");
     const endless = cluster({ maxMinutes: null });
-    await endless.start();
+    await endless.start({ minutes: null });
     expect(endless.calls()[0]).toContain("[--time=0]"); // no limit, whatever a job gets that does not say
   });
 

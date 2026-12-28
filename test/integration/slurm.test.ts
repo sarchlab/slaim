@@ -259,6 +259,14 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await vi.waitFor(async () => expect(await onHead("squeue --all --noheader; pgrep -f 'sleep 32[3]' || true")).toBe(""), { timeout: 20_000, interval: 500 });
   });
 
+  it("asks for no more time than a task may need, which Slurm lets it have", async () => {
+    const tasks = [await start("alice", "batch", "sleep 324"), await start("alice", "batch", "sleep 324", { estimateMinutes: 70 })];
+    for (const id of tasks) await waitFor(id, runs);
+    expect(await onHead("squeue --noheader --format=%l --sort=i")).toBe("1-00:00:00\n3:30:00");
+    for (const id of tasks) await api("alice", "POST", `/api/jobs/${(await api("alice", "GET", `/api/tasks/${id}`)).body.jobId}/cancel`);
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader")).toBe(""), { timeout: 20_000, interval: 500 });
+  });
+
   it("sends a task back that Slurm ended at a limit, and says which", async () => {
     // This Slurm cannot measure memory, so its `squeue` is made to say that every job used too much.
     await onHead("mkdir /opt/memory && printf '%s\\n' '#!/bin/sh' '/usr/bin/squeue \"$@\" | sed \"s/|COMPLETED|/|OUT_OF_MEMORY|/\"' > /opt/memory/squeue && chmod +x /opt/memory/squeue");
