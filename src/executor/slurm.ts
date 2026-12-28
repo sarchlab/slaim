@@ -176,6 +176,22 @@ const OVER = ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "LAUN
 /** States of a job that has yet to start. */
 const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_HOLD", "RESV_DEL_HOLD", "SPECIAL_EXIT"];
 
+/** How many tasks a poll looks at at the same time. */
+const AT_ONCE = 8;
+
+/**
+ * Has a shell function of the poll go through tasks, those whose jobs are `first`
+ * before the others, in parts that run at the same time (see `turn`): on shared
+ * storage a look at the files of one task can take a second, nearly all of it
+ * spent waiting.
+ */
+const inParts = (what: string, first: "live" | "over", tasks: string[]): string => {
+  const parts = Array.from({ length: Math.min(tasks.length, AT_ONCE) }, (_, part) => part);
+  if (parts.length === 0) return "";
+  const turns = parts.map((part) => `turn each ${what} ${first} ${part} ${parts.length}`);
+  return `tasks=${sq(tasks.join("\n"))}\n{ echo go | ${turns.join(" | ")}; } 3>&1 > /dev/null || exit 1`;
+};
+
 /**
  * Asks once for all jobs of the account, those that were over some minutes ago
  * among them. If Slurm does not answer, the script fails: that must not pass
@@ -186,87 +202,115 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * `graceSeconds` have passed since a poll first found it so, unless Slurm ended
  * it for its memory: then no exit code counts.
  *
- * It prints, for each task, what `statusOf` goes by: also when Slurm started it or
- * expects to, and why one waits, on a line of its own; and which kills are not
- * done, as neither Slurm has a job to cancel nor the attempt could be marked,
- * e.g. because the account may store nothing more.
+ * It may also be slow, and an answer that comes too late says nothing at all. So
+ * after `seconds` the script looks at no further task, and ends as usual. It
+ * prints, for each task that it got to, what `statusOf` goes by: also when Slurm
+ * started it or expects to, and why one waits, on a line of its own; and which
+ * kills are done. `parsePoll` finds out which are missing.
+ *
+ * An attempt that Slurm does not know may be on its way there. It gets its mark
+ * when a poll has found that, and counts as lost, or as killed, only if a later
+ * poll finds the mark, and Slurm still does not know it: what got there in
+ * between is listed then.
  */
-export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
+export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number, seconds: number): string {
   // A line that is in no job's name, whatever users call their jobs: it is another one each time.
   const end = `end-${randomBytes(8).toString("hex")}`;
   return `
+# Before the setup line, which may take long too.
+deadline=$(($(date +%s) + ${seconds}))
 ${setUp(slurm)}
 ${IN_UTC}
 ${LEFT_BEHIND}
 ${ownDirectories(workDir, slurm)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
+root=${sq(workDir)}
+in_time() { [ "$(date +%s)" -lt "$deadline" ]; }
 folder() { mkdir -p -m 700 "$1/.slaim"; }
-mark() { folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
+# Not when the time is up: the head may have given this poll up then, and the next one takes a mark for older than itself.
+mark() { in_time && folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
 # Whether it is long enough ago that a poll first found the attempt's job over.
 late() { [ -e "$1/.slaim/ended" ] && [ $(($(date +%s) - $(date -r "$1/.slaim/ended" +%s))) -ge ${graceSeconds} ]; }
-# All marks before Slurm is asked: a submission that gets there after them does not run, and one before them is listed.
-for t in ${kill.map(sq).join(" ")}; do mark "$t"; done
-for t in ${watch.map(sq).join(" ")}; do
-  if late "$t"; then mark "$t"; fi
-done
 # Without --all it says nothing of jobs in a partition that is hidden.
 jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
-root=${sq(workDir)}
-# The state of the next task's job, for how long it has run, when it started or will, and why it waits, which may be any text.
-look() {
-  IFS= read -r row || exit 1
-  state=\${row%%"|"*}; row=\${row#*"|"}
-  ran=\${row%%"|"*}; row=\${row#*"|"}
-  starts=\${row%%"|"*} why=\${row#*"|"}
+# A line for each task of a part, those whose jobs are $1 first: the task, whether its job is live or over, and what the list
+# has of it: its state, for how long it has run, when it started or will, and why it waits, which may be any text. In one
+# pass over the list: with many jobs and tasks, a search of it in the shell for each task takes longer than a poll may. awk
+# reads all on stdin, as arguments have a limit, and fails without the last line: a job that is not in a list that was cut
+# off may still run. Each part has a pass of its own, which costs little beside the look at its files.
+rows() {
+  printf '%s\\n' "$root" "$tasks" '' "$jobs" ${end} | LC_ALL=C awk -F'|' -v first="$1" -v part="$2" -v parts="$3" '
+    NR == 1 { root = $0 "/"; next }
+    !listed { if ($0 == "") listed = 1; else tasks[++n] = $0; next }
+    NF > 1 && !($1 in jobs) { jobs[$1] = substr($0, length($1) + 2) }
+    $0 == "${end}" { whole = 1 }
+    END {
+      if (!whole) exit 1
+      for (round = 1; round <= 2; round++) for (i = 1; i <= n; i++) {
+        name = root tasks[i]
+        job = (name in jobs) ? jobs[name] : "-|-||"
+        kind = job ~ /^(-|${OVER.join("|")})[|]/ ? "over" : "live"
+        if ((kind == first) == (round == 1) && ++k % parts == part) print tasks[i] "|" kind "|" job
+      }
+    }
+  '
 }
-over() {
-  case "$state" in -|${OVER.join("|")}) true ;; *) false ;; esac
-}
-# In one pass over the list: with many jobs and tasks, a search of it in the shell for each task takes longer than a
-# poll may. awk reads the names of the tasks' jobs, an empty line, the list and a last line, all on stdin, as arguments
-# have a limit. It prints what the list has of each, in the order in which the loops look, but nothing before that last
-# line: a job that is not in a list that was cut off may still run. If the loops find too few lines, the script fails.
-printf '%s\\n' ${[...kill, ...watch].map((t) => sq(`${workDir}/${t}`)).join(" ")} '' "$jobs" ${end} | LC_ALL=C awk -F'|' '
-  !listed { if ($0 == "") listed = 1; else names[++n] = $0; next }
-  NF > 1 && !($1 in rows) { rows[$1] = substr($0, length($1) + 2) }
-  $0 == "${end}" { for (i = 1; i <= n; i++) print ((names[i] in rows) ? rows[names[i]] : "-|-||") }
-' | {
-  for t in ${kill.map(sq).join(" ")}; do
-    look
-    # On stdin are the lines for the other tasks, which a site's own scancel may read.
-    over || scancel --user="$me" --name="$root/$t" < /dev/null || exit 1
-    [ "$state" != - ] || [ -e "$t/.slaim/killed" ] || echo "unmarked $t"
+# Calls $1 for each task of a part (see above) until the time is up, but for one in any case: so each has its turn after
+# some polls, however slow all is.
+each() {
+  mine=$(rows "$2" "$3" "$4") || exit 1
+  [ -z "$mine" ] || printf '%s\\n' "$mine" | while IFS='|' read -r t kind state ran starts why; do
+    "$1"
+    in_time || break
   done
-  for t in ${watch.map(sq).join(" ")}; do
-    s="$t/.slaim" code= node= pk= lost= was= took=
-    look
+}
+# Runs a function at the same time as the others in the same pipeline do, but prints what it says, or an empty line, only
+# when those before it are through, so that no lines mix. If one fails, those after it get no word, and the pipeline fails.
+turn() { said=$("$@") && read -r go && printf '%s\\n' "$said" >&3 && echo "$go"; }
+cancel() {
+  if [ "$kind" = live ]; then
+    # On stdin are the lines for the other tasks, which a site's own scancel may read.
+    scancel --user="$me" --name="$root/$t" < /dev/null || exit 1
+  elif [ "$state" = - ] && [ ! -e "$t/.slaim/killed" ]; then
+    mark "$t"
+    return
+  fi
+  echo "killed $t"
+}
+tell() {
+  s="$t/.slaim" code= node= pk= lost= was= took=
+  if [ "$kind" = over ]; then
     if [ -f "$s/exit_code" ]; then code=$(cat "$s/exit_code"); fi
+    if [ -e "$s/ended" ]; then IFS='|' read -r was took < "$s/ended"; fi
+    if [ "$state" = - ] && [ -n "$was" ]; then
+      # Slurm forgets a job some time after its end, which may be before the exit code shows.
+      state=$was ran=$took
+    elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
+      { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
+    fi
+    # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
+    # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
+    if [ -z "$code" ] && { [ ! -e "$s/ended" ] || late "$t"; }; then
+      if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
+      if [ -e "$s/ended" ]; then mark "$t"; fi
+    fi
+  elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
+    # It was on its way, and has got there.
+    rm -f "$s/ended" "$s/killed" "$s/refused"
+  fi
+  # A job that has yet to start has left nothing.
+  if [ "$kind" = over ] || [ "$ran" != 0:00 ]; then
     if [ -f "$s/node" ]; then node=$(cat "$s/node"); fi
     pk=$(peak "$t")
-    if over; then
-      if [ -e "$s/ended" ]; then IFS='|' read -r was took < "$s/ended"; fi
-      if [ "$state" = - ] && [ -n "$was" ]; then
-        # Slurm forgets a job some time after its end, which may be before the exit code shows.
-        state=$was ran=$took
-      elif [ ! -e "$s/ended" ] || [ "$was" = - ]; then
-        { folder "$t" && echo "$state|$ran" > "$s/ended"; } 2> /dev/null
-      fi
-      # Where not even that can be written down, there is no exit code to come. One whose end Slurm never told may be on
-      # its way, or have got there since Slurm was asked, whatever it has left here: it is lost only if it was marked before.
-      if [ ! -e "$s/ended" ] || late "$t"; then
-        if [ "$state" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
-      fi
-    elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
-      # It was on its way, and has got there.
-      rm -f "$s/ended" "$s/killed" "$s/refused"
-    fi
-    echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
-    printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
-    if [ -n "$code" ]; then stderr "$t"; fi
-  done
-  echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
-  echo done
+  fi
+  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
+  printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
+  if [ -n "$code" ]; then stderr "$t"; fi
 }
+${inParts("cancel", "live", kill)}
+${inParts("tell", "over", watch)}
+echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
+echo done
 `.trim();
 }
 
@@ -308,7 +352,7 @@ function statusOf(
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
-export function parsePoll(output: string, now = Date.now()): PollResult {
+export function parsePoll(output: string, watch: string[], kill: string[], now = Date.now()): PollResult {
   const { tasks: lines, stderr } = pollLines(output);
   const clock = fields(output).get("clock");
   const starts = new Map(
@@ -321,8 +365,12 @@ export function parsePoll(output: string, now = Date.now()): PollResult {
     const status = statusOf(line, stderr.get(line[0]!) ?? null, starts.get(line[0]!));
     return status ? [[line[0]!, status] as const] : [];
   });
-  const undelivered = output.split("\n").flatMap((line) => (line.startsWith("unmarked ") ? [line.slice("unmarked ".length)] : []));
-  return { tasks: new Map(statuses), undelivered, load1: null, freeMemoryMb: null, freeDiskMb: null };
+  const told = new Set(lines.map(([dir]) => dir));
+  const killed = new Set(output.split("\n").flatMap((line) => (line.startsWith("killed ") ? [line.slice("killed ".length)] : [])));
+  return {
+    tasks: new Map(statuses), unreached: watch.filter((dir) => !told.has(dir)), undelivered: kill.filter((dir) => !killed.has(dir)),
+    load1: null, freeMemoryMb: null, freeDiskMb: null,
+  };
 }
 
 const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];

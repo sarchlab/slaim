@@ -121,7 +121,9 @@ export type GoneReason = "time_limit" | "memory_limit" | "directory_not_seen";
 export interface PollResult {
   /** Without those of which nothing can be said yet. */
   tasks: Map<string, TaskStatus>;
-  /** Only of a partition: those attempts that are still to be killed, as a submission on its way could not be stopped. */
+  /** Only of a partition: those that it had no time for, in the order in which they were asked about. What was known of them stays. */
+  unreached?: string[];
+  /** Only of a partition: those attempts that are still to be killed, for lack of time or as their submission may be on its way. */
   undelivered?: string[];
   /** These are null for a partition. */
   load1: number | null;

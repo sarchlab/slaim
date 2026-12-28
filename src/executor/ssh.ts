@@ -395,7 +395,11 @@ export class SshExecutor implements Executor {
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {
-    if (target.slurm) return slurm.parsePoll(await this.runOk(target, slurm.pollScript(target.workDir, target.slurm, watch, kill, this.options.slurmGraceSeconds ?? 120)));
+    if (target.slurm) {
+      // Half of the time that it has in all: the rest is for the login, the last look at some files, and the answer.
+      const script = slurm.pollScript(target.workDir, target.slurm, watch, kill, this.options.slurmGraceSeconds ?? 120, Math.round(this.timeoutMs / 2000));
+      return slurm.parsePoll(await this.runOk(target, script), watch, kill);
+    }
     return scripts.parsePoll(await this.runOk(target, scripts.pollScript(target.workDir, watch, kill)));
   }
 
