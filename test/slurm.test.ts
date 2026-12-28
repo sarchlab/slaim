@@ -69,9 +69,16 @@ describe("adding a partition of a Slurm cluster", () => {
     await refused({ slurm: { partition: "a b" } }, /not a partition's name/);
     await refused({ slurm: { partition: "batch", setup: "one\ntwo" } }, /a single line/);
     await refused({ slurm: {} }, /partition/);
+    await refused({ workDir: "/scratch/slaim" }, /must contain \{user\}.*all accounts would share one directory/);
+    for (const workDir of ["/scratch/../{user}", "/scratch/./{user}", "/scratch//{user}", "/scratch/{user}/", "/{user", "/scratch/{user}/$HOME", "/scratch/{user}/{job}", "~/slaim", "../slaim", "{user}/slaim", ""]) {
+      await refused({ workDir }, workDir === "/{user" ? /must contain \{user\}/ : /must be a path of letters.* relative to the homes or absolute with \{user\} in it/);
+    }
     for (const jumpHost of ["-oProxyCommand=x", "a b", "$(id)", "me@-gate", "-l@gate", "gate:", "gate:22:22", "fe80::1", "a@b@gate", ""]) {
       await refused({ slurm: { partition: "batch", jumpHost } }, /not of the form \[user@\]host\[:port\]/);
     }
+    // Of other machines it is in the home.
+    const overSsh = await c.api("admin", "POST", "/api/admin/machines", { name: "m1", workDir: "/scratch/{user}/slaim" });
+    expect(overSsh).toMatchObject({ status: 400, body: { error: expect.stringContaining("must be a relative path") } });
     const slurm = { partition: "batch", setup: ". /etc/profile; module load slurm", sbatchArgs: "--qos=low" };
     const { status, body } = await add(c, "cluster", "batch", { slurm });
     expect(status).toBe(201);
@@ -93,6 +100,29 @@ describe("adding a partition of a Slurm cluster", () => {
     const target = vi.spyOn(c.executor, "checkAccess");
     await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
     expect(target.mock.calls[0]![0]).toMatchObject({ user: "ada", host: "login", keyPath: keyOf(c, "alice"), jumpHost: { user: "slaim", host: "gate", port: null } });
+  });
+
+  it("uses a work directory outside of the homes under each account's own name, whatever it does there", async () => {
+    const c = await withPartition({}, { workDir: "/scratch/{user}.lab/{user}/slaim" });
+    const spies = (["checkAccess", "probe", "startTask", "poll", "listFiles"] as const).map((name) => vi.spyOn(c.executor, name));
+    await connect(c, "alice", "ada");
+    await connect(c, "bob");
+    for (const user of ["alice", "bob"]) await c.api(user, "POST", "/api/jobs", job(1));
+    for (const id of [1, 2]) c.enqueue(id, "cluster");
+    await c.tick();
+    await pass(c, MINUTE);
+    await c.api("bob", "GET", "/api/tasks/1/files"); // of alice's task
+    const targets = spies.map((spy) => spy.mock.calls.map(([target]) => target));
+    const [, , started, polled, listed] = targets.map((ts) => ts.map((t) => t.user).sort());
+    expect({ started, polled, listed }).toEqual({ started: ["ada", "bob-hpc"], polled: ["ada", "bob-hpc"], listed: ["ada"] });
+    for (const { user, workDir, slurm } of targets.flat()) {
+      expect([workDir, slurm!.ownDir]).toEqual([`/scratch/${user}.lab/${user}/slaim`, `/scratch/${user}.lab`]);
+    }
+    // It is shown to everybody as the admin has entered it.
+    expect(await machine(c)).toMatchObject({ workDir: "/scratch/{user}.lab/{user}/slaim" });
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    await pass(c, MINUTE);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].error).toMatch(/do not see the work directory, \/scratch\/\{user\}\.lab\/\{user\}\/slaim: it must/);
   });
 
   it("waits, which is no failure, until somebody has an account there that works", async () => {
@@ -172,7 +202,7 @@ describe("a user's own account on a cluster", () => {
 
   it("takes only names that neither ssh nor a shell could take for anything else, at the address of a partition", async () => {
     const c = await withPartition();
-    for (const name of ["-oProxyCommand=x", "a b", "a;b", "$(id)", "a/b", "", "a\nb"]) {
+    for (const name of ["-oProxyCommand=x", "a b", "a;b", "$(id)", "a/b", "", "a\nb", ".", ".."]) {
       expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: name })).status, name).toBe(400);
       expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada", account: name })).status, name).toBe(400);
     }

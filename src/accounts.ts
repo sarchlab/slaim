@@ -11,12 +11,19 @@ export const targetOf = ({ host, port, sshUser, workDir }: Pick<Machine, "host" 
 /**
  * How slaim reaches a machine for a user, to start one of their tasks there or
  * to read its files. On a partition of a Slurm cluster that is under their own
- * account, with their own key; throws if they have connected none.
+ * account, with their own key; throws if they have connected none. Where the
+ * work directory is outside of the homes, `{user}` in it stands for the username
+ * of that account.
  */
 export function targetFor(store: Store, keys: UserKeys, machine: Machine, user: string): Target {
   if (!machine.slurm) return targetOf(machine);
   const own = store.getSlurmAccount(user, addressKey(machine));
   if (!own) throw new Error(`${user} has connected no account at ${addressKey(machine)}`);
   const { host, port, workDir, slurm: { size, jumpHost, ...slurm } } = machine;
-  return { host, port, user: own.username, workDir, keyPath: keys.path(user), jumpHost, slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes } };
+  const named = (path: string) => path.replaceAll("{user}", own.username);
+  const [ownDir] = /^.*?\{user\}[^/]*/.exec(workDir) ?? [];
+  return {
+    host, port, user: own.username, workDir: named(workDir), keyPath: keys.path(user), jumpHost,
+    slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes, ...(ownDir && { ownDir: named(ownDir) }) },
+  };
 }

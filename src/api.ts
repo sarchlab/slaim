@@ -30,7 +30,7 @@ import { cancelJob, emitRequeued } from "./policy/events.ts";
 import { testModel } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
 import { fingerprint } from "./scheduler.ts";
-import { auditChanges, isSection, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
+import { auditChanges, isSection, partitionWorkDirSchema, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
 import { clusterSummary, machineViews, type SlurmView } from "./views.ts";
 
 export interface ApiContext {
@@ -222,7 +222,7 @@ const machineSchema = z.strictObject({
   host: z.string().regex(/^[\w.:][\w.:-]*$/).optional(),
   port: z.number().int().positive().optional(),
   sshUser: sshUserSchema.optional(),
-  workDir: workDirSchema.optional(),
+  workDir: z.string().optional(),
   labels: z.array(z.string().regex(/^[\w.-]+$/)).default([]),
   ...z.object(limitSchemas).partial().shape,
   /** The machine is this partition of the Slurm cluster whose login node is at the address. */
@@ -236,13 +236,16 @@ const machineSchema = z.strictObject({
     })
     .optional(),
 }).superRefine((m, ctx) => {
+  const { error } = (m.slurm ? partitionWorkDirSchema : workDirSchema).optional().safeParse(m.workDir);
+  for (const { message } of error?.issues ?? []) ctx.addIssue({ code: "custom", path: ["workDir"], message });
   if (!m.slurm) return;
   if (m.sshUser !== undefined) ctx.addIssue({ code: "custom", path: ["sshUser"], message: "a partition has none: each user connects an account of their own" });
   checkPartitionLimits(m, ctx);
 });
 
-/** What a user enters goes to ssh and to Slurm, which would take a word that starts with "-" for an option. */
-const clusterName = z.string().regex(/^[\w.][\w.-]*$/, 'only letters, digits, ".", "_" and "-", which it may not start with');
+/** What a user enters goes to ssh and to Slurm, which would take a word that starts with "-" for an option, and into the paths of work directories. */
+const clusterName = z.string().regex(/^[\w.][\w.-]*$/, 'only letters, digits, ".", "_" and "-", which it may not start with')
+  .refine((n) => n !== "." && n !== "..", { message: 'must not be "." or ".."' });
 const slurmAccountSchema = z.strictObject({ username: clusterName, account: clusterName.nullable().default(null) });
 
 const paramsSchema = z.strictObject({

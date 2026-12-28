@@ -61,7 +61,7 @@ export interface Machine {
   sshUser: string | null;
   /** Null for a machine on which slaim runs the tasks itself. Of a partition, `host` and `port` are the login node's, and what follows from `os` on is said of its nodes. */
   slurm: Partition | null;
-  /** Where slaim keeps its files on the machine, relative to the home of the account it uses. */
+  /** Where slaim keeps its files on the machine, relative to the home of the account it uses. That of a partition may also be an absolute path, with `{user}` for the account's username. */
   workDir: string;
   labels: string[];
   capCores: number | null;

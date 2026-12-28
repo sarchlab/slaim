@@ -206,6 +206,42 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(await onHead("cd /home/alice && stat -c '%a %n' work work/of work/of/slaim")).toBe("700 work\n700 work/of\n700 work/of/slaim");
   });
 
+  it("keeps everything in a work directory outside of the homes, below a directory that is each account's own", async () => {
+    // Where both may make directories, alice has made that of bob, and may leave it open to him. (Not where everybody may: there Linux itself follows no link of hers.)
+    await onHead("mkdir -m 1755 /scratch && setfacl -m u:alice:rwx,u:bob:rwx /scratch && install -d -m 777 -o alice -g alice /scratch/bob");
+    const outside = { name: "scratch", ...place(address), capCores: 4, workDir: "/scratch/{user}/slaim", slurm: { partition: "batch" } };
+    expect((await api("admin", "POST", "/api/admin/machines", outside)).body).toMatchObject({ status: "ready", workDir: "/scratch/{user}/slaim" });
+    expect(await access("alice", "scratch")).toMatchObject({ works: true, error: null });
+    const theirs = { works: false, error: expect.stringContaining("/scratch/bob must be a directory that belongs to this account, as slaim keeps its files in /scratch/bob/slaim: it is somebody else's") };
+    expect(await access("bob", "scratch")).toMatchObject(theirs);
+    // Nor a link of hers to a directory that is his. One that root made is the way the cluster has it.
+    await onHead("rmdir /scratch/bob && install -d -m 700 -o bob -g bob /volume/bob && ln -s /volume/bob /scratch/bob && chown -h alice /scratch/bob");
+    await api("bob", "POST", `/api/slurm/${address}/check`);
+    expect(await access("bob", "scratch")).toMatchObject(theirs);
+    expect(await onHead("ls -A /volume/bob")).toBe("");
+    await onHead("chown -h root /scratch/bob");
+    await api("bob", "POST", `/api/slurm/${address}/check`);
+    expect(await access("bob", "scratch")).toMatchObject({ works: true, error: null });
+
+    for (const user of ["alice", "bob"]) {
+      const { body: job } = await api(user, "POST", "/api/jobs", {
+        hold: true, resources: { cores: 1, memoryMb: 100 }, tasks: [{ command: "pwd; cat in.txt > out.txt; sleep 325", inputs: { "in.txt": "in.txt" } }],
+      });
+      await api(user, "PUT", `/api/jobs/${job.id}/inputs/in.txt`, `for ${user}\n`);
+      await api(user, "POST", `/api/jobs/${job.id}/start`);
+      const taskId = enqueue(job.id, "scratch");
+      await waitFor(taskId, runs);
+      const dir = `/scratch/${user}/slaim/users/${user}/jobs/${job.id}/${taskId}-0`;
+      expect(await onHead("squeue --noheader --format='%u %j'")).toBe(`${user} ${dir}`);
+      await vi.waitFor(async () => expect(await stdout(taskId)).toBe(`${dir}\n`), 10_000);
+      expect((await api(user, "GET", `/api/tasks/${taskId}/files`)).body.map((f: any) => f.path)).toEqual(["in.txt", "out.txt", "stderr", "stdout"]);
+      expect((await api(user, "GET", `/api/tasks/${taskId}/files/out.txt`)).body).toBe(`for ${user}\n`);
+      expect(await onHead(`stat -c '%U %a' /scratch/${user}/ /scratch/${user}/slaim; ls -d /home/${user}/slaim/users/${user}/jobs/${job.id} 2>&1 || true`)).toMatch(new RegExp(`^${user} 700\n${user} 700\nls: cannot access`));
+      await api(user, "POST", `/api/jobs/${job.id}/cancel`);
+      await vi.waitFor(async () => expect(await onHead("squeue --noheader; pgrep -f 'sleep 32[5]' || true")).toBe(""), { timeout: 20_000, interval: 500 });
+    }
+  });
+
   it("cancels a task that runs, and one that waits in Slurm", async () => {
     const running = await start("alice", "batch", "sleep 321");
     await waitFor(running, runs);

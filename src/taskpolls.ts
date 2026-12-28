@@ -141,4 +141,4 @@ export class TaskPolls {
 
 /** What is wrong with an account then, until its user asks for a check. */
 export const DIRECTORY_NOT_SEEN = ({ workDir }: Machine) =>
-  `the compute nodes do not see the work directory, ${workDir} in the account's home: it must be on storage that they share with the login node. Once it is, check again`;
+  `the compute nodes do not see the work directory, ${workDir.startsWith("/") ? workDir : `${workDir} in the account's home`}: it must be on storage that they share with the login node. Once it is, check again`;

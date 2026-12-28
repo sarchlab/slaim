@@ -1,4 +1,4 @@
-import { FREE_DISK, LEFT_BEHIND, fields, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
+import { LEFT_BEHIND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
 import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
@@ -94,17 +94,33 @@ exec /bin/sh .slaim/wrapper.sh
 `.trim();
 
 /**
+ * Makes sure that a directory outside of the home is the account's own. Where
+ * anybody may write, somebody else may have made it, or a link in its place, and
+ * could then swap what slaim keeps there; only a link that root made is the
+ * cluster's. The directory is made if there is none, but not those above it: they
+ * are for all accounts, and one that this account made would be closed to the others.
+ */
+const claim = (ownDir: string, workDir: string) => {
+  const dir = sq(ownDir);
+  const why = `${ownDir} must be a directory that belongs to this account, as slaim keeps its files in ${workDir}: it is somebody else's, or there is none and it could not be made`;
+  return [
+    `[ -d ${dir} ] || mkdir -m 700 ${dir} || [ -d ${dir} ]`, // another script may just have made it
+    `[ -O ${dir} ] && { [ ! -L ${dir} ] || [ -n "$(find ${dir} -prune "(" -user 0 -o -user "$(id -u)" ")")" ]; } || { echo ${sq(why)} >&2; exit 1; }`,
+  ].join(" && ");
+};
+
+/**
  * Makes the directories that hold all that slaim has in an account, the input
  * files and those of the tasks, for their owner only: strangers may have
  * accounts there too, and homes that others can enter are common. With the mode
  * for each, also on the way to the work directory, as no umask counts in a
  * directory with a default ACL. Not by the umask of the script, which Slurm
  * would hand on to the task. One that is there stays as it is: its owner may
- * have opened it to others.
+ * have opened it to others. All on one line, for `putInputScript`.
  */
-export const ownDirectories = (workDir: string) => {
-  const way = workDir.split("/").map((_, i, names) => names.slice(0, i + 1).join("/"));
-  return `(umask 077; mkdir -p -m 700 ${[...way, `${workDir}/cache`, `${workDir}/users`].map(taskRoot).join(" ")})`;
+export const ownDirectories = (workDir: string, { ownDir = "" }: SlurmTarget) => {
+  const way = workDir.split("/").map((_, i, names) => names.slice(0, i + 1).join("/")).filter((dir) => dir.length > ownDir.length);
+  return `(umask 077; ${ownDir && `${claim(ownDir, workDir)}; `}mkdir -p -m 700 ${[...way, `${workDir}/cache`, `${workDir}/users`].map(taskRoot).join(" ")})`;
 };
 
 export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec): string {
@@ -112,7 +128,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
   return [
     setUp(slurm),
     "set -eu",
-    ownDirectories(workDir),
+    ownDirectories(workDir, slurm),
     // For its owner only in any case: it holds the job's token.
     `mkdir -p -m 700 ${taskRoot(workDir)}/${sq(spec.runDir)}/.slaim`,
     prepare(workDir, spec),
@@ -134,7 +150,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
 
 /** Fails, with what Slurm says, if it would not take a small task that may run for the longest time. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
-  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
+  [setUp(slurm), `${ownDirectories(workDir, slurm)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
 
 /**
  * For the scripts that print times, which Slurm's commands and `date` say
@@ -168,7 +184,7 @@ export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[],
 ${setUp(slurm)}
 ${IN_UTC}
 ${LEFT_BEHIND}
-${ownDirectories(workDir)} && cd ${taskRoot(workDir)} || exit 1
+${ownDirectories(workDir, slurm)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
 folder() { mkdir -p -m 700 "$1/.slaim"; }
 mark() { folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
@@ -308,7 +324,7 @@ export function probeScript(workDir: string, slurm: SlurmTarget): string {
   return `
 ${setUp(slurm)}
 ${IN_UTC}
-${ownDirectories(workDir)} || exit 1
+${ownDirectories(workDir, slurm)} || exit 1
 ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
 nodes=$(${nodes} --format='%c %m %t %l %C') || exit 1
@@ -327,7 +343,7 @@ starts() { ${sbatch(slurm, SMALL, '"$2"', "${whole:+--exclusive}")} --test-only 
 starts hour_starts 60
 starts longest_starts "$(echo "$nodes" | awk 'NF > 3 { print ($4 == "infinite" ? 0 : $4); exit }')"
 echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
-${FREE_DISK}
+${freeDisk(taskRoot(workDir))}
 `.trim();
 }
 
