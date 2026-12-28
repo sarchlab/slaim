@@ -97,6 +97,7 @@ export function testCluster(
     // By default the real rule applies: the agent is on once it has a model.
     agentModel: options.agentModel ?? (model ? () => model : undefined),
     agentPausesMs: options.agentPausesMs,
+    inputPausesMs: [1, 1],
     agentGaps: options.agentGaps === "real" ? undefined : (options.agentGaps ?? (() => NO_GAPS)),
     headPublicKey: "ssh-ed25519 AAAATEST slaim-head",
     fetch: options.fetch,

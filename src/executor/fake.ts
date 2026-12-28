@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { STDERR_TAIL_BYTES } from "./scripts.ts";
-import type { Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec, TaskStatus } from "./types.ts";
+import type { CachedFile, Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec, TaskStatus } from "./types.ts";
 
 interface FakeTask {
   spec: TaskSpec;
@@ -18,6 +19,12 @@ export interface FakeWorker {
   freeMemoryMb: number;
   tasks: Map<string, FakeTask>;
   killed: string[];
+  /** The input files it was sent, by their hashes. */
+  cache: Map<string, Buffer>;
+  /** Transfers of input files that were begun to it, also those that broke. */
+  transfers: number;
+  /** Awaited in each transfer before the file is there: tests hold transfers up with it, or break them by what it throws. */
+  transfer: () => Promise<void>;
 }
 
 /** An in-memory cluster for tests. Workers are keyed by host name. */
@@ -34,6 +41,9 @@ export class FakeExecutor implements Executor {
       freeMemoryMb: probe.memoryMb ?? 16384,
       tasks: new Map(),
       killed: [],
+      cache: new Map(),
+      transfers: 0,
+      transfer: async () => {},
     };
     this.workers.set(host, worker);
     return worker;
@@ -82,8 +92,31 @@ export class FakeExecutor implements Executor {
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
     if (!stillWanted()) return false;
-    this.worker(target).tasks.set(spec.runDir, { spec, status: { state: "running", peakMemoryMb: null, memoryMb: null }, files: new Map() });
+    const w = this.worker(target);
+    const files = new Map<string, string>();
+    for (const { name, hash } of spec.inputs ?? []) {
+      const content = w.cache.get(hash);
+      if (!content) throw new Error(`${target.host} has no input file ${hash}`);
+      files.set(name, content.toString("utf8"));
+    }
+    w.tasks.set(spec.runDir, { spec, status: { state: "running", peakMemoryMb: null, memoryMb: null }, files });
     return true;
+  }
+
+  async missingInputs(target: Target, files: CachedFile[]): Promise<string[]> {
+    const w = this.worker(target);
+    return files.map((f) => f.hash).filter((hash) => !w.cache.has(hash));
+  }
+
+  async putInput(target: Target, { hash, size }: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const w = this.worker(target);
+    w.transfers++;
+    const brokenOff = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    await Promise.race([w.transfer(), brokenOff]);
+    const data = await buffer(content);
+    if (data.length !== size) throw new Error(`only ${data.length} of ${size} bytes arrived`);
+    this.worker(target).cache.set(hash, data);
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {

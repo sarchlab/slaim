@@ -22,6 +22,7 @@ function what(e: TaskEvent): string {
     case "machine_lost": return `Lost, as ${e.machine} stopped answering; back in the global queue`;
     case "process_gone": return `Lost, as its process on ${e.machine} was gone; back in the global queue`;
     case "exited": return `Exited on ${e.machine} with code ${e.exitCode}`;
+    case "input_missing": return `Failed without having run on ${e.machine}, as an input file was missing`;
     case "cancelled": return "Cancelled";
   }
 }

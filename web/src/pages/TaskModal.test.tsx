@@ -5,7 +5,7 @@ import { renderApp } from "../test/render.tsx";
 import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
-  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
+  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
   exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 
@@ -58,6 +58,29 @@ test.each([
   renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
   expect(await screen.findByText(where)).toBeTruthy();
   if (where !== "marin-1") expect(screen.getByText(/No output for the current attempt yet/)).toBeTruthy();
+});
+
+test("a task that failed without having run says why, and its input files are listed with their paths", async () => {
+  const errorLine = "no input file bin/sim-linux-x86_64 was uploaded for the job";
+  const failed = task({ state: "failed", machine: null, startedAt: null, finishedAt: 3, errorLine, failureKey: "k", inputs: { sim: "bin/sim-{os}-{arch}", "data/in.txt": "in/7.txt" } });
+  const answers: Record<string, unknown> = { "/api/tasks/7": failed, "/api/tasks/7/history": [entry(1, {}), entry(2, { state: "failed", reason: "input_missing", machine: "marin-1" })] };
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+    String(input) in answers ? new Response(JSON.stringify(answers[String(input)])) : new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
+  renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+  expect(await screen.findByText(`It did not run: ${errorLine}.`)).toBeTruthy();
+  expect(await screen.findByText("Failed without having run on marin-1, as an input file was missing")).toBeTruthy();
+  expect(screen.getByText(/^sim: bin\/sim-\{os\}-\{arch\}\s+data\/in\.txt: in\/7\.txt$/)).toBeTruthy();
+});
+
+test("the files of a task are not asked for while its start is under way: there may be none yet", async () => {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    asked.push(String(input));
+    return String(input) === "/api/tasks/7" ? new Response(JSON.stringify(task({ startedAt: null }))) : new Response(JSON.stringify([]));
+  });
+  renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+  expect(await screen.findByText(/No output for the current attempt yet/)).toBeTruthy();
+  expect(asked).not.toContain("/api/tasks/7/files");
 });
 
 const entry = (id: number, change: Partial<TaskEvent>): TaskEvent => ({

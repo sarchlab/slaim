@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import { Store, USAGE_SAMPLE_MS } from "./db.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import type { Executor } from "./executor/types.ts";
+import { InputDelivery } from "./inputs.ts";
 import { Monitor } from "./monitor.ts";
 import { runAgent } from "./policy/agent.ts";
 import { ChatGPT } from "./policy/chatgpt.ts";
@@ -28,6 +29,8 @@ export interface Dependencies {
   agentPausesMs?: number[];
   /** How long after the last run's begin events that are not urgent start another; tests pass none. */
   agentGaps?: () => Gaps;
+  /** The pauses before a transfer of an input file that failed is tried again; tests pass short ones. */
+  inputPausesMs?: number[];
   /** For talking to GitHub, and to OpenAI with a ChatGPT subscription; tests pass a fake. */
   fetch?: typeof globalThis.fetch;
 }
@@ -54,7 +57,8 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const settings = new Settings(store);
   const { executor } = deps;
 
-  const dispatcher = new Dispatcher(store, executor, config.publicUrl, (e) => policy.emit(e));
+  const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
+  const dispatcher = new Dispatcher(store, executor, inputs, config.publicUrl, (e) => policy.emit(e));
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
   const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
@@ -142,7 +146,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
       this.closing();
       await monitor.stop();
       await policy.stop();
-      // The starts under way are waited for.
+      // The start commands that were sent are waited for.
       await dispatcher.settled();
       await executor.close();
       store.close();

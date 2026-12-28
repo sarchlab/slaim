@@ -307,6 +307,10 @@ export class Monitor {
   }
 
   private async pollMachine(machine: Machine): Promise<void> {
+    // Of an attempt whose input files are still on their way nothing runs, and
+    // nothing will now that it is to be killed: that is done already, and the
+    // machine need not wait for the files to take other tasks.
+    this.store.clearKills(machine.name, this.store.pendingKills(machine.name).filter((dir) => this.dispatcher.isDelivering(dir)));
     // An attempt whose start is still on its way has no files on the worker
     // yet: it cannot be polled, and a kill for it would do nothing and be
     // forgotten. Both wait for a poll issued after the start was answered.
@@ -388,13 +392,16 @@ export class Monitor {
    * one, and none while another attempt is still to be killed there: what that
    * frees is measured first. None either while a task runs there that this poll
    * did not see, as its start was still on its way: it is among those started
-   * last, and the next poll tells what it uses. That is soon: nothing starts
-   * on a machine this short of memory, and a start that hangs is given up.
+   * last, and the next poll tells what it uses. That is soon: the scheduler
+   * begins no start on a machine this short of memory, and one that hangs is
+   * given up. One whose input files are still on their way, which can take
+   * long, uses no memory yet and does not count.
    */
   private relieve(machine: Machine, freeMemoryMb: number, running: (Task & MemoryUser)[]): void {
     const shortageMb = reservedMemoryMb(machine, this.store.getParams()) - freeMemoryMb;
     if (shortageMb <= 0 || this.store.pendingKills(machine.name).length > 0) return;
-    if (this.store.runningTasks(machine.name).length > running.length) return;
+    const started = this.store.runningTasks(machine.name).filter((t) => !this.dispatcher.isDelivering(dirOf(t)));
+    if (started.length > running.length) return;
     const task = taskToStop(running, shortageMb);
     if (!task) return;
     const stopped = this.store.transaction(() => {

@@ -14,21 +14,17 @@ import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./schedule
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * The memory of a task on a machine was booked by what its program had been
- * seen to use. Now a booking is made for each task when it is put in a
- * machine's queue; those that are there or run get what they declared. Of what
- * happened to the tasks until now there is no history.
+ * Tasks fetched their input files themselves. Now a task can name those that
+ * slaim is to put in its directory; the tasks and jobs there are name none.
  */
 const FROM_BEFORE = `
-ALTER TABLE tasks ADD COLUMN bookedMemoryMb REAL;
-UPDATE tasks SET bookedMemoryMb = memoryMb WHERE state IN ('pending', 'running');
-DROP INDEX IF EXISTS tasks_completed_command;
-UPDATE params SET value = json_remove(value, '$.slowStartTasks', '$.slowStartProbeSeconds', '$.memoryMargin') WHERE key = 'scheduler';
+ALTER TABLE jobs ADD COLUMN defaultInputs TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE tasks ADD COLUMN inputs TEXT NOT NULL DEFAULT '{}';
 `;
 
 /** Why a task's state changed, as its history has it. */
@@ -43,7 +39,10 @@ export const TASK_EVENT_REASONS = [
   "start_not_sent",
   /** Back in the global queue after an attempt: it could not be started, it was stopped as the machine ran short of memory, its machine stopped answering, or its process vanished. */
   "start_failed", "low_memory", "machine_lost", "process_gone",
-  "exited", "cancelled",
+  "exited",
+  /** Failed without having run: an input file it names was not uploaded. */
+  "input_missing",
+  "cancelled",
 ] as const;
 export type TaskEventReason = (typeof TASK_EVENT_REASONS)[number];
 
@@ -102,6 +101,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   acceptsTasks INTEGER NOT NULL DEFAULT 0, -- submitted as open, and neither closed nor cancelled since
   defaultResources TEXT NOT NULL,  -- JSON; what its tasks declare unless they say otherwise
   defaultEstimateMinutes REAL,     -- the same for estimateMinutes; null: none
+  defaultInputs TEXT NOT NULL DEFAULT '{}', -- the same for inputs
   waitingSince INTEGER NOT NULL,   -- when it last began to have pending tasks, or last had one started if that is later
   longWaitNotifiedAt INTEGER,
   createdAt INTEGER NOT NULL
@@ -124,8 +124,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   env TEXT NOT NULL DEFAULT '{}',
   cores REAL NOT NULL, memoryMb REAL NOT NULL, gpus INTEGER NOT NULL, diskMb REAL NOT NULL,
   estimateMinutes REAL,            -- how long it takes, as its owner expects; null: not said
+  inputs TEXT NOT NULL DEFAULT '{}', -- JSON; the files to put in its directory: the path of each among the job's uploads, by name
   fingerprint TEXT NOT NULL,       -- names the program, whatever its argument values
-  commandKey TEXT NOT NULL,        -- names the exact command and environment
+  commandKey TEXT NOT NULL,        -- names the exact command, environment and inputs
   state TEXT NOT NULL DEFAULT 'queued', -- see TaskState
   machine TEXT,                    -- pending: in whose queue; running and finished: where it ran last
   queuePos INTEGER,                -- pending: its place in the machine's queue, the lowest first, its own (queue_ends); running: the place it had, until the start is sent
@@ -137,7 +138,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   startedAt INTEGER,               -- the worker confirmed the start
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
-  errorLine TEXT,                  -- the last line of that
+  errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
   bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
 );
@@ -388,6 +389,8 @@ export interface Job {
   defaultResources: Partial<Resources>;
   /** The same for a task's `estimateMinutes`. */
   defaultEstimateMinutes: number | null;
+  /** The same for each name in a task's `inputs`. */
+  defaultInputs: Record<string, string>;
   /** When the job last began to have pending tasks, or last had one started if that is later. */
   waitingSince: number;
   longWaitNotifiedAt: number | null;
@@ -440,9 +443,15 @@ export interface Task extends Resources {
   env: Record<string, string>;
   /** How long it takes, as its owner expects; null if they did not say. It limits nothing. */
   estimateMinutes: number | null;
+  /**
+   * The files that slaim puts in its directory before it starts: by their
+   * names there, their paths among the job's uploads, in which `{os}` and
+   * `{arch}` stand for the machine's.
+   */
+  inputs: Record<string, string>;
   /** Names the program: tasks that differ only in argument values share it. */
   fingerprint: string;
-  /** Names the exact command and environment (see `commandKey`). */
+  /** Names the exact command, environment and inputs (see `commandKey`). */
   commandKey: string;
   state: TaskState;
   /** Of a pending task the machine in whose queue it is; of a running or finished one, where it ran last. */
@@ -456,6 +465,7 @@ export interface Task extends Resources {
   /** Of a pending task: when it was put in the machine's queue. */
   enqueuedAt: number | null;
   attempt: number;
+  /** Null until it exited; also in a task that failed without having run, as an input file was missing. */
   exitCode: number | null;
   peakMemoryMb: number | null;
   placedAt: number | null;
@@ -463,7 +473,7 @@ export interface Task extends Resources {
   finishedAt: number | null;
   /** The last bytes of the task's stderr, read when it exited; null before that. */
   stderrTail: string | null;
-  /** The last non-empty line of `stderrTail`: failures with the same exit code and line are grouped. */
+  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and line are grouped. */
   errorLine: string | null;
   /** Of a failed task: its failure group's key (see `failureKey`). */
   failureKey: string | null;
@@ -746,6 +756,8 @@ export interface NewJob {
   defaultResources?: Partial<Resources>;
   /** Likewise. */
   defaultEstimateMinutes?: number | null;
+  /** Likewise. */
+  defaultInputs?: Record<string, string>;
   tasks: NewTask[];
 }
 
@@ -754,6 +766,8 @@ export interface NewTask extends Resources {
   env: Record<string, string>;
   /** How long it takes, as its owner expects (default: not said). */
   estimateMinutes?: number | null;
+  /** See `Task.inputs` (default: none). */
+  inputs?: Record<string, string>;
   fingerprint: string;
 }
 
@@ -812,10 +826,11 @@ export interface TaskFilter {
 /** `index`: in submission order; `newest`: most recently submitted first; `recent`: most recently finished, or started, or put in a queue, first. */
 export type TaskOrder = "index" | "newest" | "recent";
 
-/** Failed tasks of a job that exited the same way. */
+/** Failed tasks of a job that exited the same way, or did not run for the same reason. */
 export interface FailureGroup {
   /** Names the group in a task filter, without its line: lines may hold anything a task printed. */
   key: string;
+  /** Null if they did not run. */
   exitCode: number | null;
   errorLine: string | null;
   tasks: number;
@@ -903,29 +918,36 @@ export interface WaitingJob {
 
 /**
  * Names a group of failures: those with the same exit code and the same
- * whole last line of stderr. A hash, so that a filter by group puts no task
- * output in addresses or logs.
+ * whole last line of stderr; without an exit code, tasks that did not run for
+ * the same reason. A hash, so that a filter by group puts no task output in
+ * addresses or logs.
  */
-export function failureKey(exitCode: number, line: string | null): string {
+export function failureKey(exitCode: number | null, line: string | null): string {
   return createHash("sha256").update(`${exitCode}\n${line ?? ""}`).digest("base64url").slice(0, 16);
 }
 
-const sortedEnv = (env: Record<string, string>) => Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1));
+const sorted = (record: Record<string, string>) => Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1));
 
-/** Names a command with its arguments and environment: equal for tasks that run exactly the same thing. */
-export function commandKey(command: string, env: Record<string, string>): string {
-  return createHash("sha256").update(JSON.stringify([command, sortedEnv(env)])).digest("base64url").slice(0, 16);
+/** What the inputs of a task add to its hashes: nothing if it has none, so that those from before there were inputs stay. */
+const hashedInputs = (inputs: Record<string, string> = {}) => (Object.keys(inputs).length > 0 ? [sorted(inputs)] : []);
+
+/** Names a command with its arguments, environment and inputs: equal for tasks that run exactly the same thing. */
+export function commandKey(command: string, env: Record<string, string>, inputs?: Record<string, string>): string {
+  return createHash("sha256").update(JSON.stringify([command, sorted(env), ...hashedInputs(inputs)])).digest("base64url").slice(0, 16);
 }
 
 /**
  * Of tasks as a client sends them, before the job's defaults are filled in:
  * equal for the same tasks in the same order, however the JSON is written.
  */
-export function contentHash(tasks: { command: string; env: Record<string, string>; resources: Partial<Resources>; estimateMinutes?: number | undefined }[]): string {
-  const content = tasks.map(({ command, env, resources: r, estimateMinutes }) => [
-    command, sortedEnv(env), r.cores, r.memoryMb, r.gpus, r.diskMb,
+export function contentHash(
+  tasks: { command: string; env: Record<string, string>; resources: Partial<Resources>; estimateMinutes?: number | undefined; inputs?: Record<string, string> }[],
+): string {
+  const content = tasks.map(({ command, env, resources: r, estimateMinutes, inputs }) => [
+    command, sorted(env), r.cores, r.memoryMb, r.gpus, r.diskMb,
     // Only if given: a batch from before there were estimates keeps its hash.
     ...(estimateMinutes === undefined ? [] : [estimateMinutes]),
+    ...hashedInputs(inputs),
   ]);
   return createHash("sha256").update(JSON.stringify(content)).digest("base64url");
 }
@@ -1315,10 +1337,11 @@ export class Store {
     cancelled: !!r.cancelled,
     acceptsTasks: !!r.acceptsTasks,
     defaultResources: JSON.parse(r.defaultResources as string),
+    defaultInputs: JSON.parse(r.defaultInputs as string),
   });
 
   // Rows are fresh objects: parsing in place saves copying tens of thousands of them.
-  private toTask = (r: Row): Task => Object.assign(r, { env: JSON.parse(r.env as string) }) as unknown as Task;
+  private toTask = (r: Row): Task => Object.assign(r, { env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string) }) as unknown as Task;
 
   /** With its session, which its intent opens if it has one. */
   createJob(j: NewJob): number {
@@ -1327,10 +1350,10 @@ export class Store {
       const sessionId = this.run("INSERT INTO sessions (user, createdAt) VALUES (?, ?)", j.user, now).id;
       if (j.intent) this.opens(sessionId, { author: j.user, token: j.tokenName ?? null, text: j.intent });
       const jobId = this.run(
-        `INSERT INTO jobs (user, name, sessionId, os, arch, labels, token, held, acceptsTasks, defaultResources, defaultEstimateMinutes, waitingSince, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO jobs (user, name, sessionId, os, arch, labels, token, held, acceptsTasks, defaultResources, defaultEstimateMinutes, defaultInputs, waitingSince, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         j.user, j.name, sessionId, j.os, j.arch,
-        JSON.stringify(j.labels), j.token, j.held ? 1 : 0, j.acceptsTasks ? 1 : 0, JSON.stringify(j.defaultResources ?? {}), j.defaultEstimateMinutes ?? null, now, now,
+        JSON.stringify(j.labels), j.token, j.held ? 1 : 0, j.acceptsTasks ? 1 : 0, JSON.stringify(j.defaultResources ?? {}), j.defaultEstimateMinutes ?? null, JSON.stringify(j.defaultInputs ?? {}), now, now,
       ).id;
       this.insertTasks(jobId, 0, j.tasks);
       return jobId;
@@ -1339,10 +1362,10 @@ export class Store {
 
   private insertTasks(jobId: number, firstIndex: number, tasks: NewTask[]): void {
     const insert = this.prepare(
-      "INSERT INTO tasks (jobId, idx, command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, fingerprint, commandKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO tasks (jobId, idx, command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint, commandKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     tasks.forEach((t, i) =>
-      insert.run(jobId, firstIndex + i, t.command, JSON.stringify(t.env), t.cores, t.memoryMb, t.gpus, t.diskMb, t.estimateMinutes ?? null, t.fingerprint, commandKey(t.command, t.env)));
+      insert.run(jobId, firstIndex + i, t.command, JSON.stringify(t.env), t.cores, t.memoryMb, t.gpus, t.diskMb, t.estimateMinutes ?? null, JSON.stringify(t.inputs ?? {}), t.fingerprint, commandKey(t.command, t.env, t.inputs)));
     this.record("queued", "submitted", "t.jobId = ? AND t.state = 'queued' AND t.idx >= ?", [jobId, firstIndex]);
   }
 
@@ -2017,6 +2040,25 @@ export class Store {
         "UPDATE tasks SET state = ?, exitCode = ?, finishedAt = ?, stderrTail = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ? AND state = 'running'",
         state, exitCode, Date.now(), stderrTail, lastLine(stderrTail), exitCode === 0 ? null : failureKey(exitCode, lastLine(stderrTail)), id,
       );
+    });
+  }
+
+  /**
+   * A task that was about to start fails without having run, for the reason
+   * `why`: an input file was not uploaded, so no attempt can succeed. As of
+   * any task that never ran, no machine is kept; its history has it. Returns
+   * false, changing nothing, if the task is no longer running this attempt.
+   */
+  failUnstarted(attempt: { id: number; attempt: number }, why: string): boolean {
+    return this.transaction(() => {
+      const t = this.stillRunning(attempt);
+      if (!t) return false;
+      this.record("failed", "input_missing", "t.id = ?", [t.id]);
+      this.run(
+        "UPDATE tasks SET state = 'failed', machine = NULL, finishedAt = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ?",
+        Date.now(), why, failureKey(null, why), t.id,
+      );
+      return true;
     });
   }
 

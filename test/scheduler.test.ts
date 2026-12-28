@@ -1,4 +1,3 @@
-import { PULL_AND_RUN_EXAMPLE } from "../src/instructions.ts";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PARAMS,
@@ -60,9 +59,9 @@ describe("fingerprint", () => {
 
   it("keeps the executable of every command of a line", () => {
     expect(fingerprint("cd run; A=1 ./sim --size 100 | tee log || exit 3;")).toBe("cd _ ; ./sim --size _ | tee _ || exit _ ;");
-    // The documented way to fetch a program and run it: the program run at the end counts.
+    // A command that fetches a program and runs it: the program run at the end counts.
     const pullAndRun = (program: string, size: number) =>
-      fingerprint(PULL_AND_RUN_EXAMPLE.replaceAll("sim", program).replace("--size 64", `--size ${size}`));
+      fingerprint(`curl -fsS -H "Authorization: Bearer $SLAIM_JOB_TOKEN" -o ${program} "$SLAIM_URL/${program}" && chmod +x ${program} && ./${program} --size ${size} > result.txt`);
     expect(pullAndRun("sim", 64)).toBe("curl -fsS -H _ _ _ -o _ _ && chmod _ _ && ./sim --size _ _ _");
     expect(pullAndRun("sim", 128)).toBe(pullAndRun("sim", 64));
     expect(pullAndRun("solver", 64)).not.toBe(pullAndRun("sim", 64));

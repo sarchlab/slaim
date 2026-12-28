@@ -14,9 +14,10 @@ import type { LanguageModel } from "ai";
 import { z } from "zod";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
-import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, contentHash, jobDir, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
+import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, contentHash, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
 import { targetOf, type Dispatcher } from "./dispatcher.ts";
 import type { Executor } from "./executor/types.ts";
+import { inputDir as inputDirOf } from "./inputs.ts";
 import { instructions } from "./instructions.ts";
 import { HOST_KEY, JoinRequests, fingerprint as hostKeyFingerprint, joinScript, type JoinRequest, type JoinRequestView } from "./join.ts";
 import type { Monitor } from "./monitor.ts";
@@ -79,6 +80,41 @@ const resourcesSchema = z.strictObject({
   diskMb: z.number().min(0).optional(),
 });
 
+/** Below a directory, whatever that is, and in the form that names each file in one way. */
+const isRelativePath = (path: string) => path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path);
+
+/**
+ * Whether every machine can make a file of this name in a task's directory:
+ * a start that cannot would count as the machine's failure, again and again.
+ * There, slaim keeps `stdout`, `stderr` and `.slaim` for itself; macOS does
+ * not tell upper from lower case.
+ */
+const isInputName = (name: string) =>
+  isRelativePath(name) && name.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(name) <= 1000 && !/^(stdout|stderr|\.slaim)(\/|$)/i.test(name);
+
+/** Two names of which one would have to be a file and a directory that holds the other, if there are any. */
+function clash(names: string[]): [string, string] | undefined {
+  const known = new Map(names.map((n) => [n.toLowerCase(), n]));
+  for (const name of names) {
+    const parts = name.toLowerCase().split("/");
+    for (let n = 1; n < parts.length; n++) {
+      const file = known.get(parts.slice(0, n).join("/"));
+      if (file !== undefined) return [file, name];
+    }
+  }
+  return undefined;
+}
+
+/** Files that slaim puts in a task's directory: the path of each among the job's uploads, by its name there. */
+const inputsSchema = z.record(z.string(), z.string().refine(isRelativePath, "not a plain relative path"))
+  .superRefine((inputs, ctx) => {
+    for (const name of Object.keys(inputs).filter((n) => !isInputName(n))) {
+      const message = 'not a name for an input file: it must be a plain relative path, of at most 255 bytes between slashes and 1000 in all, and not "stdout", "stderr" or ".slaim"';
+      ctx.addIssue({ code: "custom", path: [name], message });
+    }
+  })
+  .default({});
+
 /** How long a task takes, as its owner expects: for planning only, it limits nothing. */
 const estimateSchema = z.number().positive().optional();
 
@@ -87,14 +123,16 @@ const taskSchema = z.strictObject({
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()).default({}),
   resources: resourcesSchema.default({}),
   estimateMinutes: estimateSchema,
+  inputs: inputsSchema,
 });
 
 const jobSchema = z.strictObject({
   name: z.string().max(200).default(""),
   intent: z.string().max(4000).default(""),
-  /** For the tasks that do not say otherwise, as is `estimateMinutes`. */
+  /** For the tasks that do not say otherwise, as are `estimateMinutes` and each name in `inputs`. */
   resources: resourcesSchema.default({}),
   estimateMinutes: estimateSchema,
+  inputs: inputsSchema,
   constraints: z
     .strictObject({
       os: z.enum(["linux", "macos"]).optional(),
@@ -117,18 +155,24 @@ const batchSchema = z.strictObject({
 });
 
 /**
- * Submitted tasks as they are stored: each resource, and the estimate, is the
- * task's own, or else the job's default. One task without cores or memory
+ * Submitted tasks as they are stored: each resource, the estimate, and each
+ * input by its name, is the task's own, or else the job's default. One task
+ * without cores or memory, or with inputs that cannot stand side by side,
  * refuses them all.
  */
-function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultResources" | "defaultEstimateMinutes">): NewTask[] {
-  return tasks.map(({ command, env, resources, estimateMinutes = job.defaultEstimateMinutes }, i) => {
+function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultResources" | "defaultEstimateMinutes" | "defaultInputs">): NewTask[] {
+  return tasks.map(({ command, env, resources, estimateMinutes = job.defaultEstimateMinutes, inputs: own }, i) => {
     const { cores, memoryMb, gpus = 0, diskMb = 0 } = { ...job.defaultResources, ...resources };
     if (cores === undefined || memoryMb === undefined) {
       const missing = [cores === undefined && "cores", memoryMb === undefined && "memoryMb"].filter(Boolean).join(" and ");
       throw new HTTPException(400, { message: `tasks[${i}] has no ${missing}: give it in the task's resources, or in the job's for all tasks` });
     }
-    return { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, fingerprint: fingerprint(command) };
+    const inputs = { ...job.defaultInputs, ...own };
+    const [file, inside] = clash(Object.keys(inputs)) ?? [];
+    if (file !== undefined) {
+      throw new HTTPException(400, { message: `tasks[${i}] has the inputs ${file} and ${inside}: ${file} cannot be a file and a directory` });
+    }
+    return { command, env, cores, memoryMb, gpus, diskMb, estimateMinutes, inputs, fingerprint: fingerprint(command) };
   });
 }
 
@@ -247,8 +291,7 @@ function relativePath(c: Context, marker: string): string {
   const raw = new URL(c.req.url).pathname;
   const at = raw.indexOf(marker);
   const path = at < 0 ? "" : decodeURIComponent(raw.slice(at + marker.length));
-  const ok = path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path);
-  if (!ok) throw new HTTPException(400, { message: "invalid file path" });
+  if (!isRelativePath(path)) throw new HTTPException(400, { message: "invalid file path" });
   return path;
 }
 
@@ -260,7 +303,7 @@ const download = (stream: Readable, type = "application/octet-stream") =>
 export function createApi(ctx: ApiContext): Hono<Env> {
   const { config, store, settings, chatgpt, auth, executor, dispatcher, monitor, policy } = ctx;
   const app = new Hono<Env>();
-  const inputDir = (job: Job) => join(ctx.dataDir, jobDir(job), "inputs");
+  const inputDir = (job: Job) => inputDirOf(ctx.dataDir, job);
   const stagingDir = join(ctx.dataDir, "staging");
   const joinRequests = new JoinRequests();
 
@@ -395,7 +438,13 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.post("/api/jobs", async (c) => {
     const j = parse(jobSchema, await bodyWithTasks(c));
     const user = c.get("user").login;
-    const defaults = { defaultResources: j.resources, defaultEstimateMinutes: j.estimateMinutes ?? null };
+    const defaults = { defaultResources: j.resources, defaultEstimateMinutes: j.estimateMinutes ?? null, defaultInputs: j.inputs };
+    const tasks = newTasks(j.tasks, defaults);
+    if (!j.hold && tasks.some((t) => Object.keys(t.inputs!).length > 0)) {
+      throw new HTTPException(400, {
+        message: 'a job whose tasks have inputs must be submitted with "hold": true: the files can be uploaded only once the job exists. Upload them, then start the job',
+      });
+    }
     // With its event or not at all; so it is with everything that wakes the policy agent.
     const jobId = store.transaction(() => {
       const jobId = store.createJob({
@@ -410,7 +459,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
         held: j.hold,
         acceptsTasks: j.open,
         ...defaults,
-        tasks: newTasks(j.tasks, defaults),
+        tasks,
       });
       policy.emit(store.jobSubmitted(store.getJob(jobId)!));
       return jobId;

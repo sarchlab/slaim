@@ -4,8 +4,9 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
-import type { Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec } from "./types.ts";
+import type { CachedFile, Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -14,14 +15,14 @@ export interface SshOptions {
   hostKeysDir: string;
   /** Extra arguments for every ssh invocation; asked each time, so a change applies to the next command. */
   extraArgs?: () => string[];
-  /** Kills a command (other than a file stream) that takes longer. */
+  /** Kills a command (other than the transfer of a file) that takes longer. */
   timeoutMs?: number;
 }
 
 /**
  * Sessions per host. sshd accepts 10 per connection by default (MaxSessions);
- * stay below. File streams can last long, so they have a limit of their own
- * and can never hold up the short control commands (poll, probe, start).
+ * stay below. File transfers, either way, can last long, so they have a limit of
+ * their own and can never hold up the short control commands (poll, probe, start).
  */
 const MAX_SESSIONS = { control: 4, stream: 3 };
 type SessionKind = keyof typeof MAX_SESSIONS;
@@ -100,8 +101,12 @@ export class SshExecutor implements Executor {
     };
   }
 
-  /** The command line that gives a POSIX shell on the target, reading its script from stdin. */
-  protected argv(target: Connection, ...sshArgs: string[]): string[] {
+  /**
+   * The command line that runs `command` on the target, by default a POSIX
+   * shell that reads its script from stdin. sshd gives it to the account's
+   * login shell.
+   */
+  protected argv(target: Connection, sshArgs: string[] = [], command = "sh"): string[] {
     const pin = this.pin(target);
     return [
       "ssh",
@@ -122,7 +127,7 @@ export class SshExecutor implements Executor {
       ...sshArgs,
       "-l", target.user,
       target.host,
-      "sh",
+      command,
     ];
   }
 
@@ -141,14 +146,19 @@ export class SshExecutor implements Executor {
     };
   }
 
-  private spawnShell(target: Connection, script: string): ChildProcess {
-    const [command, ...args] = this.argv(target);
+  private spawnCommand(target: Connection, remoteCommand?: string, signal?: AbortSignal): ChildProcess {
+    const [command, ...args] = this.argv(target, [], remoteCommand);
     if (!target.newHostKey) { // else nothing is left open
-      const close = this.argv(target, "-O", "exit");
+      const close = this.argv(target, ["-O", "exit"]);
       this.closing.set(close.join(" "), close);
     }
-    const child = spawn(command!, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command!, args, { stdio: ["pipe", "pipe", "pipe"], signal });
     child.stdin!.on("error", () => {}); // the exit status reports a dead connection
+    return child;
+  }
+
+  private spawnShell(target: Connection, script: string): ChildProcess {
+    const child = this.spawnCommand(target);
     child.stdin!.end(script + "\n");
     return child;
   }
@@ -243,6 +253,30 @@ export class SshExecutor implements Executor {
     if (r === null) return false;
     this.ok(target, r);
     return true;
+  }
+
+  async missingInputs(target: Target, files: CachedFile[]): Promise<string[]> {
+    const missing = await this.runOk(target, scripts.missingInputsScript(target.workDir, files));
+    return missing.split("\n").filter(Boolean);
+  }
+
+  async putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {
+    const release = await this.acquire(target, "stream");
+    try {
+      signal.throwIfAborted();
+      const child = this.spawnCommand(target, `sh -c ${scripts.sq(scripts.putInputScript(target.workDir, file))}`, signal);
+      let stderr = "";
+      child.stdout!.resume();
+      child.stderr!.on("data", (d) => (stderr += d));
+      const [code] = await Promise.all([
+        new Promise<number | null>((resolve, reject) => child.on("error", reject).on("close", resolve)),
+        // If the content cannot be read or sent to its end, the script finds it too short, or is gone.
+        pipeline(content, child.stdin!).catch(() => {}),
+      ]);
+      if (code !== 0) throw new Error(`sending an input file to ${target.host} failed (exit ${code}): ${stderr.trim()}`);
+    } finally {
+      release();
+    }
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {

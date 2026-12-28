@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SshExecutor } from "../src/executor/ssh.ts";
 import type { Target, TaskStatus } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
@@ -12,7 +13,8 @@ import { tempDir } from "./helpers.ts";
  * Runs the worker scripts with the local `sh` instead of over SSH, in a
  * temporary home directory. This exercises the scripts on the OS the tests
  * run on (the Docker integration tests cover only Linux). Like sshd, it
- * gives every command its own session and process group.
+ * gives every command its own session and process group, and to a shell to
+ * take apart.
  */
 class LocalExecutor extends SshExecutor {
   home = tempDir();
@@ -21,9 +23,9 @@ class LocalExecutor extends SshExecutor {
   }
   /** Set while there is no command line to run, as when the host key on record cannot be read. */
   failure: Error | null = null;
-  protected override argv(): string[] {
+  protected override argv(_target: Target, _sshArgs: string[] = [], command = "sh"): string[] {
     if (this.failure) throw this.failure;
-    return ["perl", "-MPOSIX", "-e", "setsid(); exec @ARGV", "env", `HOME=${this.home}`, "sh"];
+    return ["perl", "-MPOSIX", "-e", "setsid(); exec @ARGV", "env", `HOME=${this.home}`, "sh", "-c", command];
   }
   /** Streams the output of an arbitrary script, as the file downloads do. */
   streamOf(script: string): Promise<Readable> {
@@ -301,4 +303,94 @@ describe("worker scripts on this machine", () => {
     await new Promise((r) => setTimeout(r, 1500));
     expect(spawnSync("kill", ["-0", wrapper]).status).not.toBe(0);
   }, 30_000);
+});
+
+describe("input files on this machine", () => {
+  const never = new AbortController().signal;
+  const fileOf = (content: Buffer) => ({ hash: createHash("sha256").update(content).digest("hex"), size: content.length });
+  const put = async (executor: SshExecutor, content: Buffer) => {
+    const file = fileOf(content);
+    await executor.putInput(here, file, Readable.from([content]), never);
+    return file;
+  };
+  const cached = (executor: LocalExecutor) => readdirSync(executor.dir("cache")).sort();
+
+  it("reach the tasks as they are, whatever bytes they hold and whatever they are called, as copies that a task may change", async () => {
+    const executor = new LocalExecutor();
+    // The first of them would do harm if a shell took it for its script.
+    const text = Buffer.from("exit 7\n'\"$(exit 8)\n\0\r\n\\");
+    const contents = [text, Buffer.concat([Buffer.from(Array.from({ length: 256 }, (_, i) => i)), randomBytes(3_000_000)]), Buffer.alloc(0)];
+    const program = Buffer.from("#!/bin/sh\necho \"ran with $1\"\n");
+    const files = [...contents, program].map(fileOf);
+    expect(await executor.missingInputs(here, files)).toEqual(files.map((f) => f.hash));
+    await Promise.all([...contents, program].map((c) => put(executor, c)));
+    expect(await executor.missingInputs(here, files)).toEqual([]);
+    expect(cached(executor)).toEqual(files.map((f) => f.hash).sort());
+
+    const names = ["plain", "a dir/it's \"in\" $HOME/x y", "-rf", "bin/run"];
+    const start = (runDir: string, command: string) => executor.startTask(here, { runDir, command, env: {}, inputs: names.map((name, i) => ({ name, hash: files[i]!.hash })) });
+    await start("40-0", "bin/run here && echo more >> bin/run && rm ./-rf && : > plain");
+    expect(await until(executor, "40-0", (s) => s.state === "exited")).toMatchObject({ exitCode: 0 });
+    expect(readFileSync(join(executor.dir("40-0"), "stdout"), "utf8")).toBe("ran with here\n");
+    expect(readFileSync(join(executor.dir("40-0"), names[1]!)).equals(contents[1]!)).toBe(true);
+    // The next one gets what was uploaded, not what the first made of it.
+    await start("41-0", "true");
+    for (const [i, content] of [...contents, program].entries()) expect(readFileSync(join(executor.dir("41-0"), names[i]!)).equals(content), names[i]).toBe(true);
+  });
+
+  it("are in the cache whole or not at all, and one that was cut short there is sent again", async () => {
+    const executor = new LocalExecutor();
+    const content = Buffer.from("0123456789");
+    const file = fileOf(content);
+    await expect(executor.putInput(here, file, Readable.from([content.subarray(0, 9)]), never)).rejects.toThrow(/only part of the file arrived/);
+    const breaks = Readable.from((async function* () {
+      yield content.subarray(0, 5);
+      throw new Error("read error");
+    })());
+    await expect(executor.putInput(here, file, breaks, never)).rejects.toThrow(/only part of the file arrived/);
+    expect(cached(executor)).toEqual([]);
+
+    await put(executor, content);
+    writeFileSync(join(executor.dir("cache"), file.hash), "01234"); // as after a crash of the machine
+    expect(await executor.missingInputs(here, [file])).toEqual([file.hash]);
+    await put(executor, content);
+    expect(readFileSync(join(executor.dir("cache"), file.hash), "utf8")).toBe("0123456789");
+  });
+
+  it("can be broken off while they are sent", async () => {
+    const executor = new LocalExecutor();
+    const abort = new AbortController();
+    const file = { hash: "a".repeat(64), size: 1_000_000 };
+    const endless = new Readable({ read() {} });
+    endless.push("the beginning");
+    const sending = executor.putInput(here, file, endless, abort.signal);
+    await vi.waitFor(() => expect(cached(executor)).toHaveLength(1));
+    abort.abort();
+    await expect(sending).rejects.toThrow(/abort/);
+    expect(await executor.missingInputs(here, [file])).toEqual([file.hash]);
+    await expect(executor.putInput(here, file, endless, abort.signal)).rejects.toThrow(/abort/);
+  });
+
+  it("are deleted from the cache once no start has used them for long, when another one comes", async () => {
+    const executor = new LocalExecutor();
+    const [used, unused, recent] = await Promise.all(["used", "unused", "recent"].map((s) => put(executor, Buffer.from(s))));
+    const age = (name: string, days: number) => {
+      const at = Date.now() / 1000 - days * 86_400;
+      utimesSync(join(executor.dir("cache"), name), at, at);
+    };
+    writeFileSync(join(executor.dir("cache"), "left-over.part"), "of a transfer that broke");
+    for (const name of [used!.hash, unused!.hash, "left-over.part"]) age(name, 16);
+    age(recent!.hash, 13);
+    expect(await executor.missingInputs(here, [used!])).toEqual([]);
+    const added = await put(executor, Buffer.from("new"));
+    expect(cached(executor)).toEqual([used!.hash, recent!.hash, added.hash].sort());
+    expect(statSync(join(executor.dir("cache"), added.hash)).mode & 0o777).toBe(0o755);
+  });
+
+  it("must be there for a start: without one, nothing runs", async () => {
+    const executor = new LocalExecutor();
+    const start = executor.startTask(here, { runDir: "42-0", command: "true", env: {}, inputs: [{ name: "x", hash: "b".repeat(64) }] });
+    await expect(start).rejects.toThrow(/No such file/);
+    expect((await executor.poll(here, ["42-0"], [])).tasks.get("42-0")).toMatchObject({ state: "gone" });
+  });
 });
