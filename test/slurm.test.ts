@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PartitionSize } from "../src/executor/types.ts";
+import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
 import { dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
@@ -34,6 +34,17 @@ const pass = async (c: TestCluster, ms: number) => {
   vi.setSystemTime(Date.now() + ms);
   await c.tick();
 };
+/** Holds the checks of accounts on a partition back until `go`. */
+function holdChecks(c: TestCluster, partition: string) {
+  let go!: () => void;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  const check = c.executor.checkAccess.bind(c.executor);
+  const spy = vi.spyOn(c.executor, "checkAccess").mockImplementation(async (target) => {
+    if (target.slurm!.partition === partition) await held;
+    return check(target);
+  });
+  return { go, spy };
+}
 const task = async (c: TestCluster, id: number) => (await c.api("admin", "GET", `/api/tasks/${id}`)).body;
 const reasons = async (c: TestCluster, id: number) => (await c.api("admin", "GET", `/api/tasks/${id}/history`)).body.map((e: { reason: string }) => e.reason);
 const machine = async (c: TestCluster, name = "cluster") => (await c.api("alice", "GET", "/api/machines")).body.find((m: { name: string }) => m.name === name);
@@ -103,6 +114,18 @@ describe("adding a partition of a Slurm cluster", () => {
     await c.api("bob", "PUT", `/api/slurm/${LOGIN}`, { username: "bob-hpc" });
     expect((await add(c, "second", "other")).body).toMatchObject({ status: "ready", inSlurm: { accounts: { connected: 2, working: 1 } } });
     expect((await add(c, "third", "nosuch")).body).toMatchObject({ status: "unprobed", error: "Slurm has no partition nosuch there" });
+  });
+
+  it("says so if it was removed while the accounts there were looked at, whatever has its name by then", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    const { go, spy } = holdChecks(c, "other");
+    const first = add(c, "second", "other");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    expect((await c.api("admin", "DELETE", "/api/admin/machines/second")).status).toBe(200);
+    expect((await add(c, "second", "batch")).body).toMatchObject({ status: "ready", slurm: { partition: "batch" } });
+    go();
+    expect(await first).toMatchObject({ status: 409, body: { error: "machine second was removed or changed while it was being probed" } });
   });
 
   it("does not change its account or directory, which are not slaim's, nor take its name for a machine that joins", async () => {
@@ -448,6 +471,45 @@ describe("tasks on a partition", () => {
     expect((await again.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(false);
     expect((await again.api("alice", "POST", `/api/slurm/${LOGIN}/check`)).body.clusters[0].partitions[0]).toMatchObject({ works: true, error: null });
   });
+
+  it("say so also after what was under way then: a start that fails, and a check that nobody asked for", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await add(c, "second", "other");
+    const access = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions as { error: string | null }[];
+    const notSeen = expect.stringContaining("the compute nodes do not see the work directory");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    c.enqueue(1, "cluster", 1);
+    await c.tick();
+    let fail!: (e: Error) => void;
+    vi.spyOn(c.executor, "startTask").mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    c.enqueue(1, "cluster", 1);
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    vi.setSystemTime(Date.now() + MINUTE);
+    await c.slaim.monitor.requestTick();
+    expect((await access())[0]!.error).toEqual(notSeen);
+    fail(new Error("sbatch: error: Requested node configuration is not available"));
+    await c.slaim.dispatcher.settled();
+    expect((await reasons(c, 2)).at(-1)).toBe("start_failed");
+    expect((await access())[0]!.error).toEqual(notSeen);
+
+    // One check is for all partitions of a cluster. The tasks on each are asked about meanwhile.
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    c.enqueue(1, "second", 1);
+    await c.tick();
+    c.login.reachable = false;
+    for (let i = 0; i < 3; i++) await pass(c, MINUTE);
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    expect(await access()).toMatchObject([{ error: "cannot reach login" }, { error: "cannot reach login" }]);
+    c.login.reachable = true;
+    c.executor.end(c.slaim.store.runningTasks("second").map((t) => dir(`${t.id}-${t.attempt}`))[0]!, "directory_not_seen");
+    const check = holdChecks(c, "batch");
+    const passed = pass(c, 5 * MINUTE);
+    await vi.waitFor(async () => expect((await access())[1]!.error).toEqual(notSeen));
+    check.go();
+    await passed;
+    expect(await access()).toMatchObject([{ error: null }, { error: notSeen }]);
+  });
 });
 
 describe("a cluster whose login node does not answer", () => {
@@ -494,6 +556,21 @@ describe("a cluster whose login node does not answer", () => {
     await c.api("alice", "DELETE", `/api/slurm/${LOGIN}`);
     await c.tick();
     expect(await machine(c)).toMatchObject({ status: "unprobed", error: null });
+  });
+
+  it.each(["alice", "bob"])("is ready if anybody can use the partition, whatever is wrong for %s", async (user) => {
+    const c = await withPartition();
+    const probe = c.executor.probe.bind(c.executor);
+    vi.spyOn(c.executor, "probe").mockImplementation(async (target) => {
+      if (target.user === `${user}-hpc`) throw new PartitionError("the login node has no sinfo");
+      return probe(target);
+    });
+    await connect(c, user);
+    expect(await machine(c)).toMatchObject({ status: "unprobed", error: "the login node has no sinfo" });
+    await connect(c, user === "alice" ? "bob" : "alice");
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
   });
 
   it("learns after a restart of the head what became of its tasks", async () => {

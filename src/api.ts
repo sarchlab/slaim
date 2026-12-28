@@ -1247,8 +1247,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       throw new HTTPException(409, { message: `for ${other.name}, slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });
     }
     store.addMachine(m);
-    if (m.slurm) await ctx.partitions.checkAll(store.getMachine(m.name)!);
-    const probed = await probe(store.getMachine(m.name)!);
+    const added = store.getMachine(m.name)!; // another one may have the name by the time the accounts are checked
+    if (m.slurm) await ctx.partitions.checkAll(added);
+    const probed = await probe(added);
     machinesChanged();
     return c.json(machineView(probed), 201);
   });

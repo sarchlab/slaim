@@ -282,7 +282,11 @@ export class Dispatcher {
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
         if (!lost && sending) this.store.addKill(machine.name, dir);
         // Others' accounts may work on a partition: only this user's tasks are kept from it, until a check of the account succeeds.
-        if (machine.slurm) return this.store.setSlurmAccess(machine, job.user, message);
+        // If they are already, what is known stays: it may be something that no check can find (`DIRECTORY_NOT_SEEN`).
+        if (machine.slurm) {
+          if (this.store.hasSlurmAccess(machine, job.user)) this.store.setSlurmAccess(machine, job.user, message);
+          return;
+        }
         // The machine takes no more tasks until a probe of it succeeds, so a
         // machine that cannot start tasks is not tried over and over. The
         // agent is told, as by the monitor (a draining machine stays

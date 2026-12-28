@@ -100,7 +100,7 @@ export class Partitions {
     const failed = "error" in answer;
     this.polled.set(key, { at: now, failures: failed ? failures + 1 : 0, undelivered: failed ? undelivered : (answer.result.undelivered ?? []) });
     // Their tasks go on there; only no more of them start.
-    if (failed && failures + 1 >= this.options().unreachableAfterPolls && access.error === null) this.store.setSlurmAccess(machine, user, answer.error.message);
+    if (failed && failures + 1 >= this.options().unreachableAfterPolls && this.store.hasSlurmAccess(machine, user)) this.store.setSlurmAccess(machine, user, answer.error.message);
     return !failed;
   }
 
@@ -123,14 +123,18 @@ export class Partitions {
     this.checking.add(key);
     try {
       // With the cluster's other partitions where it is due, so that a login that is refused is tried only once.
-      await this.check(user, this.store.partitionsAt(address).filter(isDue));
+      await this.check(user, this.store.partitionsAt(address).filter(isDue), isDue);
     } finally {
       this.checking.delete(key);
     }
   }
 
-  /** Finds out whether a user's tasks may start on these partitions of one cluster, and records it. */
-  private async check(user: string, partitions: Machine[]): Promise<void> {
+  /**
+   * Finds out whether a user's tasks may start on these partitions of one
+   * cluster, and records it, unless by then something else is known that
+   * counts more (`stillDue`).
+   */
+  private async check(user: string, partitions: Machine[], stillDue = (_: Machine) => true): Promise<void> {
     let refused: string | null = null;
     for (const m of partitions) {
       const account = this.store.getSlurmAccount(user, addressKey(m));
@@ -138,14 +142,14 @@ export class Partitions {
       const error: string | null = refused ?? (await this.executor.checkAccess(this.target(m, user)).then(() => null, (e) => (e as Error).message));
       // If the user has changed the account meanwhile, that has a check of its own.
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
-      if (!this.store.isRegistered(m)) continue;
+      if (keyIsRefused(m, account, error)) refused = error;
+      if (!this.store.isRegistered(m) || !stillDue(m)) continue;
       this.store.transaction(() => {
         const worked = this.store.hasSlurmAccess(m, user);
         this.store.setSlurmAccess(m, user, error);
         if (error === null && !worked) this.announce(m, user);
       });
       if (error === null) this.polled.delete(keyOf(m, user)); // what failed before says nothing any more
-      if (keyIsRefused(m, account, error)) refused = error;
     }
   }
 
@@ -194,17 +198,22 @@ export class Partitions {
     }
   }
 
-  /** Null if no account gets an answer. */
+  /**
+   * Null if no account gets an answer from Slurm. That the partition cannot be
+   * used counts only if no account finds otherwise: a user's own environment may
+   * hide Slurm's commands from slaim, and Slurm a partition from an account.
+   */
   private async look(machine: Machine): Promise<ProbeResult | PartitionError | null> {
+    let error: PartitionError | null = null;
     for (const a of this.store.slurmAccess(machine)) {
       if (keyIsRefused(machine, a, a.error)) continue;
       try {
         return await this.executor.probe(this.target(machine, a.user));
       } catch (e) {
-        if (e instanceof PartitionError) return e;
+        if (e instanceof PartitionError) error ??= e;
       }
     }
-    return null;
+    return error;
   }
 }
 
