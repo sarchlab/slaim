@@ -224,6 +224,7 @@ const machineSchema = z.strictObject({
   const wrong = (field: string, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
   if (m.sshUser !== undefined) wrong("sshUser", "a partition has none: each user connects an account of their own");
   if (m.capCores === undefined) wrong("capCores", "is needed for a partition: how many cores slaim may take there, over all users");
+  else if (!Number.isInteger(m.capCores)) wrong("capCores", "is a whole number for a partition: Slurm gives out whole cores only");
   if (m.capGpus !== undefined) wrong("capGpus", "slaim does not use the GPUs of partitions");
 });
 
@@ -721,20 +722,23 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   /**
    * An account cannot be changed or removed while tasks of its user run there,
    * which could then be neither polled nor killed. `?force=true` gives up only
-   * the kills that are left to do, for a cluster that is gone for good.
+   * the kills that are left to do, for a cluster that is gone for good. It does
+   * so at all of the addresses, so the refusal names each.
    */
-  const requireUnused = (c: Context, login: string, address: string, mayForce = true) => {
-    const mine = (user: string) => userKey(user) === userKey(login);
-    let running = 0;
-    let unfinished = 0;
-    for (const m of store.partitionsAt(address)) {
-      running += store.runningTasks(m.name).filter((t) => mine(t.job.user)).length;
-      unfinished += dispatcher.startingOn(m.name, login) + store.pendingKills(m.name).filter((dir) => ownerOf(dir) === userKey(login)).length;
-    }
-    if (running > 0) throw new HTTPException(409, { message: `${running} tasks of ${login} are still running at ${address}, or wait there in Slurm: cancel them or wait until they are over` });
-    if (unfinished > 0 && !(mayForce && c.req.query("force") === "true")) {
+  const requireUnused = (c: Context, login: string, addresses: string[], mayForce = true) => {
+    /** How many there are at which address, e.g. "2 at login:22, 1 at gate:22"; empty if there are none. */
+    const places = (count: (m: Machine) => number) =>
+      addresses
+        .map((address) => ({ address, n: store.partitionsAt(address).reduce((n, m) => n + count(m), 0) }))
+        .filter(({ n }) => n > 0)
+        .map(({ address, n }) => `${n} at ${address}`)
+        .join(", ");
+    const running = places((m) => store.runningTasks(m.name).filter((t) => userKey(t.job.user) === userKey(login)).length);
+    if (running) throw new HTTPException(409, { message: `tasks of ${login} are still running, or wait in Slurm: ${running}. Cancel them or wait until they are over.` });
+    const unfinished = places((m) => dispatcher.startingOn(m.name, login) + store.pendingKills(m.name).filter((dir) => ownerOf(dir) === userKey(login)).length);
+    if (unfinished && !(mayForce && c.req.query("force") === "true")) {
       throw new HTTPException(409, {
-        message: `${unfinished} cancelled or lost tasks of ${login} may still be running at ${address}; slaim cancels them when it next reaches it. Wait${mayForce ? ", or use ?force=true if the cluster is gone for good" : ""}.`,
+        message: `cancelled or lost tasks of ${login} may still be running: ${unfinished}. slaim cancels them when it next gets there. Wait${mayForce ? ", or use ?force=true if all that is named here is gone for good" : ""}.`,
       });
     }
   };
@@ -758,7 +762,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     ctx.userKeys.ensure(login);
     const before = store.getSlurmAccount(login, address);
     if (before?.username !== wanted.username || before.account !== wanted.account) {
-      if (before) requireUnused(c, login, address, false);
+      if (before) requireUnused(c, login, [address], false);
       store.saveSlurmAccount({ user: login, address, ...wanted });
     }
     await checkAccount(login, address);
@@ -771,7 +775,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   });
   app.delete("/api/slurm/:address", (c) => {
     const { user, address } = ownAccount(c);
-    requireUnused(c, user, address);
+    requireUnused(c, user, [address]);
     store.deleteSlurmAccount(user, address);
     dispatcher.schedule(); // their pending tasks leave the partitions' queues
     return c.json(slurmView(user));
@@ -1119,7 +1123,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const user = store.getUser(c.req.param("login"));
     if (!user) throw new HTTPException(404, { message: "no such user" });
     if (user.login === actingAdmin(c).login) throw new HTTPException(409, { message: "you cannot remove yourself; another admin can" });
-    for (const { address } of store.slurmAccounts(user.login)) requireUnused(c, user.login, address);
+    requireUnused(c, user.login, store.slurmAccounts(user.login).map((a) => a.address));
     store.deleteUser(user.login); // with their accounts on clusters
     ctx.userKeys.delete(user.login);
     dispatcher.schedule();

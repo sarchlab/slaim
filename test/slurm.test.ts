@@ -62,6 +62,7 @@ describe("adding a partition of a Slurm cluster", () => {
     };
     await refused({ sshUser: "slaim" }, /each user connects an account of their own/);
     await refused({ capCores: undefined }, /how many cores slaim may take there/);
+    await refused({ capCores: 1.5 }, /whole cores only/);
     await refused({ capGpus: 1 }, /does not use the GPUs/);
     await refused({ slurm: { partition: "a b" } }, /not a partition's name/);
     await refused({ slurm: { partition: "batch", setup: "one\ntwo" } }, /a single line/);
@@ -249,7 +250,7 @@ describe("a user's own account on a cluster", () => {
     const remove = (query = "") => c.api("alice", "DELETE", `/api/slurm/${LOGIN}${query}`);
     const removeUser = (query = "") => c.api("admin", "DELETE", `/api/admin/users/alice${query}`);
     for (const attempt of [change, remove, () => remove("?force=true"), removeUser, () => removeUser("?force=true")]) {
-      expect(await attempt()).toMatchObject({ status: 409, body: { error: expect.stringContaining("1 tasks of alice are still running") } });
+      expect(await attempt()).toMatchObject({ status: 409, body: { error: "tasks of alice are still running, or wait in Slurm: 1 at login:22. Cancel them or wait until they are over." } });
     }
     expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "alice-hpc" })).status).toBe(200); // nothing new
     expect((await c.api("bob", "DELETE", `/api/slurm/${LOGIN}`)).status).toBe(200);
@@ -261,6 +262,32 @@ describe("a user's own account on a cluster", () => {
     expect((await remove("?force=true")).body.clusters).toMatchObject([{ username: null }]);
     await c.tick();
     expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+  });
+
+  it("is given up with its user only once the admin has been told of every cluster where something is left to kill", async () => {
+    const c = await withPartition();
+    const second = c.executor.addCluster("second", { batch: {} });
+    await add(c, "far", "batch", { host: "second" });
+    await connect(c, "alice");
+    await c.api("alice", "PUT", "/api/slurm/second:22", { username: "ada" });
+    second.slurm.keys.set("ada", [keyOf(c, "alice")]);
+    await c.api("alice", "POST", "/api/slurm/second:22/check");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "far");
+    await c.slaim.dispatcher.settled();
+    c.login.reachable = second.reachable = false;
+    const remove = async (query = "") => (await c.api("admin", "DELETE", `/api/admin/users/alice${query}`)).body;
+    await c.api("alice", "POST", "/api/jobs/1/cancel");
+    // What runs is in the way wherever it runs, also if the first address has only kills left.
+    expect((await remove("?force=true")).error).toBe("tasks of alice are still running, or wait in Slurm: 2 at second:22. Cancel them or wait until they are over.");
+    await c.api("alice", "POST", "/api/jobs/2/cancel");
+    await c.tick();
+    expect((await remove()).error).toBe(
+      "cancelled or lost tasks of alice may still be running: 1 at login:22, 2 at second:22. slaim cancels them when it next gets there. Wait, or use ?force=true if all that is named here is gone for good.",
+    );
+    expect(await remove("?force=true")).toEqual({ ok: true });
   });
 
   it("goes with its user, and so does their key", async () => {

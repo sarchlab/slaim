@@ -220,7 +220,7 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
 | Jump host | `[user@]host[:port]` of a machine through which the head gets to the login node; only if it cannot reach that directly. |
 | Partition | Its name in Slurm. |
-| Max cores | How many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. |
+| Max cores | A whole number: how many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. |
 | Max memory | The same for memory; may be left empty. |
 | Work directory | Relative to the home of each account. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |

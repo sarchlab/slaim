@@ -69,7 +69,7 @@ function Users() {
     run: ({ user, force }: { user: User; force?: boolean }) => api("DELETE", `${USERS}/${user.login}${force ? "?force=true" : ""}`),
     success: (_, { user }) => `${user.login} removed`,
     invalidates: [USERS],
-    onError: (error, { user, force }) => !force && offerForce(error, { title: `Force remove ${user.login}?`, onlyIf: "the cluster is gone for good", onConfirm: () => remove.mutate({ user, force: true }) }),
+    onError: (error, { user, force }) => !force && offerForce(error, { title: `Force remove ${user.login}?`, onlyIf: "every cluster named here is gone for good", onConfirm: () => remove.mutate({ user, force: true }) }),
   });
 
   return (
