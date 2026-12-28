@@ -207,13 +207,47 @@ describe("a start without an answer", () => {
     // Whether it has the job, Slurm does not say either.
     c.command("squeue", "echo 'Unable to contact slurm controller' >&2; exit 1");
     expect(await c.start({ runDir: other })).toBe(true);
+    c.runJob(other);
+    expect(c.has("stdout", other)).toBe(true);
+  });
+
+  it("runs nothing if it failed as far as anybody could see, and Slurm takes the job right then", async () => {
+    const c = cluster();
+    c.command("sbatch", "echo 'Socket timed out on send/recv operation' >&2; exit 1");
+    // Slurm starts the job as soon as it has answered that there is none.
+    const starts = `(cd "$HOME/slaim/${attempt}" && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD") >&2`;
+    c.command("squeue", starts);
+    await expect(c.start()).rejects.toThrow("Socket timed out");
+    expect(c.has(".slaim/node")).toBe(true);
+    expect(c.has("stdout")).toBe(false);
+  });
+
+  it("is given up if the job began while the start still had to find out that Slurm has it", async () => {
+    const c = cluster();
+    c.command("sbatch", "echo 'Socket timed out on send/recv operation' >&2; exit 1");
+    c.command("squeue", `(cd "$HOME/slaim/${attempt}" && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD") >&2; echo "slaim/${attempt}|COMPLETED|0:00"`);
+    expect(await c.start()).toBe(true);
+    expect(c.has("stdout")).toBe(false);
+    c.queue([attempt, "COMPLETED", "0:00"]);
+    c.command("squeue", 'cat "$(dirname "$0")/jobs"');
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone", why: undefined, node: "node7" });
+  });
+
+  it("does not take away the mark of a kill that comes while it finds out", async () => {
+    const c = cluster();
+    c.command("sbatch", "exit 1");
+    c.command("squeue", `touch "$HOME/slaim/${attempt}/.slaim/killed"; echo "slaim/${attempt}|PENDING|0:00"`);
+    expect(await c.start()).toBe(true);
+    c.runJob();
+    expect(c.has("stdout")).toBe(false);
   });
 
   it("runs if Slurm has taken it after all, although the start had found that it had not, and could not say so", async () => {
     const c = cluster();
     c.command("sbatch", "exit 1");
     await expect(c.start()).rejects.toThrow();
-    expect(c.has(".slaim/killed")).toBe(true);
     c.queue([attempt, "PENDING"]);
     expect(await c.status()).toMatchObject({ state: "waiting" });
     c.runJob();

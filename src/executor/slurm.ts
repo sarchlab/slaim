@@ -16,6 +16,7 @@ export const NO_ANSWER = 255;
  *   .slaim/batch.sh  what Slurm runs on the compute node
  *   .slaim/node      the name of that node, written there first of all
  *   .slaim/killed    made when the attempt is not to run any more
+ *   .slaim/refused   made when sbatch has failed: the same, unless Slurm turns out to have the job
  *   .slaim/ended     made when a poll first found the job over, or none: what Slurm said of it
  *
  * An attempt's job is found again by its name, `<workDir>/<runDir>`, so that
@@ -23,8 +24,9 @@ export const NO_ANSWER = 255;
  *
  * A submission can still be on its way when nobody waits for it any more: the
  * connection broke, or Slurm was slow. So an attempt is not taken for lost, or
- * for killed, because Slurm has no job of it now: `killed` must have been there
- * before Slurm was asked. What gets there later finds it, and does not run.
+ * for killed, or its start for failed, because Slurm has no job of it now: one
+ * of the two marks must have been there before Slurm was asked. What gets there
+ * later finds it, and does not run.
  */
 
 /**
@@ -59,7 +61,7 @@ const BATCH = `
 #!/bin/sh
 cd "$1" || exit 1
 echo "\${SLURMD_NODENAME:-$(hostname)}" > .slaim/node
-[ ! -e .slaim/killed ] || exit 0
+[ ! -e .slaim/killed ] && [ ! -e .slaim/refused ] || exit 0
 ps -o pgid= -p $$ | tr -d ' ' > .slaim/pgid
 exec /bin/sh .slaim/wrapper.sh
 `.trim();
@@ -76,11 +78,14 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
     `${sbatch(slurm, spec)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
-    // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet.
-    `job=$(squeue --noheader --states=all --user="$(id -un)" --name=${name}) || exit ${NO_ANSWER}`,
-    `[ -z "$job" ] || exit 0`,
-    "touch .slaim/killed",
-    "exit 1",
+    // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
+    // of its own, as that of a kill that comes meanwhile is not to be taken away.
+    `touch .slaim/refused || exit ${NO_ANSWER}`,
+    `job=$(squeue --noheader --states=all --user="$(id -un)" --name=${name}) || job=unknown`,
+    `[ -n "$job" ] || exit 1`,
+    // Without an answer too: the task is not started anywhere else before a poll has found out, so what Slurm has may run.
+    `rm -f .slaim/refused || exit ${NO_ANSWER}`,
+    `[ "$job" != unknown ] || exit ${NO_ANSWER}`,
   ].join("\n");
 }
 
@@ -161,9 +166,9 @@ for t in ${watch.map(sq).join(" ")}; do
     if [ ! -e "$s/ended" ] || late "$t"; then
       if [ "$state$node" != - ] || [ -e "$s/killed" ]; then lost=yes; fi
     fi
-  elif [ -e "$s/ended" ] || [ -e "$s/killed" ]; then
+  elif [ -e "$s/ended" ] || [ -e "$s/refused" ]; then
     # It was on its way, and has got there.
-    rm -f "$s/ended" "$s/killed"
+    rm -f "$s/ended" "$s/killed" "$s/refused"
   fi
   echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
   if [ -n "$code" ]; then stderr "$t"; fi
@@ -185,6 +190,7 @@ function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost 
   const what = { peakMemoryMb: mb(peak), node: node === "-" ? null : node, ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000 };
   const exitCode = code === "-" ? null : Number(code);
   const gone = (why?: GoneReason): TaskStatus => ({ state: "gone", why, ...what });
+  // Its command has ended by itself, and well: whatever Slurm says of the rest of the job, to run it again would repeat finished work.
   if (exitCode === 0) return { state: "exited", exitCode, stderrTail, ...what };
   if (state === "TIMEOUT") return gone("time_limit");
   if (state === "OUT_OF_MEMORY") return gone("memory_limit");
