@@ -91,13 +91,14 @@ exec /bin/sh .slaim/wrapper.sh
  * Makes the directories that hold all that slaim has in an account, the input
  * files and those of the tasks, for their owner only: strangers may have
  * accounts there too, and homes that others can enter are common. With the mode
- * for each, as no umask counts in a directory with a default ACL. Not by the
- * umask of the script, which Slurm would hand on to the task. One that is there
- * stays as it is: its owner may have opened it to others.
+ * for each, also on the way to the work directory, as no umask counts in a
+ * directory with a default ACL. Not by the umask of the script, which Slurm
+ * would hand on to the task. One that is there stays as it is: its owner may
+ * have opened it to others.
  */
 export const ownDirectories = (workDir: string) => {
-  const root = taskRoot(workDir);
-  return `(umask 077; mkdir -p -m 700 ${root} ${root}/cache ${root}/users)`;
+  const way = workDir.split("/").map((_, i, names) => names.slice(0, i + 1).join("/"));
+  return `(umask 077; mkdir -p -m 700 ${[...way, `${workDir}/cache`, `${workDir}/users`].map(taskRoot).join(" ")})`;
 };
 
 export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec): string {

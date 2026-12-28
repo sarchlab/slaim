@@ -198,6 +198,14 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     }
   });
 
+  it("keeps others out also on the way to a work directory that is not in the home itself", async () => {
+    const nested = { name: "nested", ...place(address), capCores: 1, workDir: "work/of/slaim", slurm: { partition: "batch" } };
+    expect((await api("admin", "POST", "/api/admin/machines", nested)).status).toBe(201);
+    await api("alice", "POST", `/api/slurm/${address}/check`);
+    expect(await access("alice", "nested")).toMatchObject({ works: true });
+    expect(await onHead("cd /home/alice && stat -c '%a %n' work work/of work/of/slaim")).toBe("700 work\n700 work/of\n700 work/of/slaim");
+  });
+
   it("cancels a task that runs, and one that waits in Slurm", async () => {
     const running = await start("alice", "batch", "sleep 321");
     await waitFor(running, runs);
