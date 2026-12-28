@@ -305,6 +305,21 @@ describe("asking Slurm about tasks", () => {
     expect(await c.status()).toMatchObject({ state: "gone", why: "memory_limit" });
   });
 
+  it("cannot tell the reason if Slurm forgot the job before anybody could ask", async () => {
+    const c = cluster();
+    await c.start({ command: "kill -KILL $$" });
+    c.runJob();
+    c.queue();
+    // All that is left is what its end left behind.
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 137, node: "node7" });
+
+    await c.start({ runDir: other });
+    writeFileSync(join(c.executor.dir(other), ".slaim/node"), "node7\n");
+    expect(await c.status(other)).toBeUndefined();
+    c.longAgo(other);
+    expect(await c.status(other)).toMatchObject({ state: "gone", why: undefined, node: "node7" });
+  });
+
   it("does not wait for the exit code of a job that is over where nothing can be written any more", async () => {
     const c = cluster();
     mkdirSync(c.executor.dir(attempt), { recursive: true });

@@ -244,10 +244,10 @@ only to hardware safety.
 
 ### Memory
 
-- Limits are **not enforced** (no cgroups on macOS), except by Slurm on its
-  clusters, where the reserve and the stops below do not apply. Instead slaim measures:
-  the head records each task's peak memory, VmHWM from `/proc` on Linux,
-  sampled RSS via `ps` on macOS.
+- Limits are **not enforced** (no cgroups on macOS), except by Slurm on clusters
+  that are set up for it. On no Slurm cluster do the reserve and the stops below
+  apply. Instead slaim measures: the head records each task's peak memory, VmHWM
+  from `/proc` on Linux, sampled RSS via `ps` on macOS.
 - **The policy agent decides** how much memory is booked for a task when it
   puts it in a machine's queue, above or below what the task declares, which
   is only its owner's guess. The dispatcher learns nothing by itself and goes
@@ -532,9 +532,11 @@ accounts there are personal.
   no answer, Slurm may have the task, now or later: it counts as running until
   slaim can ask. An attempt that is cancelled or given up while its submission
   may still be on its way is marked first, and does not run when it gets there.
-- **Limits are hard** there: a task that uses more memory than booked, or runs
-  into the time limit, is ended by Slurm and goes back to the global queue with
-  that reason in its history.
+- **Limits are hard** there: Slurm ends a task that runs into the time limit and,
+  if the cluster enforces memory, one that uses more than booked. It goes back to
+  the global queue with that reason in its history. Slurm forgets a job some
+  minutes after its end. If slaim could not ask in that time, the reason is not
+  known: the task goes back as lost, or has failed if its end left an exit code.
 - Slurm hands out resources itself: load and free memory are not measured, and no
   memory is reserved. A single task must fit on one node.
 - What has become of the tasks is asked about once a minute, as each user who has

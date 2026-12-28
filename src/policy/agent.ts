@@ -90,7 +90,7 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   free, a reserve apart; it learns nothing by itself. Too high a booking leaves the machine idle, too
   low a one gets a task stopped: when a machine's free memory falls into the reserve, the task started
   last that uses enough is stopped, queued again and starts over. A booking is no limit there: a task
-  may use more. It is one on a partition of Slurm (see below).
+  may use more. It can be one on a partition of Slurm (see below).
   What a task declares is only its owner's guess, often far off. Go by what similar tasks used at most
   (memoryUsed of a job; memoryByProgram and the tasks in query_job). Where their commands tell which
   are larger, book each by those like it, with some room above. Where nothing tells them apart, do not
@@ -104,12 +104,13 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
   (waitingInSlurm). With few or no idleNodes that can take long: prefer other machines for what is
   urgent. Only tasks of the users listed can run there, and a task may need no more than one of
-  largestTask. Its booking is a hard limit there: Slurm ends a task that uses more (memory_limit), so
-  leave more room above what such tasks used. Slurm also ends one that has run for maxMinutes
-  (time_limit; null: no limit): place no tasks there that take longer. One that was ended so must not
-  simply be placed there again, where it would start over and end the same way: choose a machine
-  without that limit, or if there is none leave it queued and say so in its job's session. What was
-  handed to Slurm goes on while the partition is unreachable.
+  largestTask. Take its booking for a hard limit there: Slurm ends a task that uses more (memory_limit)
+  if the cluster enforces memory, so leave more room above what such tasks used. Slurm also ends one
+  that has run for maxMinutes (time_limit; null: no limit): place no tasks there that take longer. One
+  that was ended so must not simply be placed there again, where it would start over and end the same
+  way: choose a machine without that limit, or if there is none leave it queued and say so in its job's
+  session. What was handed to Slurm goes on while the partition is unreachable, but how it ended may
+  not be known afterwards: a task that is lost then (process_gone) may have run into a limit too.
 - tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
   with its history, the last entry last; query_task shows the whole of one. Read it before you place such
   a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it

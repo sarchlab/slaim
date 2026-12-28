@@ -267,8 +267,11 @@ must be reached in the same way.
 - A task is handed to Slurm with `sbatch`: one node, its cores rounded up, the
   memory that the policy agent booked, and the partition's longest run time.
   The task's page shows that it waits in Slurm, and then the node it runs on.
-- Slurm ends a task that uses more memory than was booked, or that runs into
-  the time limit. It goes back to the global queue with that reason in its history.
+- Slurm ends a task that runs into the time limit and, if the cluster enforces
+  memory, one that uses more than was booked. It goes back to the global queue
+  with that reason in its history. Slurm forgets a job some minutes after its
+  end: if slaim could not ask it in that time, the task goes back as lost,
+  without the reason, or has failed if its end left an exit code behind.
 - Load and free memory are not measured, and no memory is kept free.
 - The head asks Slurm about once a minute, for each user with tasks there, and
   every few minutes what the partition is like (Admin > Monitor).
@@ -600,10 +603,11 @@ On a Slurm cluster the directory is in the home of the task's owner, its job in
 Slurm is named after it, and `scancel` ends it.
 A small wrapper records the exit code and samples the memory of the task's
 process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
-limits are not enforced, except by Slurm; the measured peaks tell the policy agent what to book
-for similar tasks. A tenth of each machine's memory is kept free: if a poll finds
-less, slaim stops one task there, the one started last that uses enough, and puts
-it back in the global queue, where the agent places it anew
+limits are not enforced, except by Slurm on clusters set up for it; the measured
+peaks tell the policy agent what to book for similar tasks. A tenth of each
+machine's memory is kept free: if a poll finds less, slaim stops one task there,
+the one started last that uses enough, and puts it back in the global queue,
+where the agent places it anew
 (see [Memory](docs/requirements.md#memory)). A task's page on the website shows its
 history: when it was put in which queue, started, stopped or lost, and why.
 Outputs stay on the worker until someone asks for them through the API; the

@@ -154,11 +154,12 @@ start with none:
 - JSON Lines work here too: \`{"batchId": "..."}\` on the first line, then
   one task per line.
 
-Memory is not enforced but measured, except on a Slurm cluster (section 8). What you declare is your best guess of the
-most a task uses; the policy agent decides from it, and from what similar tasks
-were seen to use, how much is booked for the task on its machine. So declare more
-for larger configurations rather than one figure for all, and say in the intent
-what makes a task larger. When a machine runs short of memory all the same, one
+Memory is not enforced but measured; only a Slurm cluster may enforce it
+(section 8). What you declare is your best guess of the most a task uses; the
+policy agent decides from it, and from what similar tasks were seen to use, how
+much is booked for the task on its machine. So declare more for larger
+configurations rather than one figure for all, and say in the intent what makes
+a task larger. When a machine runs short of memory all the same, one
 running task there is stopped and queued again: it starts over, in a new
 directory. A declaration that is far too low or too high is shown on the
 dashboard.
@@ -447,11 +448,13 @@ What is different there:
 - slaim hands a task to Slurm, where it may wait for a free node. It is
   \`running\` for slaim, with \`waitsInSlurm\` true, until Slurm has started it;
   a job's \`waitingInSlurm\` counts such tasks. \`node\` then names the node.
-- What is booked for a task is what it gets: Slurm ends a task that uses more
-  memory (\`memory_limit\` in its history), and one that runs for longer than
-  jobs may there (\`time_limit\`). It is queued again and starts over. Give
+- Slurm ends a task that runs for longer than jobs may there (\`time_limit\` in
+  its history) and, if the cluster enforces memory, one that uses more than is
+  booked for it (\`memory_limit\`). It is queued again and starts over. Give
   \`estimateMinutes\` for long tasks, so that they are not placed where they
-  cannot finish.
+  cannot finish. If slaim could not reach the cluster for some minutes, the
+  reason may be lost: such a task is queued again as \`process_gone\`, or has
+  failed with the exit code that its end left behind, e.g. 137 or 143.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.
