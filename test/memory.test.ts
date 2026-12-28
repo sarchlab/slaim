@@ -49,7 +49,7 @@ describe("the memory booked for a task", () => {
     await c.addMachine("m1");
     const groups: unknown[] = [];
     for (const [memoryMb, runs] of [[6000, 2], [200, 8], [undefined, 8]] as const) {
-      const id = await submit(c, 10);
+      const id = await submit(c, 10, { name: "sweep" });
       expect(await book(c, id, memoryMb)).toMatchObject({ ok: true, tasks: 10 });
       expect(places(c, id).filter((p) => p === "running m1")).toHaveLength(runs);
       const tasks = c.slaim.store.listTasks({ jobId: id, limit: 100 });
@@ -58,7 +58,7 @@ describe("the memory booked for a task", () => {
       expect(m1).toMatchObject({ usedMemoryMb: runs * 1000, scheduledMemoryMb: runs * (memoryMb ?? 1000) });
       c.executor.finish(dir(`${tasks.find((t) => t.state === "running")!.id}-0`, id), 0, 900);
       await c.tick();
-      groups.unshift(expect.objectContaining({ jobId: id, declaredMb: 1000, observedPeakMb: 900, scheduledMb: memoryMb ?? 1000 }));
+      groups.unshift(expect.objectContaining({ jobId: id, jobName: "sweep", declaredMb: 1000, observedPeakMb: 900, scheduledMb: memoryMb ?? 1000 }));
       expect(await get(c, "/api/memory")).toContainEqual(groups[0]);
       await c.api("alice", "POST", `/api/jobs/${id}/cancel`);
       await c.tick();

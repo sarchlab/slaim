@@ -1,5 +1,5 @@
 import { Button, Loader, NativeSelect, SegmentedControl, SimpleGrid, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
@@ -8,7 +8,7 @@ import { CopyBlock, Notice, Page, QueryError, Section, StateChip } from "../comp
 import { CapacityKey, CapacityPlot } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { chartsOf, currentUse, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
-import { cores, count, memory, num, plural, size } from "../format.ts";
+import { cores, count, memory, num, plural, size, sizeRange, type SizeRange } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const ADMIN = "/api/admin/machines";
@@ -179,6 +179,41 @@ function Tile({ machine: m, history }: { machine: Machine; history: MachineHisto
   );
 }
 
+/** The two kinds of machines: their charts mean different things. */
+const KINDS = [
+  {
+    title: "Machines over SSH",
+    slurm: false,
+    marks: <CapacityKey />,
+    about: `Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
+      The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
+      A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
+      A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.`,
+  },
+  {
+    title: "Slurm partitions",
+    slurm: true,
+    marks: <CapacityKey line="cores scheduled, all nodes" area="cores running (the others wait in Slurm), idle nodes" />,
+    about: `Tasks go to Slurm from the partition's queue, in its order as they fit, and none while it is draining.
+      Nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked if the cluster enforces memory.`,
+  },
+];
+
+/** The tiles of machines of one kind, between what the marks on them are and how such machines work. */
+const Tiles = ({ machines, history, marks, about }: { machines: Machine[]; history: MachineHistory | undefined; marks: ReactNode; about: string }) => (
+  <div>
+    <div className="keys" style={{ margin: "0 0 14px" }}>
+      <span className="muted">Last {HOURS} hours</span>
+      {marks}
+      <span className="muted">full height is the capacity slaim may use</span>
+    </div>
+    <div className="tiles">
+      {machines.map((m) => <Tile key={m.id} machine={m} history={history} />)}
+    </div>
+    <p className="sub" style={{ marginTop: 18 }}>{about}</p>
+  </div>
+);
+
 const STATUS_ORDER = ["unreachable", "error", "unprobed", "draining", "ready"];
 const byName = (a: Machine, b: Machine) => a.name.localeCompare(b.name, undefined, { numeric: true });
 const most = (of: (m: Machine) => number) => (a: Machine, b: Machine) => of(b) - of(a) || byName(a, b);
@@ -192,6 +227,41 @@ const SORTS = [
   { value: "queue", label: "Sort by queue", compare: most((m) => m.queue?.tasks ?? 0) },
 ];
 
+/** That tasks of a job use much more memory than they declared, or much less. */
+export interface MemoryDifference {
+  jobId: number;
+  jobName: string;
+  user: string;
+  mismatch: "over" | "under";
+  /** Those with a measured peak. */
+  tasks: number;
+  declaredMb: SizeRange;
+  observedPeakMb: SizeRange;
+  /** The most that is booked for any of them; null if none is in a machine's queue or runs. */
+  scheduledMb: number | null;
+}
+
+/** The large differences, in the order given: one for all programs and declarations of a job that differ in the same direction. */
+export function memoryDifferences(groups: MemoryGroup[]): MemoryDifference[] {
+  const alike = new Map<string, MemoryGroup[]>();
+  for (const g of groups) {
+    const key = `${g.jobId}:${g.mismatch}`;
+    if (g.mismatch) alike.set(key, [...(alike.get(key) ?? []), g]);
+  }
+  return [...alike.values()].map((all) => {
+    const { jobId, jobName, user, mismatch } = all[0]!;
+    const range = (key: "declaredMb" | "observedPeakMb"): SizeRange => ({ min: Math.min(...all.map((g) => g[key])), max: Math.max(...all.map((g) => g[key])) });
+    const booked = all.flatMap((g) => g.scheduledMb ?? []);
+    return {
+      jobId, jobName, user, mismatch: mismatch!,
+      tasks: all.reduce((n, g) => n + g.tasks, 0),
+      declaredMb: range("declaredMb"),
+      observedPeakMb: range("observedPeakMb"),
+      scheduledMb: booked.length ? Math.max(...booked) : null,
+    };
+  });
+}
+
 export function Machines({ me }: { me: User }) {
   const machines = useApiQuery<Machine[]>(MACHINES);
   const history = useMachineHistory(HOURS);
@@ -200,7 +270,9 @@ export function Machines({ me }: { me: User }) {
   const q = params.get("q") ?? "";
   const sort = SORTS.find((s) => s.value === params.get("sort")) ?? SORTS[0]!;
   const shown = machines.data?.filter((m) => !q || m.name.toLowerCase().includes(q.toLowerCase()) || m.labels.includes(q)).sort(sort.compare);
-  const mismatches = memoryGroups.data?.filter((g) => g.mismatch);
+  // Without a partition there is only one kind, which needs no heading.
+  const inSections = machines.data?.some((m) => m.slurm);
+  const differences = memoryGroups.data && memoryDifferences(memoryGroups.data);
 
   return (
     <Page
@@ -225,43 +297,37 @@ export function Machines({ me }: { me: User }) {
         {history.error && !machines.error && <Notice tone="warning" title="Could not load the history">{history.error.message}</Notice>}
         {!shown && !machines.error && <Loader size="sm" aria-label="Loading" />}
         {shown?.length === 0 && <Text c="dimmed" size="sm">{q ? "No machine matches." : "No machines yet."}</Text>}
-        {!!shown?.length && (
-          <>
-            <div className="keys" style={{ margin: "0 0 14px" }}>
-              <span className="muted">Last {HOURS} hours</span>
-              <CapacityKey />
-              <span className="muted">full height is the capacity slaim may use</span>
-              {shown.some((m) => m.slurm) && <span className="muted">of a Slurm partition, the area is cores that run (the others wait in Slurm), and idle nodes</span>}
-            </div>
-            <div className="tiles">
-              {shown.map((m) => <Tile key={m.id} machine={m} history={history.data} />)}
-            </div>
-            <p className="sub" style={{ marginTop: 18 }}>
-              Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
-              The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
-              A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
-              A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.
-              {shown.some((m) => m.slurm) && " On a partition of a Slurm cluster nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked if the cluster enforces memory."}
-            </p>
-          </>
-        )}
+        {KINDS.map(({ title, slurm, marks, about }) => {
+          const ofKind = shown?.filter((m) => !!m.slurm === slurm);
+          if (!ofKind?.length) return null;
+          const tiles = <Tiles key={title} machines={ofKind} history={history.data} marks={marks} about={about} />;
+          return inSections ? <Section key={title} title={title}>{tiles}</Section> : tiles;
+        })}
       </div>
 
-      {(!!mismatches?.length || memoryGroups.error) && (
+      {(!!differences?.length || memoryGroups.error) && (
         <Section title="Memory: declared and observed differ" hint="Jobs whose tasks use much more or much less memory than they declared. The policy agent decides how much is booked for each task: “Booked now” is the most it has booked for one of them that runs or is in a machine's queue.">
           <DataTable
-            rows={mismatches}
+            rows={differences}
             error={memoryGroups.error} updatedAt={memoryGroups.dataUpdatedAt}
-            rowKey={(g) => `${g.jobId}:${g.fingerprint}:${g.declaredMb}`}
+            rowKey={(d) => `${d.jobId}:${d.mismatch}`}
             empty=""
             columns={[
-              { header: "Job", title: true, nowrap: true, cell: (g) => <Link href={`/jobs/${g.jobId}`}>#{g.jobId}</Link> },
-              { header: "User", cell: (g) => g.user },
-              { header: "Command", ellipsis: "35%", cell: (g) => <span className="mono" title={g.fingerprint}>{g.fingerprint}</span> },
-              { header: "Declared", align: "right", nowrap: true, cell: (g) => size(g.declaredMb) },
-              { header: "Observed peak", align: "right", nowrap: true, cell: (g) => size(g.observedPeakMb) },
-              { header: "Booked now", align: "right", nowrap: true, cell: (g) => (g.scheduledMb == null ? "none" : size(g.scheduledMb)) },
-              { header: "Difference", cell: (g) => g.mismatch && <StateChip state={g.mismatch} /> },
+              {
+                header: "Job",
+                title: true,
+                ellipsis: "35%",
+                cell: (d) => {
+                  const title = `#${d.jobId} ${d.jobName}`.trim();
+                  return <Link href={`/jobs/${d.jobId}`} title={title} className="clamp">{title}</Link>;
+                },
+              },
+              { header: "User", cell: (d) => d.user },
+              { header: "Tasks measured", align: "right", cell: (d) => count(d.tasks) },
+              { header: "Declared", align: "right", nowrap: true, cell: (d) => sizeRange(d.declaredMb) },
+              { header: "Observed peak", align: "right", nowrap: true, cell: (d) => sizeRange(d.observedPeakMb) },
+              { header: "Booked now", align: "right", nowrap: true, cell: (d) => (d.scheduledMb === null ? "none" : size(d.scheduledMb)) },
+              { header: "Difference", cell: (d) => <StateChip state={d.mismatch} /> },
             ]}
           />
         </Section>

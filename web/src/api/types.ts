@@ -433,11 +433,13 @@ export interface FileEntry {
 
 export interface MemoryGroup {
   jobId: number;
+  /** Empty if the job has no name. */
+  jobName: string;
   user: string;
   fingerprint: string;
   declaredMb: number;
   observedPeakMb: number;
-  /** Tasks with a measured peak. */
+  /** Tasks with a measured peak; one too short to be sampled has none. */
   tasks: number;
   /** Tasks of the group that are queued, pending or running. */
   liveTasks: number;

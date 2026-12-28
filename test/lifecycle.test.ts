@@ -689,14 +689,15 @@ describe("the memory of a command, declared and measured", () => {
     await c.slaim.dispatcher.settled();
     c.executor.finish(dir("1-0"), 0, 0);
     await c.tick();
-    expect((await c.api("alice", "GET", "/api/memory")).body).toMatchObject([{ observedPeakMb: 0, mismatch: null }]);
-    // A peak that was measured and is small is flagged.
-    await c.api("alice", "POST", "/api/jobs", job(1, { tasks: [{ command: "./small" }] }));
+    expect((await c.api("alice", "GET", "/api/memory")).body).toMatchObject([{ observedPeakMb: 0, tasks: 0, mismatch: null }]);
+    // A peak that was measured and is small is flagged; the task beside it that was too short does not count as measured.
+    await c.api("alice", "POST", "/api/jobs", job(2, { tasks: [{ command: "./small" }, { command: "./small" }] }));
     c.enqueue(2, "m1");
     await c.slaim.dispatcher.settled();
     c.executor.finish(dir("2-0", 2), 0, 100);
+    c.executor.finish(dir("3-0", 2), 0, 0);
     await c.tick();
-    expect((await c.api("alice", "GET", "/api/memory")).body.map((g: any) => g.mismatch).sort()).toEqual([null, "under"]);
+    expect((await c.api("alice", "GET", "/api/memory")).body).toMatchObject([{ jobId: 2, observedPeakMb: 100, tasks: 1, mismatch: "under" }, { jobId: 1, mismatch: null }]);
   });
 });
 
