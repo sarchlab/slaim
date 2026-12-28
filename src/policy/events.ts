@@ -36,6 +36,8 @@ export type PolicyEvent =
   | { type: "account_works"; user: string; machine: string }
   // `status` as the agent sees it: "ready", "draining", "unreachable", "error", or "removed".
   | { type: "machine_changed"; machine: string; status: string }
+  // An admin changed how much slaim may use of the machine.
+  | { type: "machine_limits_changed"; machine: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
   | { type: "queue_empty"; machine: string }
   // None of its pending tasks has started for a long time, or one of its tasks has waited in Slurm for so long.
@@ -74,6 +76,7 @@ export function urgency(event: PolicyEvent, queueIsEmpty: () => boolean): "now" 
       return "now";
     case "queue_empty":
     case "machine_changed":
+    case "machine_limits_changed":
     case "account_works":
     case "tasks_lost":
     case "tasks_returned":
@@ -108,7 +111,7 @@ export function addCounts<T extends CountEvent>(a: T, b: T): T {
 export const outlastsOff = (event: PolicyEvent): boolean =>
   [
     "global_note_changed", "session_ended", "wakeup_due", "message_posted", "machine_note_changed",
-    "job_started", "machine_changed", "account_works", "queue_empty",
+    "job_started", "machine_changed", "machine_limits_changed", "account_works", "queue_empty",
   ].includes(event.type) || isCount(event);
 
 /**

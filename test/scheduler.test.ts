@@ -37,9 +37,9 @@ const pending = ({ cores, memoryMb, gpus, ...over }: Partial<PendingTask> & Size
   ...over,
 });
 
-const running = (machine: string, { cores, memoryMb, ...over }: Partial<RunningTask> & Sizes = {}): RunningTask => ({
+const running = (machine: string, { cores, memoryMb, gpus, ...over }: Partial<RunningTask> & Sizes = {}): RunningTask => ({
   id: nextId++,
-  ...sized({ cores, memoryMb }),
+  ...sized({ cores, memoryMb, gpus }),
   machine,
   startedAt: 0,
   peakMemoryMb: null,
@@ -212,6 +212,12 @@ describe("what keeps a task waiting", () => {
     expect(waits({ machines: [machine("m1", { load1: 8 })] })).toEqual(["load"]);
     expect(waits({ machines: [machine("m1", { freeMemoryMb: 2000, reservedMemoryMb: 1600 })] })).toEqual(["free_memory"]);
     expect(obstacles(needs(large), rooms(input({ machines: [gpuBox] })).get("m1")!)).toEqual(["free_disk"]);
+  });
+
+  it("is not the GPUs if it needs none, though more of them are in use than an admin allows now", () => {
+    const over = { machines: [machine("m1", { capacity: { cores: 8, memoryMb: 16_000, gpus: 0, diskMb: 500 } })], running: [running("m1", { gpus: 1 })] };
+    expect(waits(over)).toEqual([]);
+    expect(waits(over, { gpus: 1 })).toEqual(["gpus_booked"]);
   });
 });
 

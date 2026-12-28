@@ -9,7 +9,7 @@ import { Fact, Notice, Page, QueryError, Section, StateChip } from "../component
 import { CapacityChart, CapacityKey } from "../components/charts.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, LimitFields, limitsOf, MACHINE_CHANGED, MACHINES, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { SegmentBar } from "../components/marks.tsx";
 import { AccessState } from "../components/SlurmAccounts.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
@@ -50,6 +50,33 @@ function SshSettings({ machine: m, onClose }: { machine: Machine; onClose: () =>
   );
 }
 
+/** Changes how much slaim may use of a machine. */
+function Limits({ machine: m, onClose }: { machine: Machine; onClose: () => void }) {
+  const shown = (n: number | null) => (n === null ? "" : String(n));
+  const [form, setForm] = useState({ capCores: shown(m.capCores), capMemoryGb: shown(m.capMemoryMb && m.capMemoryMb / 1024), capGpus: shown(m.capGpus) });
+  const save = useAction({
+    run: () => {
+      const { capCores = null, capMemoryMb = null, capGpus = null } = limitsOf(form);
+      return api<Machine>("PUT", `${ADMIN}/${m.name}/limits`, { capCores, capMemoryMb, capGpus });
+    },
+    success: `Limits of ${m.name} saved`,
+    invalidates: [...MACHINE_CHANGED, "/api/admin/audit"],
+  });
+  return (
+    <Modal opened onClose={onClose} title={`Limits of ${m.name}`}>
+      <form onSubmit={(e) => (e.preventDefault(), save.mutate(undefined, { onSuccess: onClose }))}>
+        <Stack gap="sm" align="flex-start">
+          <Text size="sm">How much slaim may use of it at most. If you lower a limit, running tasks go on.</Text>
+          <SimpleGrid cols={2} spacing="sm" w="100%">
+            <LimitFields slurm={m.slurm !== null} form={form} onChange={(change) => setForm({ ...form, ...change })} />
+          </SimpleGrid>
+          <Button type="submit" loading={save.isPending} disabled={m.slurm !== null && !form.capCores.trim()}>Save</Button>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}
+
 /** What the policy agent and everybody should know about a machine, in plain words. */
 const MachineNote = ({ machine: m, onClose }: { machine: Machine; onClose: () => void }) => (
   <NoteEditor
@@ -82,11 +109,13 @@ function MachineActions({ machine: m }: { machine: Machine }) {
   // Its page is gone with it, also for the back button.
   const removeMachine = (force: boolean) => remove.mutate({ force }, { onSuccess: () => navigate("/machines", { replace: true }) });
   const busy = post.isPending || remove.isPending;
+  const [editingLimits, setEditingLimits] = useState(false);
   const [editingSsh, setEditingSsh] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
 
   return (
     <>
+      {editingLimits && <Limits machine={m} onClose={() => setEditingLimits(false)} />}
       {editingSsh && <SshSettings machine={m} onClose={() => setEditingSsh(false)} />}
       {editingNote && <MachineNote machine={m} onClose={() => setEditingNote(false)} />}
       <Menu position="bottom-end" withinPortal>
@@ -102,6 +131,7 @@ function MachineActions({ machine: m }: { machine: Machine }) {
             {m.draining ? "Undrain" : "Drain"}
           </Menu.Item>
           <Menu.Item onClick={() => setEditingNote(true)}>Note</Menu.Item>
+          <Menu.Item onClick={() => setEditingLimits(true)}>Limits</Menu.Item>
           {!m.slurm && <Menu.Item onClick={() => setEditingSsh(true)}>SSH settings</Menu.Item>}
           <Menu.Divider />
           <Menu.Item
