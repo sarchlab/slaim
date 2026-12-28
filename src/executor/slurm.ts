@@ -3,6 +3,8 @@ import { PartitionError, type GoneReason, type PollResult, type ProbeResult, typ
 
 /** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
 export const NO_ANSWER = 255;
+/** The exit status of these scripts if the setup line failed. Nothing has been asked of Slurm then, or marked. */
+export const SETUP_FAILED = 97;
 
 /**
  * The scripts with which slaim runs tasks on a partition of a Slurm cluster,
@@ -42,10 +44,15 @@ const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTER
 /**
  * The start of every script here. The admin's line runs in the script's own
  * shell, whose environment it is to change; it can neither read the rest of
- * the script, which comes on stdin, nor add to the output.
+ * the script, which comes on stdin, nor add to the output. If it fails, Slurm's
+ * commands may be those of another cluster, where a task that runs would pass
+ * for lost. The trap is for a line that ends the shell itself, as `.` does if
+ * there is no such file.
  */
 const setUp = ({ setup }: SlurmTarget) => `
-${setup === null ? "" : `{ :; ${setup}\n} < /dev/null > /dev/null 2>&1`}
+${setup === null ? "" : `trap 'exit ${SETUP_FAILED}' EXIT
+{ :; ${setup}\n} < /dev/null > /dev/null 2>&1 || exit ${SETUP_FAILED}
+trap - EXIT`}
 unset $(env | awk -F= '/${MISLEADING}/ { print $1 }')
 `.trim();
 

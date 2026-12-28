@@ -100,6 +100,26 @@ describe("starting tasks through Slurm", () => {
     expect([...(await c.poll([other])).tasks]).toMatchObject([[other, { state: "waiting" }]]);
   });
 
+  it("does nothing if the setup line fails, as Slurm's commands may be those of another cluster then", async () => {
+    // The first ends with a status, the others end the shell, of which the last would pass for no answer.
+    for (const fails of ["false", ". /nowhere/profile", "exit 0", "exit 255"]) {
+      const c = cluster();
+      await c.start();
+      const { setup } = c.target.slurm!;
+      c.target.slurm!.setup += `; ${fails}`;
+      const failed = /exit 97\): the setup line failed; it must end with status 0/;
+      await expect(c.poll([attempt], [other])).rejects.toThrow(failed);
+      expect([c.has(".slaim/ended"), c.has(".slaim/killed"), c.has("", other)]).toEqual([false, false, false]);
+      await expect(c.start({ runDir: other })).rejects.toThrow(failed);
+      await expect(c.executor.checkAccess(c.target)).rejects.toThrow(failed);
+      await expect(c.executor.probe(c.target)).rejects.toThrow(failed);
+      expect(c.calls()).toHaveLength(1);
+      c.target.slurm!.setup = setup;
+      c.queue([attempt, "RUNNING"]);
+      expect(await c.status()).toMatchObject({ state: "running" });
+    }
+  });
+
   it("asks Slurm as if nothing in the account's environment told its commands what to show, but in the cluster that is chosen there", async () => {
     const c = cluster();
     const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];

@@ -78,7 +78,7 @@ function AddPartition() {
           </SimpleGrid>
           <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm" w="100%">
             {field("jumpHost", "Jump host, if the head cannot reach the login node", "[user@]host[:port]")}
-            {field("setup", "Setup line: makes Slurm's commands available", "e.g. . /etc/profile; module load slurm")}
+            {field("setup", "Setup line: makes Slurm's commands available, and ends with status 0", "e.g. . /etc/profile; module load slurm")}
             {field("sbatchArgs", "Further arguments for sbatch", "e.g. --qos=low")}
           </SimpleGrid>
           <Button type="submit" disabled={!form.name.trim() || !form.partition.trim() || !form.capCores.trim()} loading={pending}>Add partition</Button>

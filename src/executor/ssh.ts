@@ -258,7 +258,7 @@ export class SshExecutor implements Executor {
 
   private async ok(target: Connection, r: ScriptResult): Promise<string> {
     if (r.code === 0) return r.stdout;
-    const said = r.stderr.trim();
+    const said = `${r.code === slurm.SETUP_FAILED ? "the setup line failed; it must end with status 0\n" : ""}${r.stderr}`.trim();
     const answered = r.code !== slurm.NO_ANSWER || isRefused(target, said);
     if (!answered && target.jumpHost) await this.requireWay(target, target.jumpHost);
     throw new (answered ? Error : NoAnswer)(`command on ${target.host} failed (exit ${r.code}): ${said}`);
