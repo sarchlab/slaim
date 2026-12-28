@@ -539,6 +539,11 @@ describe("what slaim does not take", () => {
     expect(await refusalOf({ sim }, work({ inputs: { A: "work.sh", a: "work.sh" } }))).toBe("the run has the inputs A and a: on macOS they are the same file");
     expect(await refusalOf({ sim }, work({ results: ["../../secret"] }))).toContain("not a plain relative path");
     expect(await refusalOf({ sim: { ...sim, constraints: { os: "windows" } } }, work())).toMatch(/^the run's job: .*constraints\.os/);
+    for (const path of ["a".repeat(256), `${"a/".repeat(400)}a`]) {
+      expect(await refusalOf({ sim: { files: { [path]: program } } }, work())).toContain("not a plain relative path of at most 255 bytes between slashes and 800 in all");
+    }
+    // To macOS, they are one file: é as one character, and as an e with an accent.
+    expect(await refusalOf({ sim: { files: { "\u00e9/a": program, "e\u0301/a": program } } }, work())).toContain("on macOS they are the same file");
     for (const [about, where] of [
       [{ name: "a".repeat(201) }, "name"], [{ intent: "a".repeat(4001) }, "intent"], [{ files: { a: { ...program, sha256: program.sha256.toUpperCase() } } }, "files.a.sha256"],
     ] as const) expect(await refusalOf({ sim: about }, work()), where).toMatch(new RegExp(`^the run's job: .*→ at ${where}`));
@@ -555,7 +560,7 @@ describe("what slaim does not take", () => {
       id, job: "sim", command: ":", env: { _seed1: "" }, resources: { cores: 0.5, memoryMb: 0.5, gpus: 1, diskMb: 0 }, estimateMinutes: 0.1, results,
       inputs: { [`${"a".repeat(255)}/${"b".repeat(255)}/${"c".repeat(255)}/${"d".repeat(232)}`]: "work.sh" },
     };
-    const about = { name: "a".repeat(200), intent: "a".repeat(4000), constraints: { os: "macos", arch: "arm64", labels: ["bigmem"] }, files: { "work.sh": program } };
+    const about = { name: "a".repeat(200), intent: "a".repeat(4000), constraints: { os: "macos", arch: "arm64", labels: ["bigmem"] }, files: { "work.sh": program, [`${"é".repeat(127)}a/${"b".repeat(255)}/${"c".repeat(255)}/${"d".repeat(32)}`]: program } };
     pool.instead = (call, res) => call === "claim" && !!res.end(JSON.stringify({ jobs: { sim: about }, runs: [run], hint: "not a field of an answer" }));
     const c = head();
     await add(c, pool.url);
@@ -940,11 +945,11 @@ describe("a source's token", () => {
   it("is not sent after a redirect of a call, and is in nothing that slaim says", async () => {
     let reached = 0;
     const elsewhere = await serve((_, res) => (reached++, res.end('{"gone":[]}')));
-    const moved = await serve((req, res) => res.writeHead(307, { location: `${elsewhere}/?was=${req.headers.authorization}` }).end());
+    const moved = await serve((req, res) => res.writeHead(307, { location: `${elsewhere}/${req.headers.authorization}?was=${TOKEN}#${TOKEN}` }).end());
     const c = head();
     const { status, body } = await c.api("alice", "POST", "/api/sources", { name: "Pool", url: moved, token: TOKEN });
     expect(status).toBe(400);
-    expect(body.error).toBe(`the service at ${moved} does not work as a task source: it answered 307, a redirect to ${elsewhere}/?was=Bearer [API key], which slaim does not follow`);
+    expect(body.error).toBe(`the service at ${moved} does not work as a task source: it answered 307, a redirect to ${elsewhere}/Bearer [API key], which slaim does not follow`);
     expect(reached).toBe(0);
     const pool = await startSource();
     await add(c, pool.url);

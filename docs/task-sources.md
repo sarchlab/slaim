@@ -179,7 +179,7 @@ A job:
 | `name` | What people see in slaim, at most 200 characters. |
 | `intent` | What matters for when and where the runs are done, in plain words, at most 4000 characters, e.g. "needed by 8 am, New York time". slaim's scheduling agent reads it as the user's own words. |
 | `constraints` | What machines will do: `{ "os": "linux", "arch": "x86_64", "labels": ["bigmem"] }`. `os` is `linux` or `macos`, `arch` is `x86_64` or `arm64`, and the machine must have all of the `labels`, which slaim's admins have given to machines. Leave out what does not matter. |
-| `files` | What the runs need, by path, a plain relative one. Each has two fields, both required: `url` is where slaim gets the file, `sha256` its SHA-256 as 64 hexadecimal digits in lower case. |
+| `files` | What the runs need, by path: a plain relative one, of at most 255 bytes between slashes and 800 in all. Each has two fields, both required: `url` is where slaim gets the file, `sha256` its SHA-256 as 64 hexadecimal digits in lower case. |
 
 None of these is required: `{}` is a job. slaim makes one job of its own for a key and
 puts the runs in it, as long as you use that key: `name`, `intent` and `constraints`
@@ -193,8 +193,9 @@ About `files`:
   only those that its job does not have yet.
 - Within a job, a file cannot change: the same path always has the same
   `sha256`. For a new version of a program use a new job key.
-- Two paths of a job must not differ only in upper and lower case, which macOS does not
-  tell apart, and none can be a directory of another.
+- Two paths of a job must not differ only in upper and lower case, or in how Unicode
+  writes a letter such as é, which macOS does not tell apart. And none can be a directory
+  of another.
 - `url` is an `https` address that is open to all, such as one of a release or
   a bucket. slaim follows redirects, and tries three times. If the address is
   below your base address, slaim sends the token along; to others it does not.
@@ -317,8 +318,10 @@ What slaim does with your answer:
 1. **Store first, then answer.** A run must be in your database before you answer
    `claim`, and a result before you answer `report`. After your answer slaim does
    not ask again.
-2. **Take a report twice and count it once.** If your answer gets lost, slaim
-   sends the same report again. Answer 200 if the run already has this outcome.
+2. **Take a report twice and count it once.** If your answer gets lost, slaim reports
+   the run again. The `id` and the `outcome` are the same then, but `files` and `missing`
+   may differ, e.g. if the machine with the files has gone away since. So go by the `id`:
+   if you have stored a report of this run, keep that one and answer 200.
 3. **Give a run to one claim only.** Several users can have your service as a
    source, and one of them can ask while you still answer another. Section 4 has
    a query that is safe.
@@ -422,8 +425,11 @@ lost runs.
 - **The checksums guard the files.** They can lie at any public address, as slaim
   runs nothing that has another SHA-256 than you said. So take care that nobody but
   you can change the checksums.
-- **Commands, names and intents can be read by all users of that slaim.** Put no
-  secrets there.
+- **All users of that slaim can read what your runs consist of and what they write**:
+  the name and the intent of a job, the job's files, commands with their `env`, and all
+  files in a run's directory, its results and output among them. Put no secrets in any
+  of these. If a file can only be downloaded with the token, that protects it on your
+  side, and not in slaim.
 - slaim does not go to addresses that are not public, neither for your service nor for
   its files.
 

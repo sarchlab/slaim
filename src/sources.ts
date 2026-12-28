@@ -74,10 +74,12 @@ type OfferedRun = z.infer<typeof claimAnswer>["runs"][number];
 const renewAnswer = z.object({ gone: z.array(z.string()) });
 
 const filePath = z.string().refine(isRelativePath, "not a plain relative path");
+/** Whether the head can keep a job's file at this path. macOS takes 1024 bytes in all, with the directories above it. */
+const isJobFile = (path: string): boolean => isRelativePath(path) && path.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(path) <= 800;
 export const offeredJobSchema = z.strictObject({
   ...aboutJobSchema.shape,
   files: z.record(z.string(), z.strictObject({ url: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/, "not 64 hexadecimal digits in lower case") }))
-    .refine((files) => Object.keys(files).every(isRelativePath), "a file's path is not a plain relative path").default({}),
+    .refine((files) => Object.keys(files).every(isJobFile), "a file's path is not a plain relative path of at most 255 bytes between slashes and 800 in all").default({}),
 });
 export const offeredRunSchema = z.strictObject({
   id: z.string(),
@@ -319,7 +321,8 @@ export class Sources {
     if ((status >= 200 && status < 300) || also.includes(status)) return answer;
     // The text helps whoever writes the service, but the status counts, also if the text does not come to an end.
     const text = await readAll(answer.body, MAX_ANSWER_BYTES).catch(() => null);
-    throw new NotTaken(`it answered ${status}${location ? `, a redirect to ${location}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
+    // Of the address only as much as cannot well have the token in it, encoded.
+    throw new NotTaken(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
   }
 
   /** Calls the source for an answer in JSON. */
@@ -450,7 +453,8 @@ export class Sources {
         const has = store.sourceJob(source.id, name)?.files ?? {};
         const changed = Object.keys(job.files).find((path) => Object.hasOwn(has, path) && has[path] !== job.files[path]!.sha256);
         if (changed !== undefined) throw new Refusal(`the file ${changed} had another SHA-256 before: a job's files cannot be changed. Give a changed file another path, or the job another key`);
-        const clashing = clash([...new Set([...Object.keys(has), ...Object.keys(job.files)])]);
+        // To macOS, one name written in two ways of Unicode is one name.
+        const clashing = clash([...new Set([...Object.keys(has), ...Object.keys(job.files)])].map((path) => path.normalize("NFC")));
         if (clashing) throw new Refusal(`the job has the files ${clashing}`);
         const missing = Object.entries(job.files).find(([path]) => !Object.hasOwn(has, path) && !staged.has(path));
         if (!missing) return this.add(source, name, job, staged, wanted.map((r) => tasks.get(r)!));
