@@ -117,8 +117,9 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * for no jobs.
  *
  * Shared storage may show a file only some time after another node has
- * written it. So a job that is over and has no exit code is not given up
- * before `graceSeconds` have passed since a poll first found it so.
+ * written it. So a job that is over and has no exit code, however Slurm says
+ * that it ended, is not given up before `graceSeconds` have passed since a poll
+ * first found it so.
  *
  * It prints, for each task, what `statusOf` goes by; and which kills are not
  * done, as neither Slurm has a job to cancel nor the attempt could be marked,
@@ -206,15 +207,16 @@ function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost 
   const gone = (why?: GoneReason): TaskStatus => ({ state: "gone", why, ...what });
   // Its command has ended by itself, and well: whatever Slurm says of the rest of the job, to run it again would repeat finished work.
   if (exitCode === 0) return { state: "exited", exitCode, stderrTail, ...what };
-  if (state === "TIMEOUT") return gone("time_limit");
-  if (state === "OUT_OF_MEMORY") return gone("memory_limit");
   // A task whose process Slurm has killed often lives long enough to record an exit code: it counts only once Slurm has said how the job ended.
   if (WAITING.includes(state)) return { state: "waiting", ...what };
   if (state !== "-" && !OVER.includes(state)) return { state: "running", memoryMb: null, ...what };
+  // There may be one that is not seen yet, and it may be 0: a job is OUT_OF_MEMORY also if its command went on after one of its processes was killed.
+  if (exitCode === null && lost === "-") return null;
+  if (state === "TIMEOUT") return gone("time_limit");
+  if (state === "OUT_OF_MEMORY") return gone("memory_limit");
   const endedByItself = state === "COMPLETED" || state === "FAILED";
   if (state !== "-" && !endedByItself) return gone();
   if (exitCode !== null) return { state: "exited", exitCode, stderrTail, ...what };
-  if (lost === "-") return null;
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 

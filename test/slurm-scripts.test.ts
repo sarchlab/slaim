@@ -324,6 +324,24 @@ describe("asking Slurm about tasks", () => {
     expect(await c.status()).toMatchObject({ state: "gone", why: "memory_limit" });
   });
 
+  it("waits for it also if Slurm ended the job, whose command may have ended well just before", async () => {
+    for (const [state, why] of [["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"], ["NODE_FAIL", undefined]] as const) {
+      const c = cluster();
+      for (const dir of [attempt, other]) {
+        await c.start({ runDir: dir });
+        writeFileSync(join(c.executor.dir(dir), ".slaim/node"), "node7\n");
+      }
+      c.queue([attempt, state, "0:07"], [other, state, "0:07"]);
+      expect((await c.poll([attempt, other])).tasks.size).toBe(0);
+      c.queue(); // Slurm forgets them meanwhile
+      expect((await c.poll([attempt, other])).tasks.size).toBe(0);
+      writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "0\n");
+      expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0 });
+      c.longAgo(other);
+      expect(await c.status(other)).toMatchObject({ state: "gone", why, ranMs: 7000 });
+    }
+  });
+
   it("cannot tell the reason if Slurm forgot the job before anybody could ask", async () => {
     const c = cluster();
     await c.start({ command: "kill -KILL $$" });
@@ -363,7 +381,8 @@ describe("what Slurm's answer means", () => {
     expect(says(state, { code: "0" })).toMatchObject({ state: "exited", exitCode: 0 });
   });
   it.each([["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"]])("%s: ended at a limit, whatever exit code its end left behind", (state, why) => {
-    expect(says(state)).toMatchObject({ state: "gone", why });
+    expect(says(state)).toBeUndefined();
+    expect(says(state, { lost: "yes" })).toMatchObject({ state: "gone", why });
     expect(says(state, { code: "137", peak: "2048" })).toMatchObject({ state: "gone", why, peakMemoryMb: 2 });
   });
   it.each(["CANCELLED", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"])("%s: gone, and not by its own doing", (state) => {
