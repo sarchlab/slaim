@@ -102,9 +102,11 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
 - A machine shown with slurm is a partition of a Slurm cluster, which others use too. The dispatcher
   hands its tasks to Slurm, up to the machine's cores in all, those that still wait there among them.
   Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
-  (waitingInSlurm). With few or no idleNodes that can take long: prefer other machines for what is
-  urgent. Only tasks of the users listed can run there, and a task may need no more than one of
-  largestTask. Take its booking for a hard limit there: Slurm ends a task that uses more (memory_limit)
+  (waitingInSlurm). freeCores tells how much fits there at once, whoever uses the partition.
+  expectedWaitMinutes is how long Slurm expects a small new task to wait, one that asks for an hour
+  and one that asks for the longest time. Usually it starts sooner, as Slurm takes the others' tasks to
+  run for as long as they may. Where the wait is long, prefer other machines for what is urgent. Only
+  tasks of the users listed can run there, and a task may need no more than one of largestTask. Take its booking for a hard limit there: Slurm ends a task that uses more (memory_limit)
   if the cluster enforces memory, so leave more room above what such tasks used. Slurm also ends one
   that has run for maxMinutes (time_limit; null: no limit): place no tasks there that take longer.
   enqueue leaves out those whose owner said so (estimateMinutes); the others are for you to judge. One

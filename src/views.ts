@@ -93,6 +93,7 @@ function accountsOn(store: Store, partition: Machine): InSlurm["accounts"] {
 export const machineUse = (store: Store): (MachineUse & { id: number })[] =>
   machineViews(store).map((m) => {
     const measured = m.status !== "unreachable" && m.status !== "unprobed";
+    const freeCores = m.slurm?.size?.freeCores ?? null;
     return {
       id: m.id,
       usedCores: m.usedCores,
@@ -101,8 +102,7 @@ export const machineUse = (store: Store): (MachineUse & { id: number })[] =>
       memoryInUseMb: measured && m.memoryMb !== null && m.freeMemoryMb !== null ? m.memoryMb - m.freeMemoryMb : null,
       partition: m.inSlurm && {
         waitingCores: m.inSlurm.waitingCores,
-        nodes: measured ? (m.slurm!.size?.nodes ?? null) : null,
-        idleNodes: measured ? (m.slurm!.size?.idleNodes ?? null) : null,
+        takenCores: measured && m.cores !== null && freeCores !== null ? m.cores - freeCores : null,
       },
     };
   });

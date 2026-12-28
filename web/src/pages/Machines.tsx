@@ -7,8 +7,8 @@ import type { JoinInfo, Machine, MachineHistory, MemoryGroup, User } from "../ap
 import { CopyBlock, Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { CapacityKey, CapacityPlot } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
-import { cores, count, memory, num, plural, size, sizeRange, type SizeRange } from "../format.ts";
+import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { by, cores, count, memory, num, plural, size, sizeRange, type SizeRange } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const ADMIN = "/api/admin/machines";
@@ -153,14 +153,16 @@ const HOURS = 6;
 
 const describe = (m: Machine): string => {
   const now = currentUse(m);
+  const starts = expectedStarts(m);
   return `${m.name}, ${statusOf(m)}: ` + [
     m.capacity.cores > 0 && `${cores(m.usedCores)} of ${cores(m.capacity.cores)} cores scheduled`,
     now.load1 !== null && `load ${num(now.load1)}`,
     m.capacity.memoryMb > 0 && `${memory(m.scheduledMemoryMb)} of ${memory(m.capacity.memoryMb)} memory scheduled`,
     now.memoryInUseMb !== null && `${memory(now.memoryInUseMb)} in use`,
-    now.partition?.nodes != null && `${count(now.partition.idleNodes ?? 0)} of ${plural(now.partition.nodes, "node")} idle`,
+    now.partition?.takenCores != null && `${count(now.partition.takenCores)} of all ${plural(m.cores ?? 0, "core")} of the partition taken`,
     plural(m.runningTasks, "running task") + (m.inSlurm?.waitingTasks ? ` (${count(m.inSlurm.waitingTasks)} waiting in Slurm)` : ""),
     m.queue && `${plural(m.queue.tasks, "task")} in its queue`,
+    starts && `a new task of an hour starts ${by(starts.hour)}`,
   ].filter(Boolean).join(", ");
 };
 
@@ -168,12 +170,14 @@ const describe = (m: Machine): string => {
 function Tile({ machine: m, history }: { machine: Machine; history: MachineHistory | undefined }) {
   const state = statusOf(m);
   const what = describe(m);
+  const starts = expectedStarts(m);
   return (
     <Tooltip label={what} multiline maw={360} withinPortal openDelay={300}>
       <Link href={machinePath(m.name)} className="tile" aria-label={what}>
         <StateChip state={state} label={m.name} />
         {state !== "ready" && <div>{m.slurm && state === "unprobed" && !m.error ? "waits for an account" : state}</div>}
         {chartsOf(m, history, HOURS).map(({ caption, label, data }) => <Fragment key={label}>{caption}<CapacityPlot {...data} height={22} /></Fragment>)}
+        {starts && <div className="starts">starts {by(starts.hour)}</div>}
       </Link>
     </Tooltip>
   );
@@ -185,6 +189,7 @@ const KINDS = [
     title: "Machines over SSH",
     slurm: false,
     marks: <CapacityKey />,
+    height: "full height is the capacity slaim may use",
     about: `Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
       The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
       A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
@@ -193,19 +198,21 @@ const KINDS = [
   {
     title: "Slurm partitions",
     slurm: true,
-    marks: <CapacityKey line="cores scheduled, all nodes" area="cores running (the others wait in Slurm), idle nodes" />,
-    about: `Tasks go to Slurm from the partition's queue, in its order as they fit, and none while it is draining.
-      Nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked if the cluster enforces memory.`,
+    marks: <CapacityKey line="slaim's cores" area="those running; below, all cores taken" />,
+    height: "full height is slaim's limit; below, the whole partition",
+    about: `“Starts” is when Slurm expects to start a new small task of up to an hour; usually it is sooner.
+      Tasks go to Slurm from the partition's queue, in its order as they fit, and none while it is draining.
+      Slurm ends those that use more memory than was booked if the cluster enforces it.`,
   },
 ];
 
 /** The tiles of machines of one kind, between what the marks on them are and how such machines work. */
-const Tiles = ({ machines, history, marks, about }: { machines: Machine[]; history: MachineHistory | undefined; marks: ReactNode; about: string }) => (
+const Tiles = ({ machines, history, marks, height, about }: { machines: Machine[]; history: MachineHistory | undefined; marks: ReactNode; height: string; about: string }) => (
   <div>
     <div className="keys" style={{ margin: "0 0 14px" }}>
       <span className="muted">Last {HOURS} hours</span>
       {marks}
-      <span className="muted">full height is the capacity slaim may use</span>
+      <span className="muted">{height}</span>
     </div>
     <div className="tiles">
       {machines.map((m) => <Tile key={m.id} machine={m} history={history} />)}
@@ -297,10 +304,10 @@ export function Machines({ me }: { me: User }) {
         {history.error && !machines.error && <Notice tone="warning" title="Could not load the history">{history.error.message}</Notice>}
         {!shown && !machines.error && <Loader size="sm" aria-label="Loading" />}
         {shown?.length === 0 && <Text c="dimmed" size="sm">{q ? "No machine matches." : "No machines yet."}</Text>}
-        {KINDS.map(({ title, slurm, marks, about }) => {
+        {KINDS.map(({ title, slurm, ...legend }) => {
           const ofKind = shown?.filter((m) => !!m.slurm === slurm);
           if (!ofKind?.length) return null;
-          const tiles = <Tiles key={title} machines={ofKind} history={history.data} marks={marks} about={about} />;
+          const tiles = <Tiles key={title} machines={ofKind} history={history.data} {...legend} />;
           return inSections ? <Section key={title} title={title}>{tiles}</Section> : tiles;
         })}
       </div>

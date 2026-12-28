@@ -105,7 +105,7 @@ describe("adding a partition of a Slurm cluster", () => {
     await connect(c, "alice", "ada");
     expect(await machine(c)).toMatchObject({
       status: "ready", error: null, os: "linux", arch: "x86_64", cores: 128, memoryMb: 512_000, gpus: 0, load1: null, freeMemoryMb: null,
-      capacity: { cores: 8 }, slurm: { size: { nodes: 4, idleNodes: 4, maxMinutes: 1440 } }, inSlurm: { accounts: { connected: 1, working: 1 } },
+      capacity: { cores: 8 }, slurm: { size: { nodes: 4, freeCores: 128, maxMinutes: 1440 } }, inSlurm: { accounts: { connected: 1, working: 1 } },
     });
   });
 
@@ -302,7 +302,7 @@ describe("a user's own account on a cluster", () => {
 
 describe("tasks on a partition", () => {
   it("run under their owner's account, with whole cores and what is booked, and wait in Slurm first", async () => {
-    const c = await withPartition({}, { slurm: { partition: "batch", setup: "module load slurm", sbatchArgs: "--qos=low" } });
+    const c = await withPartition({ freeCores: 100 }, { slurm: { partition: "batch", setup: "module load slurm", sbatchArgs: "--qos=low" } });
     await connect(c, "alice");
     await connect(c, "bob");
     await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "alice-hpc", account: "lab-1" });
@@ -331,7 +331,7 @@ describe("tasks on a partition", () => {
     expect(await machine(c)).toMatchObject({ inSlurm: { waitingTasks: 1, waitingCores: 1 } });
     c.slaim.store.sampleUsage((await import("../src/views.ts")).machineUse(c.slaim.store));
     expect((await c.api("alice", "GET", "/api/machines/history")).body.machines.cluster).toEqual({
-      usedCores: [3], scheduledMemoryMb: [2000], load1: [null], memoryInUseMb: [null], partition: { waitingCores: [1], nodes: [4], idleNodes: [4] },
+      usedCores: [3], scheduledMemoryMb: [2000], load1: [null], memoryInUseMb: [null], partition: { waitingCores: [1], takenCores: [28] },
     });
 
     c.executor.finish(dir("1-0"), 0);
@@ -665,12 +665,12 @@ describe("a cluster whose login node does not answer", () => {
     const c = await withPartition();
     await connect(c, "alice");
     await connect(c, "bob");
-    c.login.slurm.partitions.get("batch")!.idleNodes = 1;
+    c.login.slurm.partitions.get("batch")!.freeCores = 1;
     await pass(c, 4 * MINUTE);
-    expect((await machine(c)).slurm.size.idleNodes).toBe(4);
+    expect((await machine(c)).slurm.size.freeCores).toBe(128);
     c.login.slurm.keys.delete("alice-hpc");
     await pass(c, MINUTE);
-    expect((await machine(c)).slurm.size.idleNodes).toBe(1);
+    expect((await machine(c)).slurm.size.freeCores).toBe(1);
     // An admin of the cluster has taken the partition away.
     c.login.slurm.partitions.delete("batch");
     await pass(c, 5 * MINUTE);
@@ -719,7 +719,9 @@ describe("the policy agent", () => {
       call(["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }], ["query_machine", { machine: "cluster" }]),
       say("One waits in Slurm, one runs."),
     );
-    const c = await withPartition({ idleNodes: 1, largestNodes: [{ cores: 32, memoryMb: 512_000 }] }, {}, { agentModel: () => model });
+    const c = await withPartition(
+      { freeCores: 40, hourStartsAt: Date.now() - MINUTE, longestStartsAt: Date.now() + 90.9 * MINUTE, largestNodes: [{ cores: 32, memoryMb: 512_000 }] }, {}, { agentModel: () => model },
+    );
     await connect(c, "alice");
     await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 1.5, memoryMb: 1000 } }));
     await c.api("bob", "POST", "/api/jobs", job(1));
@@ -730,7 +732,9 @@ describe("the policy agent", () => {
     const partition = shown(1);
     expect(partition).toMatchObject({
       name: "cluster", status: "ready", coresInUse: 0,
-      slurm: { nodes: 4, idleNodes: 1, largestTask: [{ cores: 8, memoryMb: 512_000 }], maxMinutes: 1440, waitingInSlurm: 0, users: ["alice"] },
+      slurm: {
+        nodes: 4, freeCores: 40, expectedWaitMinutes: { askingForAnHour: 0, askingForTheLongest: 90 }, largestTask: [{ cores: 8, memoryMb: 512_000 }], maxMinutes: 1440, waitingInSlurm: 0, users: ["alice"],
+      },
     });
     expect(partition).not.toHaveProperty("measuredLoad");
     expect(calls(1)[0].results).toMatchObject([

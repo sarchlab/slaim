@@ -111,8 +111,15 @@ export interface Partition {
   /** What Slurm last said of it; null until it was first asked. */
   size: {
     nodes: number;
-    /** Those with nothing on them. */
-    idleNodes: number;
+    /** The idle cores of nodes that take jobs now. Null if Slurm did not say, as are the next two. */
+    freeCores: number | null;
+    /**
+     * When Slurm expected at the last probe to start a new small task that asks
+     * for an hour, and one that asks for the longest time. That is usually too
+     * late: Slurm takes others' tasks to run for as long as they may.
+     */
+    hourStartsAt: number | null;
+    longestStartsAt: number | null;
     /** The nodes that no other surpasses in both, those with most cores first: a job must fit one of them. */
     largestNodes: { cores: number; memoryMb: number }[];
     /** The longest that a job may run; null: as long as it takes. */
@@ -358,9 +365,8 @@ export interface MachineUse {
 export interface PartitionUse {
   /** How many of `usedCores` belong to tasks that wait in Slurm. */
   waitingCores: number;
-  /** As Slurm last said, whoever uses them; null if it has not said for a while. */
-  nodes: number | null;
-  idleNodes: number | null;
+  /** Of the whole partition all but the free ones (see `Partition.size`), whoever has them; null if Slurm has not said for a while. */
+  takenCores: number | null;
 }
 
 type Series<T> = { [K in keyof T]: (number | null)[] };

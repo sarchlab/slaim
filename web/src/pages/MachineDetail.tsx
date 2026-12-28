@@ -9,11 +9,11 @@ import { Fact, Notice, Page, QueryError, Section, StateChip } from "../component
 import { CapacityChart, CapacityKey } from "../components/charts.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, MACHINE_CHANGED, MACHINES, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { SegmentBar } from "../components/marks.tsx";
 import { AccessState } from "../components/SlurmAccounts.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
-import { ago, cores, count, duration, memory, num, plural, size } from "../format.ts";
+import { ago, by, cores, count, duration, memory, num, plural, size } from "../format.ts";
 import { TONE_COLOR } from "../theme.ts";
 
 const ADMIN = "/api/admin/machines";
@@ -167,13 +167,13 @@ function Use({ scheduled, measured, measuredAs, total, format, warnWhenFull = fa
 /** How far back the charts look. */
 const HOURS = 24;
 
-/** The two charts: what was scheduled on the machine and what it measured over the last day, or how a partition's nodes were used. */
+/** The two charts: what was scheduled on the machine and what it measured over the last day, or how full a partition was. */
 function History({ machine: m }: { machine: Machine }) {
   const history = useMachineHistory(HOURS, m.name);
   return (
     <Section title={`Last ${HOURS} hours`}>
       {history.error && <Notice tone="warning" title="Could not load the history">{history.error.message}</Notice>}
-      <div className="keys" style={{ margin: 0 }}>{m.slurm ? <CapacityKey line="cores scheduled, all nodes" area="cores running, idle nodes" /> : <CapacityKey />}</div>
+      <div className="keys" style={{ margin: 0 }}>{m.slurm ? <CapacityKey line="slaim's cores" area="those running; below, all cores taken" /> : <CapacityKey />}</div>
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl">
         {chartsOf(m, history.data, HOURS).map(({ data, label, format, read }) => <CapacityChart key={label} {...data} label={label} format={format} read={read} />)}
       </SimpleGrid>
@@ -184,17 +184,39 @@ function History({ machine: m }: { machine: Machine }) {
 /** The account and the address at which slaim logs in; without the account if each user has their own there. */
 const login = ({ user, host, port }: { user: string | null; host: string; port: number | null }) => `${user === null ? "" : `${user}@`}${host}${port ? `:${port}` : ""}`;
 
+/** When Slurm expects to start a new task: one that asks for an hour, and one that asks for the longest time, if that makes a difference. */
+function Starts({ starts: { hour, longest }, maxMinutes }: { starts: NonNullable<ReturnType<typeof expectedStarts>>; maxMinutes: number | null }) {
+  const same = longest === null || by(longest) === by(hour);
+  return (
+    <>
+      {by(hour)}{!same && ", for up to an hour"}
+      {!same && <div>{by(longest)}, {maxMinutes === null ? "without a limit" : `for up to ${duration(maxMinutes * 60_000)}`}</div>}
+      <Text size="xs" c="dimmed">Slurm's own reckoning; usually it is sooner, as other tasks end before their time is up.</Text>
+    </>
+  );
+}
+
 /** What there is to know of a partition besides: Slurm's own limits, and how slaim gets to it and gives it jobs. */
-function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size: slurmSize }, inSlurm: { accounts } }: { slurm: NonNullable<Machine["slurm"]>; inSlurm: NonNullable<Machine["inSlurm"]> }) {
+function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size: slurmSize }, inSlurm: { accounts }, taken, starts }: {
+  slurm: NonNullable<Machine["slurm"]>;
+  inSlurm: NonNullable<Machine["inSlurm"]>;
+  /** How many of its cores are, of how many; null if that is not known. */
+  taken: { cores: number; of: number } | null;
+  starts: ReturnType<typeof expectedStarts>;
+}) {
   return (
     <>
       {jumpHost && <Fact label="Jump host" value={login(jumpHost)} />}
       <Fact label="Slurm partition" value={partition} />
       {slurmSize && (
         <>
-          <Fact label="Nodes" value={`${count(slurmSize.idleNodes)} of ${count(slurmSize.nodes)} idle`} />
+          <Fact label="Nodes" value={count(slurmSize.nodes)} />
+          {taken && (
+            <Fact label="All cores taken" value={<>{count(taken.cores)} / {count(taken.of)}<Text size="xs" c="dimmed">with those of nodes that are reserved, down, or one user's as a whole</Text></>} />
+          )}
           <Fact label="Largest nodes" value={slurmSize.largestNodes.map((n) => `${plural(n.cores, "core")}, ${memory(n.memoryMb)}`).join("; or ")} />
           <Fact label="Longest run" value={slurmSize.maxMinutes === null ? "no limit" : duration(slurmSize.maxMinutes * 60_000)} />
+          {starts && <Fact label="Start of a new small task" value={<Starts starts={starts} maxMinutes={slurmSize.maxMinutes} />} />}
         </>
       )}
       <Fact label="Users who can use it" value={`${count(accounts.working)}${accounts.connected > accounts.working ? `, and ${count(accounts.connected - accounts.working)} whose account does not work there` : ""}`} />
@@ -265,7 +287,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
             <Fact label="System" value={m.os ? `${m.os} ${m.arch}` : "not probed"} />
             <Fact label="Labels" value={m.labels.join(", ") || "none"} />
             <Fact label={m.slurm ? "Login node" : "Address"} value={login({ ...m, user: m.sshUser })} />
-            {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} />}
+            {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} taken={now.partition?.takenCores == null ? null : { cores: now.partition.takenCores, of: m.cores! }} starts={expectedStarts(m)} />}
             <Fact label="Work directory" value={`~/${m.workDir}`} />
             <Fact label="Last measured" value={ago(m.measuredAt) || "never"} />
           </SimpleGrid>

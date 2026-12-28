@@ -145,7 +145,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const machine = (await api("alice", "GET", "/api/machines")).body[0];
     expect(machine).toMatchObject({
       name: "batch", status: "ready", error: null, sshUser: null, os: "linux", cores: 4, memoryMb: 4000, load1: null, freeMemoryMb: null,
-      slurm: { size: { nodes: 1, idleNodes: 1, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 1440 } },
+      slurm: { size: { nodes: 1, freeCores: 4, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 1440 } },
     });
     expect(["x86_64", "arm64"]).toContain(machine.arch);
 
@@ -222,6 +222,27 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await onHead("scancel --name=other");
     expect((await api("alice", "GET", `/api/tasks/${running}`)).body.state).toBe("cancelled");
     expect(slaim.store.pendingKills("batch")).toEqual([]);
+  });
+
+  it("tells how many cores are free, and when Slurm would start a new task, in whatever zone the cluster is", async () => {
+    const probed = async (machine: string) => {
+      const { status, slurm: { size: { freeCores, hourStartsAt, longestStartsAt } } } = (await api("admin", "POST", `/api/admin/machines/${machine}/probe`)).body;
+      expect(status).toBe("ready");
+      return { freeCores, minutes: [hourStartsAt, longestStartsAt].map((at) => Math.round(Math.max(0, at - Date.now()) / 60_000)) };
+    };
+    await addPartition("whole", "whole", "export TZ=XYZ-9");
+    expect([await probed("batch"), await probed("whole")]).toEqual([{ freeCores: 4, minutes: [0, 0] }, { freeCores: 4, minutes: [0, 0] }]);
+    // Somebody uses the cluster without slaim, first a part of the node and then all of it.
+    const other = (cores: number, minutes: number) => onHead(`sbatch --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'`);
+    await other(3, 20);
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("mix 3/1/0/4"), 10_000);
+    expect(await probed("batch")).toEqual({ freeCores: 1, minutes: [0, 0] });
+    expect(await probed("whole")).toEqual({ freeCores: 0, minutes: [20, 20] });
+    await other(1, 10);
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("alloc 4/0/0/4"), 10_000);
+    expect(await probed("batch")).toEqual({ freeCores: 0, minutes: [10, 10] });
+    await onHead("scancel --name=other");
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader --states=all --name=other --format=%T | grep -v CANCELLED || true")).toBe(""), { timeout: 20_000, interval: 500 });
   });
 
   it("finds a task in a hidden partition, whatever the account has Slurm's commands show, and runs it once", async () => {

@@ -274,7 +274,12 @@ must be reached in the same way.
   minutes after its end: if slaim could not ask it in that time, the task has
   succeeded or failed by the exit code that its end left behind, or goes back as
   lost, without the reason, if there is none.
-- Load and free memory are not measured, and no memory is kept free.
+- Load and free memory are not measured, and no memory is kept free. In their
+  place slaim asks Slurm how many cores of the partition are free, on nodes that
+  take jobs now, and when it would start a new small task
+  (`sbatch --test-only`). All other cores count as taken on the website. The
+  time is usually too late: Slurm takes others' tasks to run for as long as they may. Arguments for `sbatch` that leave out nodes, e.g.
+  `--exclude`, count for that time, but not for the free cores.
 - The head asks Slurm about once a minute, for each user with tasks there, and
   every few minutes what the partition is like (Admin > Monitor). As it has no
   account of its own there, it believes what any connected account says of the
@@ -569,10 +574,10 @@ The data directory holds:
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress. |
 
-This version of slaim keeps its database in schema version 13. It converts a
-`slaim.db` of version 12, the one before, when it starts: in place, all of it or
-nothing. Version 13 has partitions of Slurm clusters and users' accounts on them.
-Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
+This version of slaim keeps its database in schema version 14. It converts a
+`slaim.db` of version 13, the one before, when it starts: in place, all of it or
+nothing. Version 14 keeps how many cores of a Slurm partition are taken in place of its idle
+nodes, whose history is gone. Everything else stays as it was. The slaim that wrote it cannot open the file any more after that, so copy
 the data directory first, with the head stopped, if you may want to go back. A
 database of any other version is refused and left as it is: start with a new
 data directory.

@@ -223,16 +223,25 @@ const largestTask = (store: Store, partition: Machine) =>
   admits(partition, store.getParams()).map(({ cores, memoryMb }) => ({ cores, memoryMb: Math.floor(memoryMb) }));
 
 /** What there is to know of a machine at this moment besides what tasks hold: of a partition, what Slurm says of it and who can use it; of the others, what was measured. */
-const conditions = (store: Store, m: Machine) =>
-  m.slurm
-    ? {
-        slurm: {
-          ...(m.slurm.size && { nodes: m.slurm.size.nodes, idleNodes: m.slurm.size.idleNodes, largestTask: largestTask(store, m), maxMinutes: m.slurm.size.maxMinutes }),
-          waitingInSlurm: store.runningTasks(m.name).filter((t) => t.waitsInSlurm).length,
-          users: store.slurmAccess(m).filter(accessWorks).map((a) => a.user),
-        },
-      }
-    : { measuredLoad: m.load1, measuredFreeMemoryMb: mb(m.freeMemoryMb) };
+function conditions(store: Store, m: Machine) {
+  if (!m.slurm) return { measuredLoad: m.load1, measuredFreeMemoryMb: mb(m.freeMemoryMb) };
+  const said = m.slurm.size;
+  return {
+    slurm: {
+      ...(said && {
+        nodes: said.nodes, freeCores: said.freeCores,
+        /** For a small task that is handed to Slurm now; null: Slurm did not say. */
+        expectedWaitMinutes: { askingForAnHour: minutesUntil(said.hourStartsAt), askingForTheLongest: minutesUntil(said.longestStartsAt) },
+        largestTask: largestTask(store, m), maxMinutes: said.maxMinutes,
+      }),
+      waitingInSlurm: store.runningTasks(m.name).filter((t) => t.waitsInSlurm).length,
+      users: store.slurmAccess(m).filter(accessWorks).map((a) => a.user),
+    },
+  };
+}
+
+/** From now until then, in whole minutes; 0 once it has come. */
+const minutesUntil = (at: number | null): number | null => (at === null ? null : Math.max(0, Math.floor((at - Date.now()) / 60_000)));
 
 const wakeupState = (w: { id: number; at: number; repeat: Repeat | null; note: string; reason: string }) => ({
   id: w.id,

@@ -469,8 +469,10 @@ What is different there:
   \`queue\` is null or its pending \`tasks\`, the \`cores\` they declare and
   \`since\`, when the oldest of them was put there; \`draining\` means that it
   starts nothing more. Of a partition of a Slurm cluster, \`slurm\` has its
-  \`size\`: nodes, idle nodes, the largest nodes (a task must fit one of them) and
-  \`maxMinutes\`, the longest a task may run (null: no limit)
+  \`size\`: nodes, \`freeCores\`, when Slurm expects to start a small new task
+  that asks for an hour (\`hourStartsAt\`) or for the longest time
+  (\`longestStartsAt\`; usually it is sooner), the largest nodes (a task must fit
+  one of them) and \`maxMinutes\`, the longest a task may run (null: no limit)
 - \`GET /api/tasks?state=running\`: tasks across all jobs, newest first
 - \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
   first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
@@ -490,8 +492,8 @@ What is different there:
   name \`usedCores\` and \`scheduledMemoryMb\` (held by slaim's tasks), \`load1\`
   and \`memoryInUseMb\` (measured on the whole machine), each a list in the order
   of the times, with null where there is no value; for a Slurm partition also
-  \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm), \`nodes\` and
-  \`idleNodes\`
+  \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm) and
+  \`takenCores\` (of the whole partition, by anybody)
 - \`GET /api/memory\`: declared and observed memory by job, program and
   declared memory. \`scheduledMb\` is the most that is booked now for one of
   these tasks, null if none runs or is in a machine's queue

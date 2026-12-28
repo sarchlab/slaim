@@ -15,28 +15,21 @@ import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./schedule
  * in the file as SQLite's `user_version`, which is 0 in those from before
  * versions were counted.
  */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /**
  * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
  *
- * Every machine was reached under one account. A partition of a Slurm cluster
- * has none of its own, so the account became something a machine may lack. Its
- * column is made anew under the same name, not the table: other tables refer to
- * its rows. The two indexes are made anew by SCHEMA, for more reasons than before.
+ * Of a partition it was kept how many of its nodes were idle; now it is how
+ * many cores are free or taken there, and when a new task would start. That is not
+ * known before the partition is probed again, which is soon after the start.
  */
 const FROM_BEFORE = `
-ALTER TABLE machines ADD COLUMN sshAccount TEXT;
-UPDATE machines SET sshAccount = sshUser;
-ALTER TABLE machines DROP COLUMN sshUser;
-ALTER TABLE machines RENAME COLUMN sshAccount TO sshUser;
-ALTER TABLE machines ADD COLUMN slurm TEXT;
-ALTER TABLE machine_samples ADD COLUMN waitingCores REAL;
-ALTER TABLE machine_samples ADD COLUMN nodes INTEGER;
-ALTER TABLE machine_samples ADD COLUMN idleNodes INTEGER;
-ALTER TABLE tasks ADD COLUMN node TEXT;
-DROP INDEX task_events_sent_back;
-DROP INDEX task_events_low_memory;
+UPDATE machines SET slurm = json_set(json_remove(slurm, '$.size.idleNodes'), '$.size.freeCores', NULL, '$.size.hourStartsAt', NULL, '$.size.longestStartsAt', NULL)
+  WHERE slurm ->> '$.size' IS NOT NULL;
+ALTER TABLE machine_samples DROP COLUMN nodes;
+ALTER TABLE machine_samples DROP COLUMN idleNodes;
+ALTER TABLE machine_samples ADD COLUMN takenCores INTEGER;
 `;
 
 /** Why a task's state changed, as its history has it. */
@@ -339,9 +332,8 @@ CREATE TABLE IF NOT EXISTS machine_samples ( -- each machine's use at the same t
   scheduledMemoryMb REAL NOT NULL, -- what is booked for them
   load1 REAL,                      -- measured on the whole machine, as is the next one; null: no current measurement
   memoryInUseMb REAL,
-  waitingCores REAL,               -- this and the next two only of a partition: how many of usedCores belong to tasks that waited in Slurm
-  nodes INTEGER,
-  idleNodes INTEGER,
+  waitingCores REAL,               -- this and the next one only of a partition: how many of usedCores belong to tasks that waited in Slurm
+  takenCores INTEGER,              -- by anybody, as Slurm said last; null: it had not said for a while
   PRIMARY KEY (at, machineId)
 ) WITHOUT ROWID;
 `;
@@ -973,9 +965,8 @@ export interface MachineUse {
 export interface PartitionUse {
   /** How many of `usedCores` belong to tasks that wait in Slurm. */
   waitingCores: number;
-  /** As Slurm last said, whoever uses them; null if it has not said for a while. */
-  nodes: number | null;
-  idleNodes: number | null;
+  /** Of the whole partition all but the free ones (see `PartitionSize`), whoever has them; null if Slurm has not said for a while. */
+  takenCores: number | null;
 }
 
 /**
@@ -2456,9 +2447,9 @@ export class Store {
       this.run("INSERT INTO usage_samples (at, running, waiting) VALUES (?, ?, ?)", at, sum((u) => u.running), sum((u) => u.waiting));
       const insert = this.prepare("INSERT INTO usage_by_user (at, user, cores, running, waiting) VALUES (?, ?, ?, ?, ?)");
       for (const u of users) insert.run(at, u.user, u.cores, u.running, u.waiting);
-      const insertMachine = this.prepare("INSERT INTO machine_samples (at, machineId, usedCores, scheduledMemoryMb, load1, memoryInUseMb, waitingCores, nodes, idleNodes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const insertMachine = this.prepare("INSERT INTO machine_samples (at, machineId, usedCores, scheduledMemoryMb, load1, memoryInUseMb, waitingCores, takenCores) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
       for (const { partition: p, ...m } of machines) {
-        insertMachine.run(at, m.id, m.usedCores, m.scheduledMemoryMb, m.load1, m.memoryInUseMb, p?.waitingCores ?? null, p?.nodes ?? null, p?.idleNodes ?? null);
+        insertMachine.run(at, m.id, m.usedCores, m.scheduledMemoryMb, m.load1, m.memoryInUseMb, p?.waitingCores ?? null, p?.takenCores ?? null);
       }
     });
   }
@@ -2480,7 +2471,7 @@ export class Store {
   machineHistory(since: number, machineId?: number): MachineHistory {
     const rows = this.all<Omit<MachineUse, "partition"> & PartitionUse & { at: number; name: string; isPartition: number }>(
       `SELECT s.at, m.name, m.slurm IS NOT NULL AS isPartition, round(s.usedCores, 2) AS usedCores, round(s.scheduledMemoryMb) AS scheduledMemoryMb,
-         round(s.load1, 2) AS load1, round(s.memoryInUseMb) AS memoryInUseMb, s.waitingCores, s.nodes, s.idleNodes
+         round(s.load1, 2) AS load1, round(s.memoryInUseMb) AS memoryInUseMb, s.waitingCores, s.takenCores
        FROM machine_samples s JOIN machines m ON m.id = s.machineId
        WHERE s.at >= ? AND s.machineId = ifnull(?, s.machineId) ORDER BY s.at`,
       since, machineId ?? null,
@@ -2493,7 +2484,7 @@ export class Store {
       if (!machines.has(r.name)) {
         machines.set(r.name, {
           usedCores: none(), scheduledMemoryMb: none(), load1: none(), memoryInUseMb: none(),
-          ...(r.isPartition && { partition: { waitingCores: none(), nodes: none(), idleNodes: none() } }),
+          ...(r.isPartition && { partition: { waitingCores: none(), takenCores: none() } }),
         });
       }
       const m = machines.get(r.name)!;
@@ -2504,8 +2495,7 @@ export class Store {
       m.memoryInUseMb[i] = r.memoryInUseMb;
       if (!m.partition) continue;
       m.partition.waitingCores[i] = r.waitingCores;
-      m.partition.nodes[i] = r.nodes;
-      m.partition.idleNodes[i] = r.idleNodes;
+      m.partition.takenCores[i] = r.takenCores;
     }
     return { at, machines: Object.fromEntries(machines) };
   }

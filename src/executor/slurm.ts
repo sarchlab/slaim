@@ -36,10 +36,11 @@ export const SETUP_FAILED = 97;
  * job that squeue leaves out for one of them would pass for lost, and run
  * twice. Of those of sbatch, which are the user's to choose, only the ones that
  * have a task run several times, or in a cluster where the others do not look,
- * or keep sbatch waiting for its end. SLURM_CLUSTERS stays, by which all of them
- * go: the setup line may choose the cluster with it.
+ * or keep sbatch waiting for its end. And the one that says how all of them write
+ * a time. SLURM_CLUSTERS stays, by which all of them go: the setup line may choose
+ * the cluster with it.
  */
-const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT))=";
+const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
 
 /**
  * The start of every script here. The admin's line runs in the script's own
@@ -56,14 +57,14 @@ trap - EXIT`}
 unset $(env | awk -F= '/${MISLEADING}/ { print $1 }')
 `.trim();
 
-/** An `sbatch` command as far as every job has it. The admin's arguments come last, so that they win. */
-function sbatch({ partition, account, maxMinutes, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">): string {
+/** An `sbatch` command as far as every job has it, for one that asks for `time`: in minutes, or as the shell is to write it. The admin's arguments come last, so that they win. */
+function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">, time: number | string | null | undefined): string {
   return [
     "sbatch",
     `--partition=${sq(partition)}`,
     account !== null && `--account=${sq(account)}`,
     // Without it a partition may give a job less than the longest time. 0 asks for no limit.
-    maxMinutes !== undefined && `--time=${maxMinutes ?? 0}`,
+    time !== undefined && `--time=${time ?? 0}`,
     "--nodes=1 --ntasks=1",
     cores !== undefined && `--cpus-per-task=${Math.ceil(cores)}`,
     memoryMb !== undefined && `--mem=${Math.ceil(memoryMb)}M`,
@@ -113,7 +114,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     heredoc(".slaim/batch.sh", BATCH),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
-    `${sbatch(slurm, spec)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
+    `${sbatch(slurm, spec, slurm.maxMinutes)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
     // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
     // of its own, as that of a kill that comes meanwhile is not to be taken away.
     `touch .slaim/refused || exit ${NO_ANSWER}`,
@@ -128,7 +129,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
 
 /** Fails, with what Slurm says, if it would not take a small task. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
-  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 })} --test-only --wrap=true`].join("\n");
+  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
 
 /** States of a job that is over. One that is not known here counts as that of a live job: what still runs must not be run again. */
 const OVER = ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "LAUNCH_FAILED", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "RECONFIG_FAIL", "REVOKED", "TIMEOUT"];
@@ -257,7 +258,14 @@ export function parsePoll(output: string): PollResult {
 
 const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];
 
-/** Prints how many nodes there are of each size and state, and what one of them is; no more than the missing tools if there are any. */
+/** What a new task is taken to need when Slurm is asked by when it would start one. */
+const SMALL = { cores: 1, memoryMb: 2048 };
+
+/**
+ * Prints how many nodes there are of each size, state and use, what one of
+ * them is, and when Slurm would start a small task; no more than the missing
+ * tools if there are any.
+ */
 export function probeScript(workDir: string, slurm: SlurmTarget): string {
   // It takes no --all beside a partition's name, and says all of that one, hidden or not. scontrol needs it for the node.
   const nodes = `sinfo --noheader --Node --partition=${sq(slurm.partition)}`;
@@ -266,26 +274,42 @@ ${setUp(slurm)}
 ${ownDirectories(workDir)} || exit 1
 ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
-nodes=$(${nodes} --format='%c %m %t %l') || exit 1
+nodes=$(${nodes} --format='%c %m %t %l %C') || exit 1
 echo "$nodes" | sort | uniq -c | awk '{ print "nodes " $0 }'
 # One that answers, if any does: of the others Slurm may not know this. sinfo, too, may name the cluster first.
 first() { awk '$1 != "CLUSTER:" && NF { print $1; exit }'; }
 one=$(${nodes} --responding --format=%N | first)
 [ -n "$one" ] || one=$(${nodes} --format=%N | first)
 [ -z "$one" ] || scontrol --all show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
+# Where a node goes to one job or one user as a whole, others cannot have what is left of it.
+scontrol --all show partition ${sq(slurm.partition)} | tr ' ' '\\n' | awk '/^(OverSubscribe=EXCLUSIVE|ExclusiveUser=YES)$/ { print "whole_nodes yes" }'
+# sbatch says a time without its zone, so what the clock shows here is needed too. It may as well say none.
+starts() { ${sbatch(slurm, SMALL, '"$2"')} --test-only --wrap=true 2>&1 | awk -v key="$1" '/ to start at / { sub(/.* to start at /, ""); print key, $1 }'; }
+starts hour_starts 60
+starts longest_starts "$(echo "$nodes" | awk 'NF > 3 { print ($4 == "infinite" ? 0 : $4); exit }')"
+echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
 ${FREE_DISK}
 `.trim();
+}
+
+/** What a time that the script printed is by the head's clock, given what the cluster's showed just now; null if Slurm did not say one. The difference is rounded, so that a time said again is the same. */
+function headTime(time: string | undefined, clock: string | undefined, now: number): number | null {
+  const [at, there] = [time, clock].map((t) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(t ?? "") ? Date.parse(`${t}Z`) : NaN)) as [number, number];
+  const ahead = Math.round((now - there) / 60_000) * 60_000;
+  return Number.isNaN(at + ahead) ? null : at + ahead;
 }
 
 const OSES: Record<string, string> = { Linux: "linux" };
 const ARCHES: Record<string, string> = { amd64: "x86_64", aarch64: "arm64" };
 
-export function parseProbe(output: string, partition: string): ProbeResult {
+export function parseProbe(output: string, partition: string, now = Date.now()): ProbeResult {
   const f = fields(output);
   if (missingTools(f).length > 0) throw new PartitionError(`the login node has no ${missingTools(f).join(", ")}; the setup line is to make Slurm's commands available`);
   const groups = output.split("\n").flatMap((line) => {
-    const [kind, n, cores, memoryMb, state, limit] = line.trim().split(/\s+/);
-    return kind === "nodes" && limit !== undefined ? [{ n: Number(n), cores: Number(cores), memoryMb: Number(memoryMb), state: state!, limit }] : [];
+    const [kind, n, cores, memoryMb, state, limit, use] = line.trim().split(/\s+/);
+    // Of its cores: allocated/idle/other/total.
+    const idleCores = Number(use?.split("/")[1]);
+    return kind === "nodes" && limit !== undefined ? [{ n: Number(n), cores: Number(cores), memoryMb: Number(memoryMb), state: state!, limit, idleCores }] : [];
   });
   if (groups.length === 0) throw new PartitionError(`Slurm has no partition ${partition} there, or it has no nodes`);
   const os = f.get("os");
@@ -293,6 +317,10 @@ export function parseProbe(output: string, partition: string): ProbeResult {
   if (!os || !arch) throw new PartitionError(`Slurm does not say what OS and architecture the nodes of partition ${partition} have`);
   const sum = (of: (g: (typeof groups)[number]) => number) => groups.reduce((n, g) => n + of(g), 0);
   const limit = seconds(groups[0]!.limit);
+  // Any other state, or one with a mark, keeps new jobs out, but `idle~`: switched off until somebody needs it.
+  const free = f.has("whole_nodes") ? ["idle", "idle~"] : ["idle", "idle~", "mix"];
+  const freeCores = sum((g) => (free.includes(g.state) ? g.n * g.idleCores : 0));
+  const [hourStartsAt, longestStartsAt] = ["hour_starts", "longest_starts"].map((key) => headTime(f.get(key), f.get("clock"), now)) as [number | null, number | null];
   return {
     os: OSES[os] ?? os,
     arch: ARCHES[arch] ?? arch,
@@ -305,8 +333,10 @@ export function parseProbe(output: string, partition: string): ProbeResult {
     missingTools: [],
     partition: {
       nodes: sum((g) => g.n),
-      // `idle~`: switched off until somebody needs it.
-      idleNodes: sum((g) => (["idle", "idle~"].includes(g.state) ? g.n : 0)),
+      freeCores: Number.isNaN(freeCores) ? null : freeCores,
+      // Where no job may run for an hour, nothing can ask for one.
+      hourStartsAt: limit !== null && limit < 3600 ? longestStartsAt : hourStartsAt,
+      longestStartsAt,
       largestNodes: largest(groups),
       maxMinutes: limit === null ? null : Math.floor(limit / 60),
     },

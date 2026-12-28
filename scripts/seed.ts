@@ -210,8 +210,14 @@ export function measured(name: string, held: Pick<MachineUse, "usedCores" | "sch
 /** Where one logs in to the Slurm cluster, and what its partitions are. */
 const LOGIN_NODE = "login.slurm.example";
 const PARTITIONS: { name: string; partition: string; capCores: number; size: PartitionSize }[] = [
-  { name: "slurm-compute", partition: "compute", capCores: 200, size: { nodes: 48, idleNodes: 5, largestNodes: [{ cores: 64, memoryMb: 257_000 }], maxMinutes: 2 * 1440 } },
-  { name: "slurm-bigmem", partition: "bigmem", capCores: 96, size: { nodes: 4, idleNodes: 0, largestNodes: [{ cores: 96, memoryMb: 1_547_000 }], maxMinutes: 7 * 1440 } },
+  {
+    name: "slurm-compute", partition: "compute", capCores: 200,
+    size: { nodes: 48, freeCores: 412, hourStartsAt: Date.now(), longestStartsAt: Date.now() + 9.4 * HOUR, largestNodes: [{ cores: 64, memoryMb: 257_000 }], maxMinutes: 2 * 1440 },
+  },
+  {
+    name: "slurm-bigmem", partition: "bigmem", capCores: 96,
+    size: { nodes: 4, freeCores: 0, hourStartsAt: Date.now() + 5.7 * HOUR, longestStartsAt: Date.now() + 31 * HOUR, largestNodes: [{ cores: 96, memoryMb: 1_547_000 }], maxMinutes: 7 * 1440 },
+  },
 ];
 /** Who has connected an account there, and what is wrong with it, on one partition or on all. */
 const ACCOUNTS: { user: (typeof USERS)[number]; error?: string; on?: string }[] = [
@@ -628,14 +634,16 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const down = m.downSince !== undefined && t > until;
         return { id: v.id, partition: null, ...use, ...(down ? { load1: null, memoryInUseMb: null } : measured(m.name, use, m.memoryMb)) };
       };
-      /** The same of a partition: what waits in Slurm there comes and goes, as do the idle nodes. */
+      /** The same of a partition: what waits in Slurm there comes and goes, as do the free cores. */
       const partitionUse = (p: (typeof PARTITIONS)[number], ago: number): MachineUse & { id: number } => {
         const v = held.get(p.name)!;
         const share = Math.max(0, 1 - ago / 26) * (1 - 0.3 * Math.sin(ago * 1.3) ** 2);
-        const { nodes, idleNodes } = p.size;
+        const { nodes, freeCores, largestNodes: [node] } = p.size;
+        // One that is full now was so for the last two hours.
+        const free = freeCores || (ago > 2 ? 0.2 * nodes * node!.cores : 0);
         return {
           id: v.id, usedCores: Math.round(v.usedCores * share), scheduledMemoryMb: Math.round(v.scheduledMemoryMb * share), load1: null, memoryInUseMb: null,
-          partition: { waitingCores: Math.round(v.inSlurm!.waitingCores * share * Math.cos(ago / 2) ** 2), nodes, idleNodes: Math.round(idleNodes * (1 + Math.sin(ago / 3))) },
+          partition: { waitingCores: Math.round(v.inSlurm!.waitingCores * share * Math.cos(ago / 2) ** 2), takenCores: nodes * node!.cores - Math.round(free * (1 + 0.8 * Math.sin(ago / 3))) },
         };
       };
       const first = Math.ceil((now - DAY) / USAGE_SAMPLE_MS) * USAGE_SAMPLE_MS;

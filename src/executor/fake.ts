@@ -63,7 +63,7 @@ export class FakeExecutor implements Executor {
 
   /** The login node of a Slurm cluster. No account there takes a key yet. */
   addCluster(host: string, partitions: Record<string, Partial<PartitionSize>>): FakeWorker & Required<Pick<FakeWorker, "slurm">> {
-    const size = { nodes: 4, idleNodes: 4, largestNodes: [{ cores: 32, memoryMb: 128_000 }], maxMinutes: 1440 };
+    const size = { nodes: 4, freeCores: 128, hourStartsAt: null, longestStartsAt: null, largestNodes: [{ cores: 32, memoryMb: 128_000 }], maxMinutes: 1440 };
     return Object.assign(this.addWorker(host), {
       slurm: { partitions: new Map(Object.entries(partitions).map(([name, p]) => [name, { ...size, ...p }])), keys: new Map<string, string[]>(), refuses: null, polls: [] },
     });

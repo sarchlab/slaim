@@ -543,6 +543,15 @@ accounts there are personal.
   the task goes back as lost.
 - Slurm hands out resources itself: load and free memory are not measured, and no
   memory is reserved. A single task must fit on one node.
+- How full a partition is, two things tell, for the website and the agent. **Free
+  cores** are the idle ones of nodes that take jobs now; where Slurm gives whole
+  nodes to one job or user, only those of nodes with nothing on them. The website
+  shows the others, as taken, out of all: where nothing can be had, a partition looks
+  full. Idle nodes do not tell it: others share the nodes, so a small task may start at once where
+  no node is idle. And the **expected start** of a small new task, asked of Slurm
+  without submitting one: of one that asks for an hour, and of one that asks for
+  the longest time. It is usually too late, as others' tasks end before their time is
+  up, and is always shown as such ("by 14:20").
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does
@@ -585,9 +594,9 @@ accounts there are personal.
     in a row on a phone: its state, and its cores and memory over the last
     6 hours, scheduled and measured, against what slaim may use. Partitions
     of Slurm clusters have a section of their own. Of these a tile shows
-    slaim's cores there, running and waiting in Slurm, against the limit, and
-    how many of the nodes are idle; not idle cores, which mislead where whole
-    nodes go to one user. Sorted by name, status, cores, memory or queue;
+    slaim's cores there, running and waiting in Slurm, against the limit; the
+    partition's cores that anybody has taken, against all; and the expected start
+    of a new small task that asks for an hour. Sorted by name, status, cores, memory or queue;
     filtered by name or label.
   - **Machine**: one machine's cores and memory over the last 24 hours,
     scheduled and measured (sampled with the cluster's use, every 5 minutes,
