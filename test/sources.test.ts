@@ -173,7 +173,7 @@ describe("a run's life", () => {
     // As long as one of its runs is not over, it stays open.
     c.enqueue(1, "m1");
     await c.tick();
-    c.executor.finish(dir("1-0"), 0);
+    c.executor.finish(dir("1-0"), 0, 100, { "result.json": "1" });
     await c.tick();
     for (let hour = 0; hour < 25; hour++) {
       later(HOUR / 2);
@@ -182,7 +182,7 @@ describe("a run's life", () => {
       await look(c);
     }
     expect((await jobs(c))[0]).toMatchObject({ state: "running", acceptsTasks: true });
-    c.executor.finish(dir("2-0"), 0);
+    c.executor.finish(dir("2-0"), 0, 100, { "result.json": "1" });
     await c.tick();
     await look(c);
     later(11 * MINUTE);
@@ -452,6 +452,9 @@ describe("the files of a report", () => {
     later(20 * MINUTE);
     await look(c);
     expect(pool.asked("report")).toMatchObject([{ outcome: "succeeded", files: {}, missing: { "result.json": "the machine m1 could not be reached" } }]);
+    // To the example, a task without its results is not done.
+    expect(pool.tasks()).toEqual([{ state: "open", result: null }]);
+    expect(pool.runs()).toMatchObject([{ state: "succeeded", error: "result.json: the machine m1 could not be reached" }]);
   });
 
   it("come once the machine is back", async () => {

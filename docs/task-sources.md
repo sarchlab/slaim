@@ -289,7 +289,7 @@ All fields are always there. `files` and `missing` together have every name in
 
 | `outcome` | What happened |
 | --- | --- |
-| `succeeded` | The command ended with exit code 0. |
+| `succeeded` | The command ended with exit code 0. Look at `missing` all the same: without its results the run may be worth nothing to you. |
 | `failed` | It ended with another exit code, or could not start, as a file in `inputs` is not among those of the job. Then `exitCode` and `startedAt` are null. |
 | `cancelled` | Somebody cancelled it in slaim, before it started or while it ran. |
 | `refused` | slaim did not take the run: see [claim](#claim-give-me-work). |
@@ -409,8 +409,8 @@ UPDATE run SET state = $2, error = $3, url = $4 WHERE id = $1 AND state = 'claim
 ```
 
 If there is a row, set the `state` and the `result` of that task: `done` if the run
-succeeded, `cancelled` if it was cancelled, and otherwise `open` or `failed`, as for
-lost runs.
+succeeded and no result is `missing`, `cancelled` if it was cancelled, and otherwise
+`open` or `failed`, as for lost runs.
 
 ## 5. Safety
 

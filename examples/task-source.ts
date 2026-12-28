@@ -52,6 +52,8 @@ interface Report {
   error: string | null;
   url: string | null;
   files: Record<string, string>;
+  /** Why files that were to be sent back are not among them. */
+  missing: Record<string, string>;
 }
 
 export function taskSource(token: string, file: string, jobs: Record<string, object> = JOBS) {
@@ -117,13 +119,15 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
     },
 
     /** Takes what came of a run. */
-    report({ id, outcome, error, url, files }: Report) {
+    report({ id, outcome, error, url, files, missing }: Report) {
       const run = db.prepare("SELECT task, state FROM run WHERE id = ?").get(id) as { task: number; state: string } | undefined;
       // slaim did not get the answer the last time, and tells it again.
       if (run?.state === outcome) return { status: 200, body: {} };
       if (run?.state !== "claimed") return { status: 409, body: { error: "this run is not yours any more" } };
-      db.prepare("UPDATE run SET state = ?, error = ?, url = ? WHERE id = ?").run(outcome, error, url, id);
-      if (outcome === "succeeded") {
+      const lacks = Object.entries(missing).map(([name, why]) => `${name}: ${why}`).join("\n");
+      db.prepare("UPDATE run SET state = ?, error = ?, url = ? WHERE id = ?").run(outcome, error || lacks || null, url, id);
+      // Without all of its results a task is not done, though its command went well.
+      if (outcome === "succeeded" && !lacks) {
         const result = Object.fromEntries(Object.entries(files).map(([name, base64]) => [name, Buffer.from(base64, "base64").toString()]));
         db.prepare("UPDATE task SET state = 'done', result = ? WHERE id = ?").run(JSON.stringify(result), run.task);
       } else if (outcome === "cancelled") {
