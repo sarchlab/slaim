@@ -501,6 +501,8 @@ describe("what Slurm's answer means", () => {
       parsePoll(`task ${attempt} ${line}\nstarts ${attempt} 2026-01-01T10:00:00 None\nclock 2026-01-01T11:00:00\ndone`, Date.UTC(2026, 0, 1, 11)).tasks.get(attempt);
     expect(over("COMPLETED 10:00 0 node7 - -")).toMatchObject({ state: "exited", startedAt: Date.UTC(2026, 0, 1, 10) });
     expect(over("CANCELLED 0:00 - - - yes")).toMatchObject({ state: "gone", startedAt: null });
+    // One that has just started, before its node shows.
+    expect(over("RUNNING 0:00 - - - -")).toMatchObject({ state: "running", node: null, ranMs: 0, startedAt: Date.UTC(2026, 0, 1, 10) });
   });
   it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
     expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });

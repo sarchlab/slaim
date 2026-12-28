@@ -579,9 +579,13 @@ describe("tasks on a partition", () => {
     for (const id of [3, 4]) c.executor.finish(dir(`${id}-0`), 0);
     Object.assign(status(3), { node: "node8", ranMs: MINUTE, startedAt: now + 5 * MINUTE });
     status(4).ranMs = MINUTE;
+    // This one has started just now, so that its node does not show yet.
+    Object.assign(status(6), { state: "running", ranMs: 0 });
     // By the clock of the cluster this one started before it was handed over.
     Object.assign(status(5), { state: "gone", ranMs: 22 * MINUTE, startedAt: now - 1000 });
     await c.tick();
+    expect((await c.api("alice", "GET", "/api/tasks/6/history")).body.at(-1)).toMatchObject({ reason: "started", at: now + 21 * MINUTE, waitedMs: 21 * MINUTE, node: null });
+    c.executor.run(dir("6-0"), "node9");
     await pass(c, MINUTE);
 
     const history = async (id: number) => (await c.api("alice", "GET", `/api/tasks/${id}/history`)).body.slice(2);
@@ -598,7 +602,7 @@ describe("tasks on a partition", () => {
     ]);
     expect((await history(4)).map((e: any) => e.reason)).toEqual(["handed_to_slurm", "exited"]);
     expect(await history(5)).toMatchObject([{ reason: "handed_to_slurm" }, { reason: "started", at: now, waitedMs: 0 }, { reason: "process_gone" }]);
-    expect((await history(6)).map((e: any) => e.reason)).toEqual(["handed_to_slurm"]);
+    expect(await history(6)).toMatchObject([{ reason: "handed_to_slurm", node: null }, { reason: "started", at: now + 21 * MINUTE, node: "node9" }]);
   });
 
   it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {

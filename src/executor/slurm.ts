@@ -237,7 +237,9 @@ function statusOf(
   starts: { at: number | null; reason: string | null } = { at: null, reason: null },
 ): TaskStatus | null {
   const ranSeconds = seconds(ran);
-  const neverRan = ranSeconds === 0 && node === "-";
+  const live = state !== "-" && !OVER.includes(state) && !WAITING.includes(state);
+  // One that is live has started, if only just now.
+  const neverRan = !live && ranSeconds === 0 && node === "-";
   const what = {
     peakMemoryMb: mb(peak), node: node === "-" ? null : node,
     ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000, startedAt: neverRan ? null : starts.at,
@@ -246,7 +248,7 @@ function statusOf(
   const gone = (why?: GoneReason): TaskStatus => ({ state: "gone", why, ...what });
   // A task of which Slurm has killed a process often lives long enough to record an exit code, also 0: it counts only once Slurm has said how the job ended.
   if (WAITING.includes(state)) return { state: "waiting", reason: starts.reason, startsAt: starts.at, ...what, startedAt: null };
-  if (state !== "-" && !OVER.includes(state)) return { state: "running", memoryMb: null, ...what };
+  if (live) return { state: "running", memoryMb: null, ...what };
   // Whatever the exit code: the command may have gone on after one of its processes was killed, to a wrong result.
   if (state === "OUT_OF_MEMORY") return gone("memory_limit");
   // There may be one that is not seen yet, and it may be 0.

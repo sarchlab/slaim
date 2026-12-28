@@ -2322,8 +2322,12 @@ export class Store {
     this.run("UPDATE tasks SET slurmReason = ?1, slurmStartsAt = ?2 WHERE id = ?3 AND (slurmReason IS NOT ?1 OR slurmStartsAt IS NOT ?2)", reason, startsAt, id);
   }
 
+  /** Where a task on a partition runs, also for the entry of its start: Slurm may have been seen to start it just before the node showed. */
   recordNode(id: number, node: string): void {
-    this.run("UPDATE tasks SET node = ? WHERE id = ?", node, id);
+    this.transaction(() => {
+      if (this.run("UPDATE tasks SET node = ?1 WHERE id = ?2 AND node IS NOT ?1", node, id).changes === 0) return;
+      this.run("UPDATE task_events SET node = ?1 WHERE taskId = ?2 AND reason = 'started' AND node IS NULL AND attempt = (SELECT attempt FROM tasks WHERE id = ?2)", node, id);
+    });
   }
 
   recordTaskPeak(id: number, peakMemoryMb: number): void {
