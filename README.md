@@ -220,11 +220,11 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 | Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
 | Jump host | `[user@]host[:port]` of a machine through which the head gets to the login node; only if it cannot reach that directly. |
 | Partition | Its name in Slurm. |
-| Max cores | A whole number: how many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. |
+| Max cores | A whole number: how many cores slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. The limit is of this machine of slaim's: the same partition can be added again under another name, e.g. with other arguments for `sbatch`, and then each has its own. |
 | Max memory | The same for memory; may be left empty. |
 | Work directory | Relative to the home of each account. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. |
-| Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. |
+| Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after slaim's own, so they win over them. If they change what slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: slaim looks for its jobs only in the cluster that the login node belongs to, and would take them for lost. |
 
 All users of slaim can read these settings: they must hold no secrets, the setup
 line and the arguments for `sbatch` in particular. To change them, remove the
@@ -274,7 +274,12 @@ must be reached in the same way.
   without the reason, or has failed if its end left an exit code behind.
 - Load and free memory are not measured, and no memory is kept free.
 - The head asks Slurm about once a minute, for each user with tasks there, and
-  every few minutes what the partition is like (Admin > Monitor).
+  every few minutes what the partition is like (Admin > Monitor). As it has no
+  account of its own there, it believes what any connected account says of the
+  partition's nodes and time limit: a user could have theirs say something wrong
+  and disturb the scheduling for all, but not get into anybody's account.
+- What slaim keeps in an account, the input files and the tasks' directories, is
+  closed to the cluster's other users, also where they may enter the home.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   counts as running. It is not run again. The same holds for a task whose
   submission got no answer, until slaim can ask Slurm whether it has it. If the

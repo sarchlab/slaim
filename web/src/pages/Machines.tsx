@@ -240,7 +240,7 @@ export function Machines({ me }: { me: User }) {
               The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
               A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
               A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.
-              {shown.some((m) => m.slurm) && " On a partition of a Slurm cluster nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked."}
+              {shown.some((m) => m.slurm) && " On a partition of a Slurm cluster nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked if the cluster enforces memory."}
             </p>
           </>
         )}
