@@ -136,6 +136,13 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
   [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
 
+/**
+ * For the scripts that print times, which Slurm's commands and `date` say
+ * without their zone. In the cluster's own the difference to the head's clock
+ * may not be the same for all: its clocks may change in between.
+ */
+const IN_UTC = "TZ=UTC0; export TZ";
+
 /** States of a job that is over. One that is not known here counts as that of a live job: what still runs must not be run again. */
 const OVER = ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "LAUNCH_FAILED", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "RECONFIG_FAIL", "REVOKED", "TIMEOUT"];
 /** States of a job that has yet to start. */
@@ -159,6 +166,7 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
 export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
   return `
 ${setUp(slurm)}
+${IN_UTC}
 ${LEFT_BEHIND}
 ${ownDirectories(workDir)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
@@ -299,6 +307,7 @@ export function probeScript(workDir: string, slurm: SlurmTarget): string {
   const nodes = `sinfo --noheader --Node --partition=${sq(slurm.partition)}`;
   return `
 ${setUp(slurm)}
+${IN_UTC}
 ${ownDirectories(workDir)} || exit 1
 ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
@@ -313,7 +322,7 @@ one=$(${nodes} --responding --format=%N | first)
 whole=$(scontrol --all show partition ${sq(slurm.partition)} | tr ' ' '\\n' | awk '/^(OverSubscribe=EXCLUSIVE|ExclusiveUser=YES)$/ { print "whole_nodes yes"; exit }')
 echo "$whole"
 # There --test-only may still name such a node of another user, unless it is asked for a node with nothing on it.
-# sbatch says a time without its zone, so what the clock shows here is needed too. It may as well say none.
+# sbatch goes by the clock here, which may be wrong, so what that shows is needed too. It may as well say no time.
 starts() { ${sbatch(slurm, SMALL, '"$2"', "${whole:+--exclusive}")} --test-only --wrap=true 2>&1 | awk -v key="$1" '/ to start at / { sub(/.* to start at /, ""); print key, $1 }'; }
 starts hour_starts 60
 starts longest_starts "$(echo "$nodes" | awk 'NF > 3 { print ($4 == "infinite" ? 0 : $4); exit }')"

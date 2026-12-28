@@ -52,6 +52,11 @@ function cluster(slurm: Partial<SlurmTarget> = {}) {
   };
 }
 
+/** In the script of a command: a time as Slurm's commands say it, by the clock of the zone that they find set. */
+const local = (at: number) => `$('${process.execPath}' -e 'console.log(new Date(${at}).toLocaleString("sv").replace(" ", "T"))')`;
+/** Where clocks are changed, one of the two is on the other side of a change than now. */
+const [WINTER, SUMMER] = [Date.UTC(2099, 0, 15, 12), Date.UTC(2099, 6, 15, 12)];
+
 describe("starting tasks through Slurm", () => {
   it("submits a batch script that runs the task as on other machines, and tells the node", async () => {
     const c = cluster();
@@ -474,17 +479,17 @@ describe("asking Slurm about tasks", () => {
 
 describe("what Slurm says of a task that waits", () => {
   it("is why, whatever characters that has, and when it expects to start it, in whatever zone the cluster is", async () => {
-    for (const zone of ["UTC", "Asia/Kolkata"]) {
+    for (const zone of ["UTC", "Asia/Kolkata", "America/New_York"]) {
       const c = cluster();
       c.target.slurm!.setup += `; export TZ=${zone}`;
-      const later = new Date(Math.floor(Date.now() / 60_000 + 90) * 60_000);
+      c.command("squeue", `sed "s/WINTER/${local(WINTER)}/; s/SUMMER/${local(SUMMER)}/" "$(dirname "$0")/jobs"`);
       const odd = "ReqNodeNotAvail, UnavailableNodes:n[1-3] (100% $HOME \\n | `x` * 'y')";
-      c.queue([attempt, "PENDING", "0:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T"), odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", later.toLocaleString("sv", { timeZone: zone }).replace(" ", "T")]);
+      c.queue([attempt, "PENDING", "0:00", "WINTER", odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", "SUMMER"]);
       const { tasks } = await c.poll([attempt, other, "third"]);
-      expect(tasks.get(attempt)).toMatchObject({ state: "waiting", reason: odd, startsAt: later.getTime() });
+      expect(tasks.get(attempt)).toMatchObject({ state: "waiting", reason: odd, startsAt: WINTER });
       expect(tasks.get(other)).toMatchObject({ state: "waiting", reason: null, startsAt: null });
       // Of one that has started it is when.
-      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000, startedAt: later.getTime() });
+      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000, startedAt: SUMMER });
     }
   });
 });
@@ -617,17 +622,17 @@ describe("what a partition is", () => {
     });
 
     it("asks when a small task would start as real ones are submitted, for an hour and for the longest time, in whatever zone the cluster is", async () => {
-      for (const zone of ["UTC", "Asia/Kolkata", "America/St_Johns"]) {
+      for (const [zone, longest] of [["UTC", WINTER], ["Asia/Kolkata", WINTER], ["America/St_Johns", WINTER], ["America/St_Johns", SUMMER]] as const) {
         const c = partition();
         c.target.slurm!.setup += `; export TZ=${zone}`;
-        // Slurm says the time of its own clock, here that of now, and for the longer one the end of the year 2199.
+        // Slurm says the time of its own clock, for the shorter one that of now.
         c.command("sbatch", `{ printf '%s' sbatch; printf ' [%s]' "$@"; echo; } >> "$(dirname "$0")/log"
-case "$*" in *--time=60*) at=$(date +%Y-%m-%dT%H:%M:%S) ;; *) at=2199-12-31T23:59:59 ;; esac
+case "$*" in *--time=60*) at=$(date +%Y-%m-%dT%H:%M:%S) ;; *) at=${local(longest)} ;; esac
 echo 'sbatch: a word from the site' >&2
 echo "sbatch: Job 123 to start at $at using 1 processors on nodes node7 in partition batch" >&2`);
         const { hourStartsAt, longestStartsAt } = (await c.executor.probe(c.target)).partition!;
         expect(Math.abs(hourStartsAt! - Date.now())).toBeLessThan(40_000);
-        expect(new Date(longestStartsAt!).toLocaleString("sv", { timeZone: zone })).toMatch(/^2199-12-31 23:59:[0-5]\d$/);
+        expect(longestStartsAt).toBe(longest);
         const asked = (time: string) =>
           `sbatch [--partition=batch] [--account=lab-1] [--time=${time}] [--nodes=1] [--ntasks=1] [--cpus-per-task=1] [--mem=2048M] [--no-requeue] [--output=/dev/null] [--qos=low] [--test-only] [--wrap=true]`;
         expect(c.calls()).toEqual([asked("60"), asked("2-00:00:00")]);
