@@ -355,6 +355,19 @@ describe("a run's life", () => {
     expect((await views(c))[0].runs).toEqual({ waiting: 1, running: 0, ended: 0 });
   });
 
+  it("is not asked about when the connection breaks off its report after the source was removed", async () => {
+    const { pool, c, id } = await started();
+    await c.api("alice", "POST", "/api/tasks/1/cancel");
+    let answer: ServerResponse | undefined;
+    pool.instead = (call, res) => call === "report" && !!(answer = res);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await c.api("alice", "DELETE", `/api/sources/${id}`);
+    answer!.destroy();
+    await c.slaim.sources.settled();
+    expect(pool.calls.at(-1)!.call).toBe("report");
+  });
+
   it("does not keep others from being reported when the source fails at one, whose error stands until it is told", async () => {
     const { pool, c } = await started();
     pool.add("sim", work());
@@ -377,6 +390,61 @@ describe("a run's life", () => {
     await look(c);
     expect(pool.runs()[0]).toMatchObject({ state: "cancelled" });
     expect((await views(c))[0].errors).toEqual({});
+  });
+
+  /** Six runs that are over and not reported yet, in the order in which slaim took them. */
+  async function six() {
+    const { pool, c } = await started();
+    for (let i = 1; i < 6; i++) pool.add("sim", work());
+    later(MINUTE);
+    await look(c);
+    await c.api("alice", "POST", "/api/jobs/1/cancel");
+    return { pool, c, ids: pool.runs().map((r) => r.id) };
+  }
+
+  it("does not keep others from being reported either when the connection breaks at some, time after time", async () => {
+    const { pool, c, ids } = await six();
+    const broken = ids.slice(0, 4);
+    pool.instead = (call, res, body) => call === "report" && broken.includes(body.id) && !!res.destroy();
+    await look(c);
+    const states = () => pool.runs().map((r) => r.state);
+    expect(states()).toEqual([...Array(4).fill("claimed"), "cancelled", "cancelled"]);
+    expect((await views(c))[0]).toMatchObject({ errors: { report: expect.stringMatching(/^run .+: ./) }, runs: { ended: 4 } });
+    pool.instead = undefined;
+    later(MINUTE);
+    await look(c);
+    expect(states()).toEqual(Array(6).fill("cancelled"));
+    expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { ended: 0 } });
+  });
+
+  it("waits with all others while the source is away, no longer after one that was reported meanwhile", async () => {
+    const { pool, c } = await six();
+    const away = (_: string, res: ServerResponse) => !!res.destroy();
+    pool.instead = away;
+    await look(c);
+    expect(pool.asked("report")).toHaveLength(4);
+    later(MINUTE);
+    await look(c);
+    expect(pool.asked("report")).toHaveLength(8);
+    later(MINUTE);
+    pool.instead = undefined;
+    await look(c);
+    expect(pool.asked("report")).toHaveLength(8);
+    later(MINUTE);
+    await look(c);
+    expect(pool.runs().map((r) => r.state)).toEqual(Array(6).fill("cancelled"));
+
+    pool.add("sim", work());
+    later(5 * MINUTE);
+    await look(c);
+    await look(c);
+    await c.api("alice", "POST", "/api/tasks/7/cancel");
+    pool.instead = away;
+    await look(c);
+    pool.instead = undefined;
+    later(MINUTE);
+    await look(c);
+    expect(pool.runs().at(-1)).toMatchObject({ state: "cancelled" });
   });
 
   it("survives a restart of the head: it is renewed at once, and reported", async () => {

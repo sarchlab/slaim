@@ -588,7 +588,7 @@ export class Sources {
     const due = ended.filter((r) => this.pauses.isOver(pause(r)));
     const runs = due.values();
     let left = ended.length - due.length;
-    /** Why the source gave no answer: then there is no use in going on. An answer that is no success is about one run. */
+    /** Why the source could not be reached: then there is no use in going on. What else goes wrong is about one run. */
     let silent: unknown;
     const worker = async () => {
       for (const run of runs) {
@@ -606,7 +606,8 @@ export class Sources {
             continue;
           }
         } catch (e) {
-          if (!(e instanceof NotTaken)) {
+          // That there was no answer can be about this run as well, e.g. if its report is too large for a proxy: then the source answers a check.
+          if (!(e instanceof NotTaken) && (!store.getSource(source.id) || (await this.check(source)) !== null)) {
             silent = e;
             return;
           }
@@ -618,6 +619,7 @@ export class Sources {
     };
     await Promise.all(Array.from({ length: REPORTS_AT_ONCE }, worker));
     if (silent !== undefined) throw silent;
+    this.pauses.end(`${source.id}/report`); // the next failure is the first in a row again
     // What went wrong stands until every run's end is told, or some would cover up that others cannot be.
     if (left === 0 && (due.length > 0 || source.errors.report)) store.noteSourceCall(source.id, "report", null);
   }

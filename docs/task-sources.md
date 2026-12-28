@@ -248,8 +248,8 @@ reported.
 | `runs` | The runs: the `id` of each, and its `state`, `waiting` or `running`. A run that has ended but is not reported yet counts as running. |
 
 The list of runs can be empty. So slaim asks when a user adds your service, gives it
-another token or checks it, to see whether address and token are right. Answer as
-always: `{ "gone": [] }`.
+another token or checks it, to see whether address and token are right, and after a
+report that got no answer. Answer as always: `{ "gone": [] }`.
 
 The answer has one field, `gone`, which is required: a list of the ids of those runs
 that are not slaim's any more, because you gave the work out again, because you do not
@@ -311,7 +311,7 @@ What slaim does with your answer:
 | 200 to 299 | Done. The body does not matter. |
 | 409 or 410 | The run is not slaim's any more. It forgets it. The body does not matter. |
 | any other | It reports this run again after 1 minute, then 2, 4, 8, and then every 15 minutes, for as long as it takes. |
-| no answer | It reports all runs that have ended again, after 1 minute, then 2, 4, and then every 5 minutes. |
+| no answer | It calls `renew` with no runs. If you answer that, it takes the failure to be about this run, e.g. a report too large for your host, and does as in the line above. If not, it reports all runs that have ended again, after 1 minute, then 2, 4, and then every 5 minutes. |
 
 ## 3. What your service must do right
 
