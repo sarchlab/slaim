@@ -595,7 +595,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
           enqueue(t.jobId, t, machine);
           store.startTask(t.id, large ? { askedMinutes: 7 * 1440, expectedWaitMs: 14 * HOUR } : { askedMinutes: 360, expectedWaitMs: hoursAgo > 2 ? 6 * HOUR : 0 });
         });
-        if (node === null) return store.recordSlurmWait(t.id, "Priority", large ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR);
+        if (node === null) return store.recordSlurmWait(t.id, { reason: "Priority", startsAt: large ? now + 31 * HOUR : now + (0.5 + (t.idx % 10) / 4) * HOUR, until: now });
         store.recordNode(t.id, node);
         const waited = large ? 1.4 * HOUR : (4 + (t.idx % 4) * 7) * MINUTE;
         at(now - hoursAgo * HOUR + waited, () => store.recordSlurmStart(t.id, Date.now()));

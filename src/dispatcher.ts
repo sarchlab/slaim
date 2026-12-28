@@ -244,17 +244,12 @@ export class Dispatcher {
       const now = this.store.getMachine(machine.name)!;
       return now.slurm !== null || now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
     };
-    /** Slurm has no job of this attempt and gets none. If the task was cancelled or taken back meanwhile, there is nothing to kill, so that it need not wait for that (`Store.awaitingKill`). */
-    const nothingInSlurm = () => {
-      if (machine.slurm) this.store.clearKills(machine.name, [dir]);
-    };
     /**
      * Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
      * If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
      * may have taken back what it saw pending there.
      */
     const putBack = () => {
-      nothingInSlurm();
       this.store.transaction(() => {
         if (this.store.putBack(task) && !takes()) this.emit({ type: "tasks_returned", jobId: task.jobId, machine: machine.name, tasks: 1 });
       });
@@ -295,7 +290,6 @@ export class Dispatcher {
       );
       if (!sent) return putBack();
     } catch (e) {
-      nothingInSlurm(); // see `Executor.startTask`
       if (e instanceof InputMissing) {
         const failed = this.store.transaction(() => {
           if (!this.store.failUnstarted(task, e.message)) return false;
@@ -310,9 +304,9 @@ export class Dispatcher {
       const message = `starting task ${task.id} failed: ${(e as Error).message}`;
       console.error(`${machine.name}: ${message}`);
       // The start may have half happened, so whatever is left of it is
-      // killed; on a partition nothing is. If the task is still on this
-      // attempt it is queued again, for the policy agent to place anew; if it
-      // was cancelled or lost meanwhile, it is left alone.
+      // killed; Slurm has nothing of it (`Executor.startTask`). If the task is
+      // still on this attempt it is queued again, for the policy agent to
+      // place anew; if it was cancelled or lost meanwhile, it is left alone.
       this.store.transaction(() => {
         const kill = sending && !machine.slurm;
         const lost = this.store.loseTask(task, "start_failed", { kill });

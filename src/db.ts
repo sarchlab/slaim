@@ -37,6 +37,7 @@ ALTER TABLE machine_samples DROP COLUMN idleNodes;
 ALTER TABLE machine_samples ADD COLUMN takenCores INTEGER;
 ALTER TABLE tasks ADD COLUMN slurmReason TEXT;
 ALTER TABLE tasks ADD COLUMN slurmStartsAt INTEGER;
+ALTER TABLE tasks ADD COLUMN takeBackUntil INTEGER;
 ALTER TABLE task_events ADD COLUMN node TEXT;
 ALTER TABLE task_events ADD COLUMN askedMinutes INTEGER;
 ALTER TABLE task_events ADD COLUMN expectedWaitMs INTEGER;
@@ -184,7 +185,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
   node TEXT,                       -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
   slurmReason TEXT,                -- this and the next one count only while it waits in Slurm: why, in Slurm's words
-  slurmStartsAt INTEGER            -- and when Slurm expects to start it
+  slurmStartsAt INTEGER,           -- and when Slurm expects to start it
+  takeBackUntil INTEGER            -- the last answer of Slurm was that it waits there, and counts until then (Store.dequeue); null: there was none, or another
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
@@ -1149,12 +1151,6 @@ const taskOf = (dir: string): number => Number(/(\d+)-\d+$/.exec(dir)![1]);
 
 /** Of a task: it is on a partition, and Slurm has not been seen to start it. */
 const WAITS_IN_SLURM = "(state = 'running' AND startedAt IS NULL AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL))";
-/** Of a task on a partition: its owner has an account there that works. */
-const OWNER_HAS_ACCESS = `EXISTS (
-  SELECT 1 FROM slurm_access a JOIN machines m ON m.id = a.machineId JOIN jobs j ON j.user = a.user COLLATE NOCASE
-  WHERE m.name = machine AND j.id = jobId AND a.error IS NULL)`;
-/** And slaim gets answers of Slurm for it, as far as it knows. */
-const IN_REACH = `(${OWNER_HAS_ACCESS} AND machine NOT IN (SELECT name FROM machines WHERE status = 'unreachable'))`;
 /** Of a task: with this much memory booked for it, or what it declares if that is null, it needs no more than one of a JSON list of what `admits` returns allows. */
 const fitsOneOf = (memoryMb: string, list: string) =>
   `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND coalesce(${memoryMb}, memoryMb) <= f.value ->> 'memoryMb'
@@ -1565,6 +1561,7 @@ export class Store {
     Object.assign(r, {
       env: JSON.parse(r.env as string), inputs: JSON.parse(r.inputs as string), waitsInSlurm: !!r.waitsInSlurm,
       ...(!r.waitsInSlurm && { slurmReason: null, slurmStartsAt: null }),
+      takeBackUntil: undefined, // only for `dequeue`
     }) as unknown as Task;
 
   /** With its session, which its intent opens if it has one. */
@@ -2120,9 +2117,10 @@ export class Store {
    * that many, from the end of its queue. With `waitingInSlurm` also tasks
    * that were handed to Slurm and are not known to have started, after the
    * pending ones and the last handed over first; what Slurm has of them is
-   * killed, before which they do not start again (`awaitingKill`). Those that
-   * slaim cannot ask about now stay, as they may long have started
-   * (`countOutOfReach`). Returns how many of each job each machine gave back.
+   * killed, before which they do not start again (`awaitingKill`). Those of
+   * which Slurm has not said lately that they still wait stay, as they may long
+   * have started (`countMayHaveStarted`). Returns how many of each job each
+   * machine gave back.
    */
   dequeue(d: { machine?: string; jobId?: number; count?: number; waitingInSlurm?: boolean; by?: ByAgent }): QueueChange[] {
     const where = ["1 = 1"];
@@ -2135,7 +2133,7 @@ export class Store {
       const changes = d.count === undefined ? this.takeBack(named, args, "dequeued", d.by) : this.takeBack(last, [...args, d.count], "dequeued", d.by);
       if (!d.waitingInSlurm) return changes;
       const left = d.count === undefined ? -1 : d.count - changes.reduce((n, c) => n + c.tasks, 0); // -1: all
-      for (const t of this.all<Row>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${WAITS_IN_SLURM} AND ${IN_REACH} AND ${named} ORDER BY placedAt DESC, id DESC LIMIT ?`, ...args, left).map(this.toTask)) {
+      for (const t of this.all<Row>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${WAITS_IN_SLURM} AND takeBackUntil >= ? AND ${named} ORDER BY placedAt DESC, id DESC LIMIT ?`, Date.now(), ...args, left).map(this.toTask)) {
         this.record("queued", "dequeued", "t.id = ?", [t.id], { by: d.by });
         this.requeue(t, true);
         const change = changes.find((c) => c.machine === t.machine && c.jobId === t.jobId);
@@ -2146,11 +2144,11 @@ export class Store {
     });
   }
 
-  /** How many tasks `dequeue` leaves in Slurm, whatever is asked for, as slaim gets no answer about them now: on one partition or all, of one job or all. */
-  countOutOfReach({ machine, jobId }: { machine?: string; jobId?: number }): number {
+  /** How many tasks `dequeue` leaves in Slurm, whatever is asked for, as it is not certain that they still wait there: on one partition or all, of one job or all. */
+  countMayHaveStarted({ machine, jobId }: { machine?: string; jobId?: number }): number {
     return this.get<{ n: number }>(
-      `SELECT count(*) AS n FROM tasks WHERE ${WAITS_IN_SLURM} AND NOT ${IN_REACH} AND machine = ifnull(?, machine) AND jobId = ifnull(?, jobId)`,
-      machine ?? null, jobId ?? null,
+      `SELECT count(*) AS n FROM tasks WHERE ${WAITS_IN_SLURM} AND ifnull(takeBackUntil, 0) < ? AND machine = ifnull(?, machine) AND jobId = ifnull(?, jobId)`,
+      Date.now(), machine ?? null, jobId ?? null,
     )!.n;
   }
 
@@ -2162,7 +2160,9 @@ export class Store {
   /** Takes the pending tasks back to the global queue that wait for a partition where their owner's tasks may not start. Returns as `dequeue` does. */
   returnWithoutAccess(): QueueChange[] {
     return this.takeBack(
-      `machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL) AND NOT ${OWNER_HAS_ACCESS}`,
+      `machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL) AND NOT EXISTS (
+         SELECT 1 FROM slurm_access a JOIN machines m ON m.id = a.machineId JOIN jobs j ON j.user = a.user COLLATE NOCASE
+         WHERE m.name = machine AND j.id = jobId AND a.error IS NULL)`,
       [], "access_lost",
     );
   }
@@ -2285,7 +2285,7 @@ export class Store {
     return this.transaction(() => {
       const now = Date.now();
       const started = this.run(
-        "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL WHERE id = ? AND state = 'pending'",
+        "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL, takeBackUntil = NULL WHERE id = ? AND state = 'pending'",
         now, id,
       ).changes > 0;
       if (!started) return false;
@@ -2333,9 +2333,9 @@ export class Store {
     this.run("UPDATE tasks SET startedAt = ? WHERE id = ? AND state = 'running'", Date.now() - ranMs, id);
   }
 
-  /** What Slurm says of a task that waits there. Most polls say the same again, and write nothing. */
-  recordSlurmWait(id: number, reason: string | null, startsAt: number | null): void {
-    this.run("UPDATE tasks SET slurmReason = ?1, slurmStartsAt = ?2 WHERE id = ?3 AND (slurmReason IS NOT ?1 OR slurmStartsAt IS NOT ?2)", reason, startsAt, id);
+  /** What Slurm says of a task that waits there, and until when that counts; null if it does not say so any more, though not yet what has become of the task. */
+  recordSlurmWait(id: number, wait: { reason: string | null; startsAt: number | null; until: number } | null): void {
+    this.run("UPDATE tasks SET slurmReason = ?, slurmStartsAt = ?, takeBackUntil = ? WHERE id = ?", wait?.reason ?? null, wait?.startsAt ?? null, wait?.until ?? null, id);
   }
 
   /** Where a task on a partition runs, also for the entry of its start: Slurm may have been seen to start it just before the node showed. */

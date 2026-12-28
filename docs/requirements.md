@@ -545,12 +545,13 @@ accounts there are personal.
   may still be on its way is marked first, and does not run when it gets there.
 - **Taking back** what waits in Slurm is for the agent to decide, e.g. if another
   machine is free sooner. The task goes back to the global queue, and its job is
-  taken out of Slurm. If Slurm has started it in the last minute, it is stopped and
-  starts over. It starts nowhere before Slurm has been told to drop the job. A task
-  about which slaim gets no answer now, as the partition is unreachable or the owner's
-  account does not work there, is not taken back. If the answers end only after it
-  was, it waits until they come again, the owner disconnects the account, or an
-  admin removes the partition; the agent sees what it waits for.
+  taken out of Slurm. That goes only for a task of which Slurm's last answer was that
+  it waits, no longer ago than twice the time between two polls: so for none while
+  slaim gets no answers, nor when they come again before one is about this task. If
+  Slurm has started it since, it is stopped and starts over, also if it was over
+  already. It starts nowhere before Slurm has been told to drop the job. If the
+  answers end before that, it waits until they come again, the owner disconnects the
+  account, or an admin removes the partition; the agent sees what it waits for.
 - **Limits are hard** there: Slurm ends a task that runs into the time limit and,
   if the cluster enforces memory, one that uses more than booked. It goes back to
   the global queue with that reason in its history; for memory also if its

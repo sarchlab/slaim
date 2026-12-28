@@ -266,7 +266,8 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const waiting = await waitFor(taskId, (t) => t.slurmReason === "Resources" && t.slurmStartsAt !== null);
     expect(waiting).toMatchObject({ state: "running", waitsInSlurm: true });
     expect(Math.abs(waiting.slurmStartsAt - Date.now() - 20 * 60_000)).toBeLessThan(120_000);
-    expect(slaim.store.dequeue({ machine: "batch", waitingInSlurm: true })).toMatchObject([{ tasks: 1 }]);
+    // What Slurm said last counts for two seconds here, which a busy computer may need for the next answer.
+    await vi.waitFor(() => expect(slaim.store.dequeue({ machine: "batch", waitingInSlurm: true })).toMatchObject([{ tasks: 1 }]), 10_000);
     await vi.waitFor(async () => expect(await slurms()).toBe(""), { timeout: 20_000, interval: 200 });
     await noOther();
     await vi.waitFor(() => expect(slaim.store.pendingKills("batch")).toEqual([]), 10_000);

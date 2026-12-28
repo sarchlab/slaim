@@ -764,7 +764,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
     }),
     dequeue: tool({
       description:
-        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on, but with waitingInSlurm also those come back that were handed to Slurm and wait there, after the pending ones and the last handed over first. What Slurm has started is seen about a minute later: a task that it started since the last look is stopped and starts over. Put in a queue again, such a task starts once Slurm has been told to drop it, mostly within seconds (query_machine: notYetOutOfSlurm). Tasks that slaim cannot ask Slurm about at the moment stay there, as they may long have started: the answer counts them (stayInSlurm).",
+        "Take pending tasks out of machines' queues, back to the global queue, where they wait until you put them in a queue again: of one machine or of all, of one job or of all, but not all of every machine; with count (and a machine) only that many, from the end of its queue. Running tasks go on, but with waitingInSlurm also those come back that were handed to Slurm and wait there, after the pending ones and the last handed over first. What Slurm has started is seen about a minute later: a task that it started since the last look is stopped and starts over. Put in a queue again, such a task starts once Slurm has been told to drop it, mostly within seconds (query_machine: notYetOutOfSlurm). Tasks of which Slurm has not said in the last minutes that they still wait stay there, as they may have started; so do those handed over just now. The answer counts them (stayInSlurm).",
       inputSchema: z.object({
         machine: z.string().optional(),
         jobId: z.number().int().optional(),
@@ -782,8 +782,8 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         });
         if (!waitingInSlurm) return result;
         if (result.ok) hooks.killsWaiting();
-        const stay = store.countOutOfReach({ machine, jobId });
-        return { ...result, ...(stay && { stayInSlurm: { tasks: stay, why: "the partition is unreachable, or their owner's account does not work there: they may have started" } }) };
+        const stay = store.countMayHaveStarted({ machine, jobId });
+        return { ...result, ...(stay && { stayInSlurm: { tasks: stay, why: "Slurm has not said in the last minutes that they still wait: they may have started" } }) };
       },
     }),
     reorder: tool({

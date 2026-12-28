@@ -663,36 +663,77 @@ describe("tasks on a partition", () => {
     expect((await reasons(c, 1)).at(-1)).toBe("dequeued"); // not lost as well
   });
 
-  it("are taken back also while they are being handed over, and then do not stay in Slurm", async () => {
+  it("are taken back only once Slurm has said that they wait, and not if it says so no more, though not yet what has become of them", async () => {
     const c = await withPartition();
     await connect(c, "alice");
-    await c.api("alice", "POST", "/api/jobs", job(2));
+    const { store } = c.slaim;
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    const back = () => store.dequeue({ machine: "cluster", waitingInSlurm: true });
     const start = c.executor.startTask.bind(c.executor);
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => (answer = resolve));
-    // The first is not sent yet, and the second has got no answer yet.
-    vi.spyOn(c.executor, "startTask").mockImplementation(async (target, spec, stillWanted) => {
-      if (spec.runDir === dir("1-0")) await answered;
-      const sent = await start(target, spec, stillWanted);
+    vi.spyOn(c.executor, "startTask").mockImplementation(async (...args) => {
+      const sent = await start(...args);
       await answered;
       return sent;
     });
     c.enqueue(1, "cluster");
-    await vi.waitFor(() => expect(c.executor.task(dir("2-0"))).toBeTruthy());
-    expect(c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true })).toEqual([{ machine: "cluster", jobId: 1, tasks: 2 }]);
-    vi.setSystemTime(Date.now() + MINUTE);
     await c.slaim.monitor.requestTick();
-    await c.slaim.monitor.settled();
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[], 3]); // they are being handed over
     answer();
     await c.slaim.dispatcher.settled();
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[], 3]);
+    await c.tick();
+    expect(store.countMayHaveStarted({})).toBe(0);
+
+    // The job of the first is over, but its exit code does not show yet.
+    const poll = c.executor.poll.bind(c.executor);
+    const late = vi.spyOn(c.executor, "poll").mockImplementation(async (...args) => {
+      const answer = await poll(...args);
+      answer.tasks.delete(dir("1-0"));
+      return answer;
+    });
+    c.executor.finish(dir("1-0"), 0);
     await pass(c, MINUTE);
-    expect(c.executor.task(dir("1-0"))).toBeUndefined();
-    expect(c.executor.task(dir("2-0"))!.status.state).toBe("gone");
-    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
-    for (const id of [1, 2]) {
-      expect(await task(c, id)).toMatchObject({ state: "queued", attempt: 1 });
-      expect((await reasons(c, id)).at(-1)).toBe("dequeued");
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[{ machine: "cluster", jobId: 1, tasks: 2 }], 1]);
+    late.mockRestore();
+    await pass(c, MINUTE);
+    expect(await task(c, 1)).toMatchObject({ state: "succeeded", attempt: 0 });
+
+    // What was said of the others counts no more once they are handed over again.
+    c.enqueue(1, "cluster");
+    await c.slaim.dispatcher.settled();
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[], 2]);
+  });
+
+  it.each(["an outage", "a restart of the head"])("are not taken back after %s before Slurm was asked about them, as they may be over", async (what) => {
+    let c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    await pass(c, MINUTE);
+    if (what === "an outage") {
+      c.login.reachable = false;
+      for (let i = 0; i < 6; i++) await pass(c, MINUTE);
+      expect(await machine(c)).toMatchObject({ status: "unreachable" });
+      c.login.reachable = true;
+    } else {
+      await c.slaim.stop();
+      vi.setSystemTime(Date.now() + 6 * MINUTE);
+      c = { ...testCluster({ dataDir: c.dataDir, executor: c.executor }), login: c.login };
     }
+    c.executor.finish(dir("1-0"), 0);
+    // That the partition is ready and the account works is known first.
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    const { store } = c.slaim;
+    expect(await machine(c)).toMatchObject({ status: "ready" });
+    expect(store.hasSlurmAccess(store.getMachine("cluster")!, "alice")).toBe(true);
+    const back = () => store.dequeue({ machine: "cluster", waitingInSlurm: true });
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[], 2]);
+    await c.tick();
+    expect([back(), store.countMayHaveStarted({})]).toEqual([[{ machine: "cluster", jobId: 1, tasks: 1 }], 0]);
+    expect(await task(c, 1)).toMatchObject({ state: "succeeded", attempt: 0 });
   });
 
   it("start nowhere else before Slurm has been told to drop them, as it may have started them", async () => {
@@ -702,6 +743,7 @@ describe("tasks on a partition", () => {
     await c.api("alice", "POST", "/api/jobs", job(3));
     c.enqueue(1, "cluster", 2);
     await c.tick();
+    await pass(c, MINUTE);
     // The login node has just answered, and does not any more. Slurm goes on.
     c.login.reachable = false;
     c.executor.run(dir("1-0"), "node7");
@@ -751,7 +793,7 @@ describe("tasks on a partition", () => {
     expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(false);
     expect(await machine(c)).toMatchObject({ status: "ready" });
     expect(back()).toEqual([[2, 2]]);
-    expect([store.countOutOfReach({}), store.countOutOfReach({ machine: "cluster", jobId: 1 }), store.countOutOfReach({ jobId: 2 }), store.countOutOfReach({ machine: "m1" })]).toEqual([1, 1, 0, 0]);
+    expect([store.countMayHaveStarted({}), store.countMayHaveStarted({ machine: "cluster", jobId: 1 }), store.countMayHaveStarted({ jobId: 2 }), store.countMayHaveStarted({ machine: "m1" })]).toEqual([1, 1, 0, 0]);
     c.enqueue(2, "m1");
     await c.tick();
     const places = async () => Promise.all([1, 2, 3, 4].map(async (id) => ((t) => `${t.state} ${t.machine}`)(await task(c, id))));
@@ -761,11 +803,6 @@ describe("tasks on a partition", () => {
     await c.tick();
     expect(await places()).toEqual(["running cluster", "running m1", "running m1", "running m1"]);
     expect(c.login.killed).toContain(dir("2-0"));
-
-    store.updateMachine("cluster", { status: "unreachable" });
-    expect([back(), store.countOutOfReach({})]).toEqual([[], 1]);
-    store.updateMachine("cluster", { status: "ready" });
-    expect(back()).toEqual([[1, 1]]);
   });
 
   it("do not wait for ever for a cluster that is given up", async () => {
@@ -779,6 +816,7 @@ describe("tasks on a partition", () => {
       await c.api("alice", "POST", "/api/jobs", job(1));
       c.enqueue(1, "cluster");
       await c.tick();
+      await pass(c, MINUTE);
       c.login.reachable = false;
       c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true });
       c.enqueue(1, "m1");
@@ -792,33 +830,17 @@ describe("tasks on a partition", () => {
     }
   });
 
-  it("start elsewhere at once if Slurm never got them, also while their owner's account does not work", async () => {
+  it("start elsewhere at once if Slurm refused them, also while their owner's account does not work", async () => {
     const c = await withPartition();
     await c.addMachine("m1");
     await connect(c, "alice");
-    await c.api("alice", "POST", "/api/jobs", job(3));
+    await c.api("alice", "POST", "/api/jobs", job(1));
     c.login.slurm.keys.set("alice-hpc", []);
-    // The first is refused; the second is taken back before that is known of it, and the third before it is sent.
-    const start = c.executor.startTask.bind(c.executor);
-    let answer!: () => void;
-    const answered = new Promise<void>((resolve) => (answer = resolve));
-    vi.spyOn(c.executor, "startTask").mockImplementation(async (target, spec, stillWanted) => {
-      if (spec.runDir !== dir("1-0")) await answered;
-      return start(target, spec, spec.runDir === dir("2-0") ? undefined : stillWanted);
-    });
     c.enqueue(1, "cluster");
-    await vi.waitFor(async () => expect((await reasons(c, 1)).at(-1)).toBe("start_failed"));
-    c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", null);
-    expect(c.slaim.store.dequeue({ machine: "cluster", waitingInSlurm: true })).toMatchObject([{ tasks: 2 }]);
-    c.enqueue(1, "m1");
-    const states = async () => Promise.all([1, 2, 3].map(async (id) => (await task(c, id)).state));
-    await c.slaim.monitor.requestSchedule();
-    expect(await states()).toEqual(["running", "pending", "pending"]);
-    answer();
     await c.slaim.dispatcher.settled();
-    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
-    await c.slaim.monitor.requestSchedule();
-    expect(await states()).toEqual(["running", "running", "running"]);
+    expect((await reasons(c, 1)).at(-1)).toBe("start_failed");
+    c.enqueue(1, "m1");
+    expect(await task(c, 1)).toMatchObject({ state: "running", machine: "m1", attempt: 1 });
   });
 
   it("make their job one that waits long if they wait long in Slurm, once in each such time", async () => {
@@ -1215,6 +1237,7 @@ describe("the policy agent", () => {
     await c.api("alice", "POST", "/api/jobs", job(2));
     c.enqueue(1, "cluster");
     await c.tick();
+    await pass(c, MINUTE);
     await turnAgent(c, true);
     await c.settle();
     const run = c.slaim.store.getAgentRun(1)!;

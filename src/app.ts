@@ -99,7 +99,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     gaps: deps.agentGaps ?? (() => ({ soon: SOON_MS, routine: settings.get("agent").wakeMinutes * 60_000 })),
   });
   const monitorOptions = () => settings.get("monitor");
-  const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e));
+  const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e), monitorOptions);
   const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
   const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
   const closing = new AbortController();
