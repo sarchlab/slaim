@@ -196,7 +196,8 @@ export function obstacles(need: Resources, { unbooked, measured }: Room): Obstac
   const found: Obstacle[] = [];
   if (need.cores > unbooked.cores) found.push("cores_booked");
   if (need.memoryMb > unbooked.memoryMb) found.push("memory_booked");
-  if (need.gpus > unbooked.gpus) found.push("gpus_booked");
+  // Less than none is left where an admin has lowered the limit below what is in use: a task without GPUs does not mind.
+  if (need.gpus > Math.max(0, unbooked.gpus)) found.push("gpus_booked");
   if (need.cores > measured.cores) found.push("load");
   if (need.memoryMb > measured.memoryMb) found.push("free_memory");
   if (need.diskMb > unbooked.diskMb) found.push("free_disk");
