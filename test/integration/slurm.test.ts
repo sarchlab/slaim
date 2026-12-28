@@ -147,9 +147,11 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
 
     const job = await api("alice", "POST", "/api/jobs", {
       hold: true, resources: { cores: 1, memoryMb: 100 },
-      tasks: [{ command: 'echo "$GREETING from $(whoami) on $(hostname)"; tr a-z A-Z < in.txt > out.txt; sleep 3', env: { GREETING: "it's \"hello\"" }, inputs: { "in.txt": "data/{os}.txt" } }],
+      tasks: [{ command: 'echo "$GREETING from $(whoami) on $(hostname)"; ./shout < in.txt > out.txt; sleep 3', env: { GREETING: "it's \"hello\"" }, inputs: { "in.txt": "data/{os}.txt", shout: "shout" } }],
     });
-    expect((await api("alice", "PUT", `/api/jobs/${job.body.id}/inputs/data/linux.txt`, "hello slaim\n")).status).toBe(201);
+    for (const [path, content] of [["data/linux.txt", "hello slaim\n"], ["shout", "#!/bin/sh\ntr a-z A-Z\n"]]) {
+      expect((await api("alice", "PUT", `/api/jobs/${job.body.id}/inputs/${path}`, content)).status).toBe(201);
+    }
     await api("alice", "POST", `/api/jobs/${job.body.id}/start`);
     const taskId = enqueue(job.body.id, "batch");
     const done = await waitFor(taskId, finished);
@@ -173,17 +175,22 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
   });
 
   it("runs each user's tasks under their own account, which keeps their files to themselves", async () => {
+    await onHead("install -d -m 755 -o bob -g bob /home/bob/slaim"); // is there already, and open
     await connect("bob", "bob");
     await installKey("bob", "bob");
     await api("bob", "POST", `/api/slurm/${address}/check`);
     expect(await access("bob")).toMatchObject({ works: true, error: null });
     const [alices, bobs] = await Promise.all([
-      start("alice", "batch", "whoami; ls /home/bob/slaim"),
+      start("alice", "batch", "whoami; ls /home/bob/slaim; ls /home/bob/slaim/cache; ls /home/bob/slaim/users"),
       start("bob", "batch", "whoami; ls /home/alice/slaim"),
     ]);
-    for (const [taskId, user] of [[alices, "alice"], [bobs, "bob"]] as const) {
-      expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", stderrTail: expect.stringContaining("Permission denied") });
-      expect(await stdout(taskId)).toBe(`${user}\n`);
+    const denied = (path: string) => `ls: cannot open directory '${path}': Permission denied\n`;
+    for (const [taskId, said, stderrTail] of [
+      [alices, "alice\ncache\nusers\n", denied("/home/bob/slaim/cache") + denied("/home/bob/slaim/users")],
+      [bobs, "bob\n", denied("/home/alice/slaim")],
+    ] as const) {
+      expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", stderrTail });
+      expect(await stdout(taskId)).toBe(said);
     }
   });
 

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
 import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
@@ -271,6 +272,47 @@ describe("a start without an answer", () => {
     expect(await c.status()).toMatchObject({ state: "waiting" });
     c.runJob();
     expect(c.has("stdout")).toBe(true);
+  });
+});
+
+describe("what slaim keeps in an account", () => {
+  const file = { hash: "a".repeat(64), size: 3 };
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  it("is for its owner only, whatever comes first, and what is uploaded can be run", async () => {
+    const first: [string, (c: ReturnType<typeof cluster>) => Promise<unknown>][] = [
+      ["check", (c) => c.executor.checkAccess(c.target)],
+      ["probe", (c) => c.executor.probe(c.target).catch(() => {})], // which does not get far, for lack of a sinfo
+      ["poll", (c) => c.poll([], [attempt])],
+      ["start", (c) => c.start()],
+      ["inputs", (c) => c.executor.missingInputs(c.target, [file], new AbortController().signal)],
+      ["input", (c) => c.executor.putInput(c.target, file, Readable.from([Buffer.from("abc")]), new AbortController().signal)],
+    ];
+    for (const [name, run] of first) {
+      const c = cluster();
+      await run(c);
+      expect([name, ...["", "cache", "users"].map((dir) => mode(c.executor.dir(dir)))]).toEqual([name, 0o700, 0o700, 0o700]);
+      if (name === "input") expect(mode(c.executor.dir(`cache/${file.hash}`))).toBe(0o755);
+    }
+  });
+
+  it("is so also in a directory that was there before, but stays open if the owner has opened it", async () => {
+    const c = cluster();
+    mkdirSync(c.executor.dir(""));
+    chmodSync(c.executor.dir(""), 0o755);
+    await c.start();
+    expect(["", "cache", "users"].map((dir) => mode(c.executor.dir(dir)))).toEqual([0o755, 0o700, 0o700]);
+    chmodSync(c.executor.dir("users"), 0o750);
+    await c.start({ runDir: other });
+    expect(mode(c.executor.dir("users"))).toBe(0o750);
+  });
+
+  it("leaves the task the umask of the account", async () => {
+    const c = cluster();
+    c.target.slurm!.setup += "; umask 027";
+    c.command("sbatch", `umask > "$HOME/umask"`);
+    await c.start();
+    expect(readFileSync(join(c.executor.home, "umask"), "utf8")).toMatch(/^0*27\n$/);
   });
 });
 

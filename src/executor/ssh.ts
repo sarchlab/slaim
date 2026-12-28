@@ -36,6 +36,9 @@ type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: 
 /** ssh failed, not what it was to run: that may have been done all the same, or be done yet. */
 class NoAnswer extends Error {}
 
+/** A script about the cache of input files, which on a Slurm cluster is among what others are to be kept from. */
+const inCache = ({ slurm: partition, workDir }: Target, script: string) => (partition ? `${slurm.ownDirectories(workDir)} || exit 1; ${script}` : script);
+
 interface ScriptResult {
   code: number;
   stdout: string;
@@ -343,7 +346,7 @@ export class SshExecutor implements Executor {
   }
 
   async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
-    const r = await this.run(target, scripts.missingInputsScript(target.workDir, files), () => !signal.aborted);
+    const r = await this.run(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), () => !signal.aborted);
     if (r === null) throw signal.reason;
     return (await this.ok(target, r)).split("\n").filter(Boolean);
   }
@@ -353,7 +356,7 @@ export class SshExecutor implements Executor {
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
-      const child = this.spawnCommand(target, `sh -c ${scripts.sq(scripts.putInputScript(target.workDir, file))}`, signal);
+      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file)))}`, signal);
       let stderr = "";
       child.stdout!.resume();
       child.stderr!.on("data", (d) => (stderr += d));

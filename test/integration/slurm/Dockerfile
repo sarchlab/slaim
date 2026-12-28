@@ -8,7 +8,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/sshd /run/munge /var/spool/slurmctld /var/spool/slurmd \
  && chown munge:munge /run/munge \
- && useradd -m alice && useradd -m bob && useradd -m gate && chmod 700 /home/alice /home/bob
+ && useradd -m alice && useradd -m bob && useradd -m gate
+# As on many clusters, anybody may look into the homes: what slaim puts there must be private by itself.
+RUN chmod 755 /home/alice /home/bob
 # The tests offer wrong keys on purpose, for which sshd would shut their address out for a while.
 RUN echo "PerSourcePenalties no" > /etc/ssh/sshd_config.d/tests.conf
 COPY slurm.conf cgroup.conf /etc/slurm/

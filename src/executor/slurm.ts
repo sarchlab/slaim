@@ -79,12 +79,22 @@ ps -o pgid= -p $$ | tr -d ' ' > .slaim/pgid
 exec /bin/sh .slaim/wrapper.sh
 `.trim();
 
+/**
+ * Makes the directories that hold all that slaim has in an account, the input
+ * files and those of the tasks, for their owner only: strangers may have
+ * accounts there too, and homes that others can enter are common. Not by the
+ * umask of the script, which Slurm would hand on to the task. One that is there
+ * stays as it is: its owner may have opened it to others.
+ */
+export const ownDirectories = (workDir: string) => `(umask 077; mkdir -p ${taskRoot(workDir)}/cache ${taskRoot(workDir)}/users)`;
+
 export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec): string {
   const name = sq(`${workDir}/${spec.runDir}`);
   return [
     setUp(slurm),
     "set -eu",
-    // For its owner only: it holds the job's token, and strangers may have accounts there.
+    ownDirectories(workDir),
+    // For its owner only in any case: it holds the job's token.
     `mkdir -p -m 700 ${taskRoot(workDir)}/${sq(spec.runDir)}/.slaim`,
     prepare(workDir, spec),
     heredoc(".slaim/batch.sh", BATCH),
@@ -104,7 +114,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
 
 /** Fails, with what Slurm says, if it would not take a small task. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
-  [setUp(slurm), `mkdir -p ${taskRoot(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 })} --test-only --wrap=true`].join("\n");
+  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 })} --test-only --wrap=true`].join("\n");
 
 /** States of a job that is over. One that is not known here counts as that of a live job: what still runs must not be run again. */
 const OVER = ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "LAUNCH_FAILED", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "RECONFIG_FAIL", "REVOKED", "TIMEOUT"];
@@ -129,7 +139,7 @@ export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[],
   return `
 ${setUp(slurm)}
 ${LEFT_BEHIND}
-mkdir -p ${taskRoot(workDir)} && cd ${taskRoot(workDir)} || exit 1
+${ownDirectories(workDir)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
 folder() { mkdir -p -m 700 "$1/.slaim"; }
 mark() { folder "$1" && touch "$1/.slaim/killed"; } 2> /dev/null
@@ -238,7 +248,7 @@ export function probeScript(workDir: string, slurm: SlurmTarget): string {
   const nodes = `sinfo --noheader --Node --partition=${sq(slurm.partition)}`;
   return `
 ${setUp(slurm)}
-mkdir -p ${taskRoot(workDir)} || exit 1
+${ownDirectories(workDir)} || exit 1
 ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
 nodes=$(${nodes} --format='%c %m %t %l') || exit 1

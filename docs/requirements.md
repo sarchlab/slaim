@@ -506,7 +506,8 @@ accounts there are personal.
   for each such user and keeps the private half; the user puts the public half
   into their account. That the key opens an account proves that it is theirs, so
   nobody approves anything. For such a login only this key is offered, and a
-  connection is shared only by commands with the same key.
+  connection is shared only by commands with the same key. What slaim keeps in
+  the account, uploaded inputs included, is for its owner only.
 - An account is **checked** without submitting anything (`sbatch --test-only`):
   when it is saved, on demand, when a partition is added at its address, and
   every few minutes while it does not work. The result is per partition, as an
