@@ -34,7 +34,10 @@ function outcome(view: SlurmView, address: string): string {
 }
 
 function ClusterAccount({ cluster: { address, username, account, partitions } }: { cluster: Cluster }) {
-  const [form, setForm] = useState({ username: username ?? "", account: account ?? "" });
+  const saved = { of: JSON.stringify([username, account]), username: username ?? "", account: account ?? "" };
+  const [form, setForm] = useState(saved);
+  // Once another account is saved, here or elsewhere, what was entered for the last one must not be saved over it.
+  if (form.of !== saved.of) setForm(saved);
   const path = `${SLURM}/${encodeURIComponent(address)}`;
   const invalidates = [SLURM, ...MACHINE_CHANGED];
   const said = (view: SlurmView) => outcome(view, address);
@@ -44,9 +47,8 @@ function ClusterAccount({ cluster: { address, username, account, partitions } }:
     run: ({ force }: { force: boolean }) => api<SlurmView>("DELETE", `${path}${force ? "?force=true" : ""}`),
     success: `Your account at ${address} is no longer used`,
     invalidates,
-    onError: (error, { force }) => !force && offerForce(error, { title: "Remove it all the same?", onlyIf: "the cluster is gone for good", onConfirm: () => removeAccount(true) }),
+    onError: (error, { force }) => !force && offerForce(error, { title: "Remove it all the same?", onlyIf: "the cluster is gone for good", onConfirm: () => remove.mutate({ force: true }) }),
   });
-  const removeAccount = (force: boolean) => remove.mutate({ force }, { onSuccess: () => setForm({ username: "", account: "" }) });
   return (
     <Stack gap="xs">
       <Text size="sm" fw={600}>{address}</Text>
@@ -65,7 +67,7 @@ function ClusterAccount({ cluster: { address, username, account, partitions } }:
                   title: `Remove your account at ${address}?`,
                   message: "Your tasks can no longer start on this cluster, and the output of those that ran there can no longer be fetched here. Your files there stay.",
                   confirmLabel: "Remove",
-                  onConfirm: () => removeAccount(false),
+                  onConfirm: () => remove.mutate({ force: false }),
                 })
               }
             >

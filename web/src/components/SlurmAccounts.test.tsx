@@ -45,11 +45,38 @@ test("a user connects an account, gets a key to put there, and checks again", as
   expect(await screen.findByText("works")).toBeTruthy();
 });
 
+test("an account that was changed elsewhere is shown as it is now, and not written over", async () => {
+  let view = connected(null);
+  const changed = (username: string, account: string | null): SlurmView => ({ ...view, clusters: [{ ...view.clusters[0]!, username, account }] });
+  let answer!: (r: Response) => void;
+  const writes = serveMachines([], { "GET /api/slurm": () => json(view), [`PUT ${PATH}`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+  const { queryClient } = renderApp(<SlurmAccounts />);
+  const username = async () => (await screen.findByLabelText<HTMLInputElement>("Username there")).value;
+  expect(await username()).toBe("ada");
+  await userEvent.type(screen.getByLabelText("Slurm account"), "lab");
+  await queryClient.invalidateQueries(); // nothing new: what was entered stays
+  expect(screen.getByLabelText<HTMLInputElement>("Slurm account").value).toBe("lab");
+  view = changed("grace", "lab-2");
+  await queryClient.invalidateQueries();
+  await waitFor(async () => expect(await username()).toBe("grace"));
+  await userEvent.type(screen.getByLabelText("Slurm account"), "3");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(writes).toEqual([{ path: `PUT ${PATH}`, body: { username: "grace", account: "lab-23" } }]);
+
+  // It is saved before the check is over: that this goes on, and what comes of it, is still told.
+  view = changed("grace", "lab-23");
+  await queryClient.invalidateQueries();
+  expect(screen.getByRole("button", { name: "Save" }).hasAttribute("data-loading")).toBe(true);
+  answer(json(view));
+  expect(await screen.findByText("Your account at login:22 works")).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" }).hasAttribute("data-loading")).toBe(false));
+});
+
 test("an account can be removed, also while kills are left if the cluster is gone for good", async () => {
   let view = connected(null);
   const writes = serveMachines([], {
     "GET /api/slurm": () => json(view),
-    [`DELETE ${PATH}`]: () => json({ error: "2 cancelled or lost tasks of me may still be running at login:22. Wait, or use ?force=true if the cluster is gone for good." }, 409),
+    [`DELETE ${PATH}`]: () => json({ error: "cancelled or lost tasks of me may still be running: 2 at login:22. Wait, or use ?force=true if all that is named here is gone for good." }, 409),
     [`DELETE ${PATH}?force=true`]: () => json((view = none)),
   });
   renderApp(<SlurmAccounts />);

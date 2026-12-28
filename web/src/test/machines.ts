@@ -27,7 +27,7 @@ export const user = (isAdmin: boolean): User => ({ login: "me", isAdmin, created
 export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** A head with these machines, no history and nothing else unless `routes` says so. Returns what was written to it. */
-export function serveMachines(machines: Machine[] | (() => Machine[]), routes: Record<string, () => Response> = {}) {
+export function serveMachines(machines: Machine[] | (() => Machine[]), routes: Record<string, () => Response | Promise<Response>> = {}) {
   const writes: { path: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
