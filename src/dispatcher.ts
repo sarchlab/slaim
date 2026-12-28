@@ -125,6 +125,19 @@ export class Dispatcher {
   }
 
   /**
+   * To be called as the head starts, before anything is started or polled: if
+   * the last head died while input files were on their way to a partition,
+   * their tasks go back to their places in its queue. Slurm has nothing of
+   * them, but to hear that from the login node could take for ever. What was
+   * handed over stays: Slurm may have it.
+   */
+  putBackUnsent(): void {
+    this.store.transaction(() => {
+      for (const t of this.store.runningTasks()) if (t.placedAt === null) this.store.putBack(t);
+    });
+  }
+
+  /**
    * Runs one scheduling pass. Call it whenever something changed that could
    * let a pending task start. Starts are recorded before this returns; the
    * tasks start on their workers in the background.

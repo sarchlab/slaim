@@ -5,7 +5,7 @@ import { admits } from "../src/db.ts";
 import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
 import { snapshot } from "../src/policy/tools.ts";
-import { dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
+import { anySize, dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
 
 const LOGIN = "login:22";
@@ -887,6 +887,25 @@ describe("tasks on a partition", () => {
       await arrive();
       expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "cancelled"]);
       expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "start_not_sent"]);
+    });
+
+    it("go back to their places in the queue if the head dies, also if the login node does not answer the next one", async () => {
+      const c = await withPartition();
+      await connect(c, "alice");
+      await c.api("alice", "POST", "/api/jobs", job(3));
+      const { store } = c.slaim;
+      store.enqueue({ machine: "cluster", jobId: 1, count: 3, fit: anySize });
+      for (const id of [1, 2]) store.startTask(id, true);
+      store.recordHandOver(1, { askedMinutes: 60, expectedWaitMs: null });
+      c.login.reachable = false;
+
+      const { slaim } = testCluster({ dataDir: c.dataDir, executor: c.executor });
+      slaim.start();
+      expect([1, 2, 3].map((id) => slaim.store.getTask(id)!.state)).toEqual(["running", "pending", "pending"]);
+      expect(slaim.store.queueOrder("cluster", 5).runs).toMatchObject([{ firstIndex: 1, lastIndex: 2 }]);
+      expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "handed_to_slurm"]);
+      expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "start_not_sent"]);
+      await slaim.stop();
     });
   });
 

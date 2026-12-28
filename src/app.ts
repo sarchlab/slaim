@@ -143,6 +143,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     monitor,
     policy,
     start() {
+      dispatcher.putBackUnsent();
       policy.start();
       monitor.start();
       sample();
