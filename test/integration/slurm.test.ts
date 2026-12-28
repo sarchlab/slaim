@@ -145,7 +145,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const machine = (await api("alice", "GET", "/api/machines")).body[0];
     expect(machine).toMatchObject({
       name: "batch", status: "ready", error: null, sshUser: null, os: "linux", cores: 4, memoryMb: 4000, load1: null, freeMemoryMb: null,
-      slurm: { size: { nodes: 1, idleNodes: 1, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 1440 } },
+      slurm: { size: { nodes: 1, freeCores: 4, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 1440 } },
     });
     expect(["x86_64", "arm64"]).toContain(machine.arch);
 
@@ -224,6 +224,57 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(slaim.store.pendingKills("batch")).toEqual([]);
   });
 
+  /** Bob uses the cluster without slaim, for so many minutes. */
+  const other = (cores: number, minutes: number, partition = "batch") =>
+    onHead(`cd / && su bob -c "sbatch --partition=${partition} --cpus-per-task=${cores} --mem=100M --time=${minutes} --job-name=other --output=/dev/null --wrap='sleep 600'"`);
+  const noOther = async () => {
+    await onHead("scancel --name=other");
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader --name=other; sinfo --noheader --partition=batch --format=%t")).toBe("idle"), { timeout: 20_000, interval: 500 });
+  };
+
+  it("tells how many cores are free, and when Slurm would start a new task, in whatever zone the cluster is", async () => {
+    const probed = async (machine: string) => {
+      const { status, slurm: { size: { freeCores, hourStartsAt, longestStartsAt } } } = (await api("admin", "POST", `/api/admin/machines/${machine}/probe`)).body;
+      expect(status).toBe("ready");
+      return { freeCores, minutes: [hourStartsAt, longestStartsAt].map((at) => Math.round(Math.max(0, at - Date.now()) / 60_000)) };
+    };
+    await addPartition("whole", "whole", "export TZ=XYZ-9");
+    expect([await probed("batch"), await probed("whole")]).toEqual([{ freeCores: 4, minutes: [0, 0] }, { freeCores: 4, minutes: [0, 0] }]);
+    // First a part of the node is in use, and then all of it.
+    await other(3, 20);
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("mix 3/1/0/4"), 10_000);
+    expect(await probed("batch")).toEqual({ freeCores: 1, minutes: [0, 0] });
+    expect(await probed("whole")).toEqual({ freeCores: 0, minutes: [20, 20] });
+    await other(1, 10);
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=batch --format='%t %C'")).toBe("alloc 4/0/0/4"), 10_000);
+    expect(await probed("batch")).toEqual({ freeCores: 0, minutes: [10, 10] });
+    await noOther();
+    // Of a node that is one user's, the rest is for nobody else.
+    await addPartition("personal", "personal");
+    expect(await probed("personal")).toEqual({ freeCores: 4, minutes: [0, 0] });
+    await other(1, 30, "personal");
+    await vi.waitFor(async () => expect(await onHead("sinfo --noheader --partition=personal --format='%t %C'")).toBe("mix 1/3/0/4"), 10_000);
+    expect(await probed("personal")).toEqual({ freeCores: 0, minutes: [30, 30] });
+    await noOther();
+  });
+
+  it("takes back a task that waits in Slurm, which has nothing of it afterwards", async () => {
+    await other(4, 20);
+    const taskId = await start("alice", "batch", "echo ran >> ~/taken");
+    const slurms = () => onHead("squeue --noheader --user=alice --format=%T");
+    await vi.waitFor(async () => expect(await slurms()).toBe("PENDING"), 10_000);
+    const waiting = await waitFor(taskId, (t) => t.slurmReason === "Resources" && t.slurmStartsAt !== null);
+    expect(waiting).toMatchObject({ state: "running", waitsInSlurm: true });
+    expect(Math.abs(waiting.slurmStartsAt - Date.now() - 20 * 60_000)).toBeLessThan(120_000);
+    // What Slurm said last counts for two seconds here, which a busy computer may need for the next answer.
+    await vi.waitFor(() => expect(slaim.store.dequeue({ machine: "batch", waitingInSlurm: true })).toMatchObject([{ tasks: 1 }]), 10_000);
+    await vi.waitFor(async () => expect(await slurms()).toBe(""), { timeout: 20_000, interval: 200 });
+    await noOther();
+    await vi.waitFor(() => expect(slaim.store.pendingKills("batch")).toEqual([]), 10_000);
+    expect((await api("alice", "GET", `/api/tasks/${taskId}`)).body).toMatchObject({ state: "queued", attempt: 1 });
+    expect(await onHead("ls /home/alice/taken 2>&1 || true")).toContain("No such file");
+  });
+
   it("finds a task in a hidden partition, whatever the account has Slurm's commands show, and runs it once", async () => {
     await onHead("echo 'export SQUEUE_PARTITION=batch SQUEUE_ACCOUNT=other SCANCEL_PARTITION=batch SCANCEL_STATE=PENDING SINFO_ALL=1 SBATCH_ARRAY_INX=1-2' >> /home/alice/.profile");
     expect(await addPartition("hidden", "hidden", ". ~/.profile")).toMatchObject({ status: "ready" });
@@ -236,6 +287,18 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect(await onHead("cat /home/alice/hidden; squeue --all --noheader --format='%u %P %T'")).toBe("ran\nalice hidden RUNNING");
     await api("alice", "POST", `/api/jobs/${jobId}/cancel`);
     await vi.waitFor(async () => expect(await onHead("squeue --all --noheader; pgrep -f 'sleep 32[3]' || true")).toBe(""), { timeout: 20_000, interval: 500 });
+  });
+
+  it("asks for no more time than a task may need, which Slurm lets it have", async () => {
+    const tasks = [await start("alice", "batch", "sleep 324"), await start("alice", "batch", "sleep 324", { estimateMinutes: 70 })];
+    for (const id of tasks) await waitFor(id, (t) => runs(t) && t.node !== null);
+    expect(await onHead("squeue --noheader --format=%l --sort=i")).toBe("1-00:00:00\n3:30:00");
+    const [handedOver, started] = (await api("alice", "GET", `/api/tasks/${tasks[1]}/history`)).body.slice(-2);
+    expect(handedOver).toMatchObject({ reason: "handed_to_slurm", askedMinutes: 210, node: null });
+    expect(started).toMatchObject({ reason: "started", askedMinutes: 210, node: "head", waitedMs: started.at - handedOver.at });
+    expect(started.waitedMs).toBeLessThan(30_000);
+    for (const id of tasks) await api("alice", "POST", `/api/jobs/${(await api("alice", "GET", `/api/tasks/${id}`)).body.jobId}/cancel`);
+    await vi.waitFor(async () => expect(await onHead("squeue --noheader")).toBe(""), { timeout: 20_000, interval: 500 });
   });
 
   it("sends a task back that Slurm ended at a limit, and says which", async () => {

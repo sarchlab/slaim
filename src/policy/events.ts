@@ -22,7 +22,7 @@ export type PolicyEvent =
   | { type: "tasks_queued"; jobId: number; tasks: number }
   // Tasks ended: on a machine, or in the global queue (`machine` null: cancelled before they were put in a machine's queue).
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
-  // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended at their time limit: they are queued again.
+  // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended as their time was up: they are queued again.
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   // Tasks the dispatcher had begun to start on a machine that stopped taking tasks (drained or in error) before the start was sent: they wait in its queue again, at their places.
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
@@ -38,6 +38,7 @@ export type PolicyEvent =
   | { type: "machine_changed"; machine: string; status: string }
   // The last task in the machine's queue was started, while tasks waited in the global queue. Not told of a queue that the agent emptied.
   | { type: "queue_empty"; machine: string }
+  // None of its pending tasks has started for a long time, or one of its tasks has waited in Slurm for so long.
   | { type: "job_waiting_long"; jobId: number }
   | { type: "session_ended"; sessionId: number; user: string }
   // `user` is whose session it is; `jobId` that of its job, if it is a job's. The text is in the session.

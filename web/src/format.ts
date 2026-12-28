@@ -74,6 +74,14 @@ export function clock(ms: number, now = Date.now()): string {
   return today ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+/** By when something is expected: "now", or "by" and a time of day, with the weekday in the next days and the date later on. */
+export function by(ms: number, now = Date.now()): string {
+  if (ms < now + 60_000) return "now";
+  const today = new Date(now).toDateString() === new Date(ms).toDateString();
+  if (today || ms > now + 6 * 86_400_000) return `by ${clock(ms, now)}`;
+  return `by ${new Date(ms).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
+}
+
 /** Memory in the largest fitting unit: 512 MB, 3.2 GB, 41.2 TB. */
 export const memory = (mb: number): string => (mb >= 1024 ** 2 ? `${Math.round((mb / 1024 ** 2) * 10) / 10} TB` : size(mb));
 

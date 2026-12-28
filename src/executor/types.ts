@@ -38,8 +38,15 @@ export const addressKey = ({ host, port }: Pick<Target, "host" | "port">): strin
 /** What a partition is, as Slurm tells it. */
 export interface PartitionSize {
   nodes: number;
-  /** Those with nothing on them. */
-  idleNodes: number;
+  /** The idle cores of nodes that take jobs now, some of them perhaps only short ones, until a larger job starts there. Null if Slurm did not say, as are the next two. */
+  freeCores: number | null;
+  /**
+   * When Slurm expected at the last probe to start a new small task that asks
+   * for an hour, and one that asks for the longest time. That is usually too
+   * late: Slurm takes others' tasks to run for as long as they may.
+   */
+  hourStartsAt: number | null;
+  longestStartsAt: number | null;
   /** The nodes that no other surpasses in both, those with most cores first: a job must fit one of them. */
   largestNodes: { cores: number; memoryMb: number }[];
   /** The longest that a job may run; null: as long as it takes. */
@@ -83,14 +90,15 @@ export interface TaskSpec {
   env: Record<string, string>;
   /** Copied from the worker's cache, where they must be, before the command runs (default: none). */
   inputs?: TaskInput[];
-  /** What Slurm is asked for on a partition, and holds the task to (default: what it gives if not asked). */
+  /** What Slurm is asked for on a partition, and holds the task to (default: what it gives if not asked); of the time, null is for no limit. */
   cores?: number;
   memoryMb?: number;
+  minutes?: number | null;
 }
 
 export type TaskStatus = (
-  /** Slurm has it and has not started it. */
-  | { state: "waiting" }
+  /** Slurm has it and has not started it: why, in Slurm's words, and when it expects to; null if it does not say. */
+  | { state: "waiting"; reason?: string | null; startsAt?: number | null }
   /** `memoryMb`: what its processes use now, null if that could not be told. */
   | { state: "running"; memoryMb: number | null }
   /** `stderrTail`: text decoded from the last bytes of the task's stderr, null if it wrote none or they could not be read. */
@@ -99,12 +107,13 @@ export type TaskStatus = (
   | { state: "gone"; why?: GoneReason | undefined }
 ) & {
   peakMemoryMb: number | null;
-  /** Only on a partition: the node it runs or ran on, and for how long, as far as that is known. */
+  /** Only on a partition: the node it runs or ran on, for how long, and when Slurm started it, as far as that is known. */
   node?: string | null;
   ranMs?: number | null;
+  startedAt?: number | null;
 };
 
-/** It ran for as long as a job may, it used more memory than Slurm was asked for, or its node has not found its directory. */
+/** Its time was up, it used more memory than Slurm was asked for, or its node has not found its directory. */
 export type GoneReason = "time_limit" | "memory_limit" | "directory_not_seen";
 
 export interface PollResult {

@@ -173,15 +173,25 @@ test("other users see no way to add a machine", async () => {
   expect(screen.queryByText("Add a machine")).toBeNull();
 });
 
-test("a partition's tile tells the cores that run or wait in Slurm, and the idle nodes", async () => {
+test("a partition's tile tells the cores that run or wait in Slurm, all that are taken, and when a new task starts", async () => {
+  const starts = (id: number, name: string, minutes: number, over = {}) =>
+    partition({ id, name, slurm: { ...partition().slurm!, size: { ...partition().slurm!.size!, hourStartsAt: Date.now() + minutes * 60_000 } }, ...over });
   serveMachines([
     partition(),
+    starts(11, "open", -3),
+    starts(12, "full", 30 * 24 * 60),
+    starts(13, "drained", 0, { draining: true }),
     partition({ id: 10, name: "fresh", status: "unprobed", cores: null, memoryMb: null, capacity: { cores: 0, memoryMb: 0, gpus: 0 }, slurm: { partition: "long", jumpHost: null, setup: null, sbatchArgs: null, size: null }, runningTasks: 0, usedCores: 0, scheduledMemoryMb: 0, inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } }),
   ]);
   renderApp(<Machines me={user(false)} />, "/machines");
   const known = await tile("cluster");
-  expect(known.textContent).toBe("cluster12 / 64 cores5 of 40 nodes idle");
-  expect(known.getAttribute("aria-label")).toBe("cluster, ready: 12 of 64 cores scheduled, 24.0 GB of 10 TB memory scheduled, 5 of 40 nodes idle, 3 running tasks (1 waiting in Slurm)");
+  expect(known.textContent).toBe("clusterslaim 12 / 64all 1,004 / 1,280");
+  expect(known.getAttribute("aria-label")).toBe("cluster, ready: 12 of 64 cores scheduled, 24.0 GB of 10 TB memory scheduled, 1,004 of all 1,280 cores of the partition taken, 3 running tasks (1 waiting in Slurm)");
+  expect((await tile("open")).textContent).toMatch(/1,280starts now$/);
+  expect((await tile("open")).getAttribute("aria-label")).toMatch(/, a new task of an hour starts now$/);
+  expect((await tile("full")).textContent).toMatch(/1,280starts by .+/);
+  // None starts there, whatever Slurm says.
+  expect((await tile("drained")).textContent).toMatch(/1,280$/);
   // It waits for somebody's account, which is no failure.
   expect((await tile("fresh")).textContent).toBe("freshwaits for an account");
 });
@@ -206,8 +216,9 @@ test("machines over SSH and Slurm partitions stand in sections of their own, onc
   const section = (title: string) => within(screen.getByRole("heading", { name: title }).closest("section")!);
   expect(section("Machines over SSH").getByText("measured")).toBeTruthy();
   expect(section("Machines over SSH").queryByText(/Slurm/)).toBeNull();
-  expect(section("Slurm partitions").getByText("cores running (the others wait in Slurm), idle nodes")).toBeTruthy();
-  expect(section("Slurm partitions").getByText(/Nothing is measured/)).toBeTruthy();
+  expect(section("Slurm partitions").getByText("of these, running")).toBeTruthy();
+  expect(section("Slurm partitions").getByText("second chart: cores taken by everybody, of the whole partition")).toBeTruthy();
+  expect(section("Slurm partitions").getByText(/Slurm ends those that use more memory/)).toBeTruthy();
 
   // A kind of which nothing matches is left out; the other keeps its heading.
   const filter = (text: string) => {

@@ -111,8 +111,15 @@ export interface Partition {
   /** What Slurm last said of it; null until it was first asked. */
   size: {
     nodes: number;
-    /** Those with nothing on them. */
-    idleNodes: number;
+    /** The idle cores of nodes that take jobs now. Null if Slurm did not say, as are the next two. */
+    freeCores: number | null;
+    /**
+     * When Slurm expected at the last probe to start a new small task that asks
+     * for an hour, and one that asks for the longest time. That is usually too
+     * late: Slurm takes others' tasks to run for as long as they may.
+     */
+    hourStartsAt: number | null;
+    longestStartsAt: number | null;
     /** The nodes that no other surpasses in both, those with most cores first: a job must fit one of them. */
     largestNodes: { cores: number; memoryMb: number }[];
     /** The longest that a job may run; null: as long as it takes. */
@@ -221,7 +228,7 @@ export interface Task extends Resources {
   idx: number;
   command: string;
   env: Record<string, string>;
-  /** How long it takes, as its owner expects; null if they did not say. It limits nothing. */
+  /** How long it takes, as its owner expects; null if they did not say. On a partition of a Slurm cluster it may run for three times as long; elsewhere it limits nothing. */
   estimateMinutes: number | null;
   /**
    * The files that slaim puts in its directory before it starts: by their
@@ -240,6 +247,10 @@ export interface Task extends Resources {
   node: string | null;
   /** It is `running` as slaim's dispatcher has handed it to Slurm, or is about to, but Slurm has not been seen to start it. */
   waitsInSlurm: boolean;
+  /** Why it waits there, in Slurm's words, e.g. "Priority"; null if Slurm has not said, or if it does not wait there. */
+  slurmReason: string | null;
+  /** When Slurm expects to start it, usually too late; null as above. */
+  slurmStartsAt: number | null;
   /** Of a pending task: its place in the machine's queue, the lowest first; a running one keeps the place it had. */
   queuePos: number | null;
   /** Of a pending task: when it was put in the machine's queue. */
@@ -263,7 +274,7 @@ export interface Task extends Resources {
 
 /** Why a task's state changed. */
 export type TaskEventReason =
-  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "access_lost" | "started" | "start_not_sent"
+  | "submitted" | "enqueued" | "dequeued" | "machine_removed" | "too_large" | "access_lost" | "started" | "handed_to_slurm" | "start_not_sent"
   | "start_failed" | "low_memory" | "machine_lost" | "process_gone" | "time_limit" | "memory_limit" | "exited" | "input_missing" | "cancelled";
 
 /** One change of a task's state, with what was known then. What does not apply or was not known is null. */
@@ -292,6 +303,13 @@ export interface TaskEvent {
   runningTasks: number | null;
   ranMs: number | null;
   exitCode: number | null;
+  /** On a partition of a Slurm cluster: the node on which it runs or ran, once that is known. */
+  node: string | null;
+  /** When it was handed to Slurm, and again when Slurm started it: the time that was asked for (null also for no limit), and how long a task like it was expected to wait there. */
+  askedMinutes: number | null;
+  expectedWaitMs: number | null;
+  /** When Slurm started it: how long it did wait. */
+  waitedMs: number | null;
 }
 
 /** The groups the job list offers as filters, with how many jobs each holds. */
@@ -358,9 +376,8 @@ export interface MachineUse {
 export interface PartitionUse {
   /** How many of `usedCores` belong to tasks that wait in Slurm. */
   waitingCores: number;
-  /** As Slurm last said, whoever uses them; null if it has not said for a while. */
-  nodes: number | null;
-  idleNodes: number | null;
+  /** Of the whole partition all but the free ones (see `Partition.size`), whoever has them; null if Slurm has not said for a while. */
+  takenCores: number | null;
 }
 
 type Series<T> = { [K in keyof T]: (number | null)[] };

@@ -165,13 +165,15 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   expect((await fact("Login node")).textContent).toBe("login");
   expect((await fact("Jump host")).textContent).toBe("slaim@gate:2222");
   expect((await fact("Slurm partition")).textContent).toBe("batch");
-  expect((await fact("Nodes")).textContent).toBe("5 of 40 idle");
+  expect((await fact("Nodes")).textContent).toBe("40");
+  expect((await fact("All cores taken")).textContent).toBe("1,004 / 1,280with those of nodes that are reserved, down, or one user's as a whole");
   expect((await fact("Largest nodes")).textContent).toBe("32 cores, 256.0 GB");
   expect((await fact("Longest run")).textContent).toBe("2 d");
+  expect(screen.queryByText("Start of a new small task")).toBeNull(); // Slurm did not say
   expect((await fact("Users who can use it")).textContent).toBe("1, and 1 whose account does not work there");
   expect((await fact("Setup line")).textContent).toBe("module load slurm");
-  expect(screen.getByRole("img", { name: "Cores scheduled and running over time" })).toBeTruthy();
-  expect(screen.getByRole("img", { name: "Idle nodes over time" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "slaim's cores, scheduled and running, over time" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "The partition's cores that are taken, by anybody, over time" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Accounts" })).toBeNull();
   unmount();
 
@@ -183,6 +185,26 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   await userEvent.click(screen.getByRole("button", { name: "Actions for cluster" }));
   expect(await screen.findByRole("menuitem", { name: "Drain" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "SSH settings" })).toBeNull();
+});
+
+test("a partition's page tells when a new task starts, for the longest run too if that makes a difference", async () => {
+  const starts = (hour: number, longest: number | null, maxMinutes: number | null = 2880) =>
+    partition({ slurm: { ...partition().slurm!, size: { ...partition().slurm!.size!, maxMinutes, hourStartsAt: Date.now() + hour * 60_000, longestStartsAt: longest === null ? null : Date.now() + longest * 60_000 } } });
+  const reckoning = "Slurm's own reckoning; usually it is sooner, as other tasks end before their time is up.";
+  const month = 30 * 24 * 60;
+  for (const [m, said] of [
+    [starts(-1, 0), /^now$/],
+    [starts(0, null), /^now$/],
+    [starts(0, month), /^now, for up to an hourby .+, for up to 2 d$/],
+    [starts(0, month, null), /^now, for up to an hourby .+, without a limit$/],
+  ] as const) {
+    serveMachines([m]);
+    const { unmount } = renderApp(page(false, "cluster"), "/machines/cluster");
+    const text = (await fact("Start of a new small task")).textContent!;
+    expect(text.endsWith(reckoning)).toBe(true);
+    expect(text.slice(0, -reckoning.length)).toMatch(said);
+    unmount();
+  }
 });
 
 test("a partition without an account that works says what it waits for", async () => {

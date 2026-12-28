@@ -107,6 +107,10 @@ describe("how long a task can be expected to take", () => {
 });
 
 describe("how much work a machine has", () => {
+  it("is told in minutes with three digits, and in whole ones from a hundred on", () => {
+    expect([4_000, 61_234, 1000 * MINUTE + 1_000, 1439.6 * MINUTE].map(minutes)).toEqual([0.0667, 1.02, 1000, 1440]);
+  });
+
   it("adds up the tasks' minutes by their share of the resource that they need most of", async () => {
     const { c, store } = await cluster({ gpus: 2 });
     await c.addMachine("m2");

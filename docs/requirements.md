@@ -94,8 +94,9 @@ Items under **Deferred** are agreed to be left out of the first version.
   agent estimates these.
 - A task may also say how long it is expected to take, in minutes, with a
   default for the job. The instructions for users' agents ask for it where
-  there is a basis for it. It only helps to judge how much work a machine's
-  queue holds: it never limits, stops or delays a task.
+  there is a basis for it. It helps to judge how much work a machine's
+  queue holds, and tells how much time Slurm is asked for on its clusters.
+  Elsewhere it never limits, stops or delays a task.
 - A job may have constraints (OS, arch, labels), which hold for all its tasks.
 - GPUs are only counted. slaim does not pick GPU indices; every task on a
   machine sees all its GPUs and the program decides.
@@ -115,8 +116,10 @@ Items under **Deferred** are agreed to be left out of the first version.
   which state, why (a fixed set of reasons), on which machine, in which run of
   the policy agent and with what reason of its own, how much memory was booked,
   what the task had used, how much was free on the machine and how many tasks
-  ran there. The policy agent is shown it before it places a task again, and
-  the website shows it with the task. Tasks from before have none.
+  ran there; on a Slurm cluster also when it was handed over, when Slurm started
+  it, and how long that took and was expected to take. The policy agent is shown
+  it before it places a task again, and the website shows it with the task. Tasks
+  from before have none.
 - Job states: `held` (by its owner, until they start it), `queued`,
   `pending`, `running`, `idle`, `succeeded`, `failed`, `cancelled`. A job's
   page and the API say in which machines' queues its pending tasks are.
@@ -202,7 +205,8 @@ only to hardware safety.
   machine, a count in submission order, optionally within a range of indices,
   and the memory to book for each of them; several entries at once),
   **dequeue** (back to the global queue: of a machine, a job or both,
-  optionally a count from the end of a queue), and **reorder** (a job's
+  optionally a count from the end of a queue, and only if asked for also what
+  waits in Slurm), and **reorder** (a job's
   pending tasks to the front or the back of one queue or all). Fast at 100,000
   tasks, and each change is logged with its reason. Each entry of an enqueue
   is its own transaction, with its own outcome and log entry (the call's
@@ -381,7 +385,8 @@ only to hardware safety.
     owner's account on a Slurm cluster stopped working, such an account that
     works now if its user has queued tasks, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
-    error, removed), long-waiting jobs, and tasks added to an open job while
+    error, removed), long-waiting jobs (also those with a task that has waited
+    long in Slurm), and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
   - Not before 10 minutes after the last run began (a setting): tasks that
     ended (succeeded, failed or cancelled), other tasks added to an open job.
@@ -522,17 +527,32 @@ accounts there are personal.
 - The username on the cluster, and what ssh and Slurm say about the account, are
   shown to its user and to admins only.
 - **Starting** a task means to submit it: one node, its cores rounded up, the
-  booked memory, the longest time that the partition allows. The partition's
+  booked memory, and a time limit. That is three times what the task can be expected
+  to take (as for a machine's work), but at least an hour and at most the longest
+  that the partition allows: a short one can go into a gap that Slurm has before a
+  larger job. The longest is asked for if nothing is known, and from then on if an
+  attempt has run into its limit. This is fixed; the agent is told. The partition's
   core limit holds for all users' tasks together, those that wait in Slurm
   included. Such a task counts as running, and is shown as waiting in Slurm
-  until it starts; then its node is known. Cancelled ones do not count, also if
-  they cannot be ended yet as their user's account does not answer: one user's
-  account must not keep the others waiting.
+  until it starts, on the website and to the agent, with Slurm's reason and by when
+  Slurm expects to start it; then its node is known. Cancelled ones do not count,
+  also if they cannot be ended yet as their user's account does not answer: one
+  user's account must not keep the others waiting.
 - **No task runs twice** because of a connection that breaks. A start has failed
   only if Slurm refused the task or the account did not take the key. If there is
   no answer, Slurm may have the task, now or later: it counts as running until
   slaim can ask. An attempt that is cancelled or given up while its submission
   may still be on its way is marked first, and does not run when it gets there.
+- **Taking back** what waits in Slurm is for the agent to decide, e.g. if another
+  machine is free sooner. The task goes back to the global queue, and its job is
+  taken out of Slurm. That goes only for a task of which Slurm's last answer was that
+  it waits, no longer ago than twice the time between two polls: so for none while
+  slaim gets no answers, nor when they come again before one is about this task. If
+  Slurm has started it since, it is stopped and starts over, also if it was over
+  already. It starts nowhere before Slurm has been told to drop the job. If the
+  answers end before that, it waits until they come again, or until the owner
+  disconnects the account or an admin removes the partition, which both have to
+  force as long as that is left to do; the agent sees what it waits for.
 - **Limits are hard** there: Slurm ends a task that runs into the time limit and,
   if the cluster enforces memory, one that uses more than booked. It goes back to
   the global queue with that reason in its history; for memory also if its
@@ -543,6 +563,20 @@ accounts there are personal.
   the task goes back as lost.
 - Slurm hands out resources itself: load and free memory are not measured, and no
   memory is reserved. A single task must fit on one node.
+- How full a partition is, two things tell, for the website and the agent. **Free
+  cores** are the idle ones of nodes that take jobs now, also of those that Slurm
+  holds for a larger job: they take one that ends before that starts. Where Slurm
+  gives whole nodes to one job or user, only those of nodes with nothing on them
+  count. The website shows the others, as taken, out of all: where nothing can be
+  had, a partition looks full. Idle nodes do not tell it: others share the nodes, so
+  a small task may start at once where no node is idle. And the **expected start** of
+  a small new task, asked of Slurm without submitting one: of one that asks for an
+  hour, and of one that asks for the longest time. Where whole nodes are given, a node
+  with nothing on it is asked for, as Slurm may name another user's otherwise. The
+  time is usually too late, as others' tasks end before their time is up, and is
+  always shown as such ("by 14:20"). How far off it is, the agent judges by the latest
+  starts of slaim's own tasks there: about ten of the last week, each with how long
+  it waited and was expected to. slaim draws no conclusion from them itself.
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does
@@ -585,9 +619,9 @@ accounts there are personal.
     in a row on a phone: its state, and its cores and memory over the last
     6 hours, scheduled and measured, against what slaim may use. Partitions
     of Slurm clusters have a section of their own. Of these a tile shows
-    slaim's cores there, running and waiting in Slurm, against the limit, and
-    how many of the nodes are idle; not idle cores, which mislead where whole
-    nodes go to one user. Sorted by name, status, cores, memory or queue;
+    slaim's cores there, running and waiting in Slurm, against the limit; the
+    partition's cores that anybody has taken, against all; and the expected start
+    of a new small task that asks for an hour. Sorted by name, status, cores, memory or queue;
     filtered by name or label.
   - **Machine**: one machine's cores and memory over the last 24 hours,
     scheduled and measured (sampled with the cluster's use, every 5 minutes,

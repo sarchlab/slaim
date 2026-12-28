@@ -1,4 +1,4 @@
-import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type Partition, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target, TaskInput } from "./executor/types.ts";
 import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
@@ -59,6 +59,32 @@ export function usageInput(store: Store): SchedulerInput {
 export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput(store), pending: base(store, store.tasksToSchedule("pending")) });
 
 /**
+ * For how long a task is to run on a partition at most, in minutes, as Slurm is
+ * asked; null: no limit. The less that is, the sooner Slurm finds a gap for it.
+ * But Slurm ends the task then, which starts over: so it is three times as long
+ * as can be expected, an hour at least; and the longest that a job may run there if
+ * nothing tells how long it takes, or if its time was up before.
+ */
+function minutesFor(store: Store, task: Task, { size }: Partition): number | null {
+  const longest = size?.maxMinutes ?? null;
+  const expectedMs = store.expectedDuration(task.id);
+  if (expectedMs === null || store.ranIntoTimeLimit(task.id)) return longest;
+  return Math.min(Math.max(Math.ceil((3 * expectedMs) / 60_000), 60), longest ?? Infinity);
+}
+
+/**
+ * How long a task that asks for so many minutes will wait in Slurm if it is
+ * handed over now: what Slurm said last of a small new task that asks for an
+ * hour or for the longest time, whichever is nearer.
+ */
+function expectedWaitMs(askedMinutes: number | null, { size }: Partition): number | null {
+  const { maxMinutes = null, hourStartsAt = null, longestStartsAt = null } = size ?? {};
+  const nearHour = askedMinutes !== null && askedMinutes - 60 < (maxMinutes ?? Infinity) - askedMinutes;
+  const startsAt = nearHour ? hourStartsAt : longestStartsAt;
+  return startsAt === null ? null : Math.max(0, startsAt - Date.now());
+}
+
+/**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
  * records that, brings their input files to their workers and starts them
  * there. A start that fails sends the task back to the global queue, as does
@@ -99,6 +125,19 @@ export class Dispatcher {
   }
 
   /**
+   * To be called as the head starts, before anything is started or polled: if
+   * the last head died while input files were on their way to a partition,
+   * their tasks go back to their places in its queue. Slurm has nothing of
+   * them, but to hear that from the login node could take for ever. What was
+   * handed over stays: Slurm may have it.
+   */
+  putBackUnsent(): void {
+    this.store.transaction(() => {
+      for (const t of this.store.runningTasks()) if (t.placedAt === null) this.store.putBack(t);
+    });
+  }
+
+  /**
    * Runs one scheduling pass. Call it whenever something changed that could
    * let a pending task start. Starts are recorded before this returns; the
    * tasks start on their workers in the background.
@@ -111,9 +150,11 @@ export class Dispatcher {
     const machines = new Map(this.store.listMachines().map((m) => [m.name, m]));
     const input = schedulerInput(this.store);
     this.returnTooLarge(input, machines);
-    for (const p of schedule(input)) {
+    const awaitingKill = this.store.awaitingKill();
+    for (const p of schedule({ ...input, pending: input.pending.filter((t) => !awaitingKill.has(t.id)) })) {
+      const machine = machines.get(p.machine)!;
       const started = this.store.transaction(() => {
-        if (!this.store.startTask(p.taskId)) return false;
+        if (!this.store.startTask(p.taskId, machine.slurm !== null)) return false;
         // The agent is told once, as the queue runs empty: it may leave it so.
         if (this.store.queueIsEmpty(p.machine) && this.store.hasQueuedTasks()) this.emit({ type: "queue_empty", machine: p.machine });
         return true;
@@ -121,7 +162,7 @@ export class Dispatcher {
       if (!started) continue;
       const task = this.store.getTask(p.taskId)!;
       const dir = runDir(this.store.getJob(task.jobId)!, task);
-      const done = this.start(task, machines.get(p.machine)!).finally(() => this.starting.delete(dir));
+      const done = this.start(task, machine).finally(() => this.starting.delete(dir));
       this.starting.set(dir, { machine: p.machine, done });
     }
   }
@@ -196,6 +237,7 @@ export class Dispatcher {
     const dir = runDir(job, task);
     const os = machine.os ?? "";
     const arch = machine.arch ?? "";
+    const askedMinutes = machine.slurm && minutesFor(this.store, task, machine.slurm);
     const current = () => {
       const now = this.store.getTask(task.id);
       return now?.state === "running" && now.attempt === task.attempt;
@@ -254,8 +296,14 @@ export class Dispatcher {
           inputs,
           cores: task.cores,
           memoryMb: task.bookedMemoryMb!,
+          ...(machine.slurm && { minutes: askedMinutes }),
         },
-        () => !this.paused && current() && takes() && hasRoom(),
+        () => {
+          const goes = !this.paused && current() && takes() && hasRoom();
+          const slurm = this.store.getMachine(machine.name)?.slurm;
+          if (goes && slurm) this.store.recordHandOver(task.id, { askedMinutes, expectedWaitMs: expectedWaitMs(askedMinutes, slurm) });
+          return goes;
+        },
       );
       if (!sent) return putBack();
     } catch (e) {
@@ -273,14 +321,15 @@ export class Dispatcher {
       const message = `starting task ${task.id} failed: ${(e as Error).message}`;
       console.error(`${machine.name}: ${message}`);
       // The start may have half happened, so whatever is left of it is
-      // killed. If the task is still on this attempt it is queued again, for
-      // the policy agent to place anew; if it was cancelled or lost
-      // meanwhile, it is left alone.
+      // killed; Slurm has nothing of it (`Executor.startTask`). If the task is
+      // still on this attempt it is queued again, for the policy agent to
+      // place anew; if it was cancelled or lost meanwhile, it is left alone.
       this.store.transaction(() => {
-        const lost = this.store.loseTask(task, "start_failed", { kill: sending });
+        const kill = sending && !machine.slurm;
+        const lost = this.store.loseTask(task, "start_failed", { kill });
         if (lost) this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
-        if (!lost && sending) this.store.addKill(machine.name, dir);
+        if (!lost && kill) this.store.addKill(machine.name, dir);
         // Others' accounts may work on a partition: only this user's tasks are kept from it, until a check of the account succeeds.
         // If they are already, what is known stays: it may be something that no check can find (`DIRECTORY_NOT_SEEN`).
         if (machine.slurm) {

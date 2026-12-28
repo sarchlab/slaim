@@ -78,9 +78,9 @@ A task's command is a shell command line; this job needs no input files:
   they differ much, give each its own, e.g.
   \`{"command": "./sim --size 10000", "estimateMinutes": 90}\`. Without a
   basis leave it out rather than guess: slaim then goes by how long the same
-  program took before. It is used only to decide how much work a machine's
-  queue gets, and to place no task on a Slurm cluster where it could not finish
-  (section 8); a wrong value never kills or limits a task.
+  program took before. It is used to decide how much work a machine's queue
+  gets, and on a Slurm cluster for how long a task may run there (section 8).
+  On other machines a wrong value never kills or limits a task.
 - \`constraints\` is optional, e.g.
   \`"constraints": {"os": "linux", "arch": "x86_64", "labels": ["bigmem"]}\`:
   \`os\` is "linux" or "macos", \`arch\` is
@@ -448,16 +448,25 @@ What is different there:
 
 - slaim hands a task to Slurm, where it may wait for a free node. It is
   \`running\` for slaim, with \`waitsInSlurm\` true, until Slurm has started it;
-  a job's \`waitingInSlurm\` counts such tasks. \`node\` then names the node.
-- Slurm ends a task that runs for longer than jobs may there (\`time_limit\` in
-  its history) and, if the cluster enforces memory, one that uses more than is
+  a job's \`waitingInSlurm\` counts such tasks. Until then \`slurmReason\` tells
+  why it waits, in Slurm's words (e.g. \`Priority\`: others are ahead), and
+  \`slurmStartsAt\` when Slurm expects to start it, both if Slurm says so;
+  usually it is sooner. \`node\` then names the node.
+- slaim asks Slurm for three times a task's \`estimateMinutes\`, or three times
+  as long as the program took before, but for an hour at least and the
+  partition's \`maxMinutes\` at most; for \`maxMinutes\` if nothing is known.
+  The less that is, the sooner Slurm may start the task, so a fair
+  \`estimateMinutes\` helps. When the time is up, Slurm ends the task
+  (\`time_limit\` in its history): it is queued again, starts over, and gets
+  \`maxMinutes\` from then on. A task whose \`estimateMinutes\` is above
+  \`maxMinutes\` is not placed there.
+- If the cluster enforces memory, Slurm also ends a task that uses more than is
   booked for it (\`memory_limit\`), also if its command ended with 0, as only
   one of its processes may have been killed. It is queued again and starts over.
-  Give \`estimateMinutes\` for long tasks: one that is above a partition's
-  \`maxMinutes\` is not placed there. If slaim could not reach the cluster for
-  some minutes, the reason may be lost: such a task is queued again as
-  \`process_gone\`, or has ended with the exit code that was left behind, e.g.
-  137 or 143, or 0 although a process was killed.
+- If slaim could not reach the cluster for some minutes, the reason may be
+  lost: such a task is queued again as \`process_gone\`, or has ended with the
+  exit code that was left behind, e.g. 137 or 143, or 0 although a process was
+  killed.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.
@@ -469,15 +478,21 @@ What is different there:
   \`queue\` is null or its pending \`tasks\`, the \`cores\` they declare and
   \`since\`, when the oldest of them was put there; \`draining\` means that it
   starts nothing more. Of a partition of a Slurm cluster, \`slurm\` has its
-  \`size\`: nodes, idle nodes, the largest nodes (a task must fit one of them) and
-  \`maxMinutes\`, the longest a task may run (null: no limit)
+  \`size\`: nodes, \`freeCores\`, when Slurm expects to start a small new task
+  that asks for an hour (\`hourStartsAt\`) or for the longest time
+  (\`longestStartsAt\`; usually it is sooner), the largest nodes (a task must fit
+  one of them) and \`maxMinutes\`, the longest a task may run (null: no limit)
 - \`GET /api/tasks?state=running\`: tasks across all jobs, newest first
 - \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
   first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
-  dequeued, machine_removed, too_large, access_lost, started, start_not_sent, start_failed,
-  low_memory, machine_lost, process_gone, time_limit, memory_limit, exited, input_missing,
-  cancelled), \`machine\`,
-  \`attempt\`, and what was known then of its memory and the machine's
+  dequeued, machine_removed, too_large, access_lost, started, handed_to_slurm,
+  start_not_sent, start_failed, low_memory, machine_lost, process_gone,
+  time_limit, memory_limit, exited, input_missing, cancelled), \`machine\`,
+  \`attempt\`, and what was known then of its memory and the machine's. On a
+  Slurm cluster a task is first \`handed_to_slurm\`, with \`askedMinutes\`, the
+  time asked for (null: no limit), and \`started\` once Slurm has started it,
+  with \`waitedMs\` and \`expectedWaitMs\`, how long it waited there and how long
+  that was expected to take
 - \`GET /api/agent/runs?job=<jobId>\`: the policy agent's runs that were woken
   by an event about the job or changed something about it, newest first;
   also \`?session=<id>\` and \`?user=<login>\`.
@@ -490,8 +505,8 @@ What is different there:
   name \`usedCores\` and \`scheduledMemoryMb\` (held by slaim's tasks), \`load1\`
   and \`memoryInUseMb\` (measured on the whole machine), each a list in the order
   of the times, with null where there is no value; for a Slurm partition also
-  \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm), \`nodes\` and
-  \`idleNodes\`
+  \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm) and
+  \`takenCores\` (of the whole partition, by anybody)
 - \`GET /api/memory\`: declared and observed memory by job, program and
   declared memory. \`scheduledMb\` is the most that is booked now for one of
   these tasks, null if none runs or is in a machine's queue

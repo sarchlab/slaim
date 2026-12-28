@@ -5,7 +5,7 @@ import { renderApp } from "../test/render.tsx";
 import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
-  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", node: null, waitsInSlurm: false, queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
+  id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "marin-1", node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 1, estimateMinutes: null,
   exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 
@@ -85,7 +85,8 @@ test("the files of a task are not asked for while its start is under way: there 
 
 const entry = (id: number, change: Partial<TaskEvent>): TaskEvent => ({
   id, taskId: 7, jobId: 1, attempt: 0, at: id, state: "queued", reason: "submitted", machine: null, runId: null, agentReason: null, bookedMemoryMb: null, memoryMb: null,
-  peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null, ...change,
+  peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null,
+  node: null, askedMinutes: null, expectedWaitMs: null, waitedMs: null, ...change,
 });
 const withHistory = (history: TaskEvent[]) => {
   const answers: Record<string, unknown> = { "/api/tasks/7": task({ bookedMemoryMb: 4096 }), "/api/tasks/7/history": history };
@@ -131,6 +132,25 @@ test("the history of an unfinished task is looked at again, also if the task its
   }
 });
 
+test("a task on a Slurm cluster has been handed over, and then waited until Slurm started it", async () => {
+  const [cluster, hour] = [{ state: "running", machine: "cluster" } as const, 3_600_000];
+  withHistory([
+    entry(1, {}),
+    entry(2, { ...cluster, reason: "handed_to_slurm", askedMinutes: 180, expectedWaitMs: 6 * hour }),
+    entry(3, { ...cluster, reason: "started", node: "node7", askedMinutes: 180, expectedWaitMs: 6 * hour, waitedMs: 22 * 60_000 }),
+    entry(4, { ...cluster, reason: "started", node: "node8", expectedWaitMs: 0, waitedMs: 12_000 }),
+    // From before it was recorded what was expected, and with a node that is not known.
+    entry(5, { ...cluster, reason: "started", waitedMs: 2 * hour }),
+  ]);
+  await screen.findByText("Handed to Slurm on cluster");
+  expect(screen.getAllByRole("listitem").slice(1).map((li) => [...li.children].slice(1).map((p) => p.textContent))).toEqual([
+    ["Handed to Slurm on cluster", "asked for 3 h"],
+    ["Slurm started it on node7, after 22 min (expected: up to 6 h)"],
+    ["Slurm started it on node8, after 12 s (expected: at once)"],
+    ["Slurm started it on cluster, after 2 h"],
+  ]);
+});
+
 test("a task from before its history was kept says so", async () => {
   withHistory([entry(9, { state: "succeeded", reason: "exited", machine: "marin-1", exitCode: 0 })]);
   expect(await screen.findByText("What happened to it before this was not recorded.")).toBeTruthy();
@@ -143,7 +163,7 @@ test("a task without any history says so", async () => {
 });
 
 test("a task on a Slurm cluster says that it waits there, then on which node it runs, and why Slurm ended it", async () => {
-  let current = task({ machine: "cluster", waitsInSlurm: true, startedAt: null });
+  let current = task({ machine: "cluster", waitsInSlurm: true, startedAt: null, slurmReason: "Priority", slurmStartsAt: Date.now() + 30 * 86_400_000 });
   const history = [
     entry(1, { reason: "time_limit", machine: "cluster", ranMs: 7_200_000 }),
     entry(2, { reason: "memory_limit", machine: "cluster", bookedMemoryMb: 2048 }),
@@ -154,13 +174,22 @@ test("a task on a Slurm cluster says that it waits there, then on which node it 
   const { queryClient } = renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
   expect(await screen.findByText("waits in Slurm")).toBeTruthy();
   expect(screen.queryByText("Node")).toBeNull();
+  expect(screen.getByText("others are ahead of it (Priority)")).toBeTruthy();
+  expect(screen.getByText(/^not yet; expected by .+/)).toBeTruthy();
   const [time, memory, access] = await screen.findAllByRole("listitem");
-  expect(time!.textContent).toContain("Ended by Slurm on cluster, as it ran for as long as a job may there; back in the global queue");
+  expect(time!.textContent).toContain("Ended by Slurm on cluster, as its time was up; back in the global queue");
   expect(memory!.textContent).toContain("Ended by Slurm on cluster, as it used more memory than was booked for it; back in the global queue");
   expect(access!.textContent).toContain("as its owner's account on the cluster of cluster does not work there");
+
+  // Slurm has many more reasons, and need not know when.
+  current = { ...current, slurmReason: "QOSMaxCpuPerUserLimit", slurmStartsAt: null };
+  await queryClient.refetchQueries();
+  expect(await screen.findByText("QOSMaxCpuPerUserLimit")).toBeTruthy();
+  expect(screen.getAllByText("not yet")).toHaveLength(2); // started, finished
 
   current = task({ machine: "cluster", node: "node7", startedAt: 2 });
   await queryClient.refetchQueries();
   expect(await screen.findByText("running")).toBeTruthy();
   expect(screen.getByText("node7")).toBeTruthy();
+  expect(screen.queryByText("Why it waits")).toBeNull();
 });

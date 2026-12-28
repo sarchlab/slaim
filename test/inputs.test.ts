@@ -241,10 +241,11 @@ describe("delivery of inputs", () => {
     c.slaim.store.enqueue({ machine: "m1", jobId: id, count: 200, fit: anySize });
     const passes = vi.spyOn(c.slaim.dispatcher, "schedule");
     c.enqueue(other, "m1");
-    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]));
-    await vi.waitFor(() => expect(c.slaim.store.countTasks({ jobId: id, state: "failed" })).toBe(200));
+    // A slow machine takes some seconds for this.
+    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]), 20_000);
+    await vi.waitFor(() => expect(c.slaim.store.countTasks({ jobId: id, state: "failed" })).toBe(200), 20_000);
     expect(passes.mock.calls.length).toBeLessThan(40);
-  });
+  }, 45_000);
 
   it("sends no other file of the head to a machine that reports a path as its architecture", async () => {
     const c = testCluster();

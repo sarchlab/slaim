@@ -23,9 +23,9 @@ function cluster(slurm: Partial<SlurmTarget> = {}) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  /** What squeue lists: lines of name, state and run time. */
-  const queue = (...jobs: [dir: string, state: string, ran?: string][]) =>
-    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00"]) => `slaim/${dir}|${state}|${ran}\n`).join(""));
+  /** What squeue lists: lines of name, state, run time, expected start and reason. */
+  const queue = (...jobs: [dir: string, state: string, ran?: string, starts?: string, reason?: string][]) =>
+    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00", starts = "N/A", reason = "None"]) => `slaim/${dir}|${state}|${ran}|${starts}|${reason}\n`).join(""));
   /** Time goes by since a poll first found the attempt's job over, or none. */
   const longAgo = (dir = attempt) => {
     const then = Date.now() / 1000 - 61;
@@ -52,6 +52,11 @@ function cluster(slurm: Partial<SlurmTarget> = {}) {
   };
 }
 
+/** In the script of a command: a time as Slurm's commands say it, by the clock of the zone that they find set. */
+const local = (at: number) => `$('${process.execPath}' -e 'console.log(new Date(${at}).toLocaleString("sv").replace(" ", "T"))')`;
+/** Where clocks are changed, one of the two is on the other side of a change than now. */
+const [WINTER, SUMMER] = [Date.UTC(2099, 0, 15, 12), Date.UTC(2099, 6, 15, 12)];
+
 describe("starting tasks through Slurm", () => {
   it("submits a batch script that runs the task as on other machines, and tells the node", async () => {
     const c = cluster();
@@ -69,13 +74,13 @@ describe("starting tasks through Slurm", () => {
     expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0, node: "node7", ranMs: 123_000, stderrTail: "problem\n" });
   });
 
-  it("asks for the user's Slurm account and the longest time, and puts the admin's arguments behind, as a shell reads them", async () => {
+  it("asks for the user's Slurm account and the time it is told, and puts the admin's arguments behind, as a shell reads them", async () => {
     const c = cluster({ account: "lab-1", maxMinutes: 2880, sbatchArgs: "--qos=low --comment='for slaim' --time=5" });
-    await c.start();
-    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=2880] [--nodes=1]");
+    await c.start({ minutes: 90 });
+    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=90] [--nodes=1]");
     expect(c.calls()[0]).toContain("[--output=/dev/null] [--qos=low] [--comment=for slaim] [--time=5] [--job-name=");
     const endless = cluster({ maxMinutes: null });
-    await endless.start();
+    await endless.start({ minutes: null });
     expect(endless.calls()[0]).toContain("[--time=0]"); // no limit, whatever a job gets that does not say
   });
 
@@ -122,7 +127,7 @@ describe("starting tasks through Slurm", () => {
 
   it("asks Slurm as if nothing in the account's environment told its commands what to show, but in the cluster that is chosen there", async () => {
     const c = cluster();
-    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];
+    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT", "SLURM_TIME_FORMAT"];
     const kept = ["SLURM_CONF", "SLURM_CLUSTERS", "SBATCH_QOS", "MY_SQUEUE_ALL"];
     c.target.slurm!.setup += `; export ${[...misleading, ...kept].map((v) => `${v}=x`).join(" ")} TEXT='two\nlines'`;
     const seen = join(c.executor.home, "seen");
@@ -472,12 +477,37 @@ describe("asking Slurm about tasks", () => {
   });
 });
 
+describe("what Slurm says of a task that waits", () => {
+  it("is why, whatever characters that has, and when it expects to start it, in whatever zone the cluster is", async () => {
+    for (const zone of ["UTC", "Asia/Kolkata", "America/New_York"]) {
+      const c = cluster();
+      c.target.slurm!.setup += `; export TZ=${zone}`;
+      c.command("squeue", `sed "s/WINTER/${local(WINTER)}/; s/SUMMER/${local(SUMMER)}/" "$(dirname "$0")/jobs"`);
+      const odd = "ReqNodeNotAvail, UnavailableNodes:n[1-3] (100% $HOME \\n | `x` * 'y')";
+      c.queue([attempt, "PENDING", "0:00", "WINTER", odd], [other, "PENDING", "0:00"], ["third", "RUNNING", "2:00", "SUMMER"]);
+      const { tasks } = await c.poll([attempt, other, "third"]);
+      expect(tasks.get(attempt)).toMatchObject({ state: "waiting", reason: odd, startsAt: WINTER });
+      expect(tasks.get(other)).toMatchObject({ state: "waiting", reason: null, startsAt: null });
+      // Of one that has started it is when.
+      expect(tasks.get("third")).toMatchObject({ state: "running", ranMs: 120_000, startedAt: SUMMER });
+    }
+  });
+});
+
 describe("what Slurm's answer means", () => {
   const says = (state: string, { ran = "10:00", code = "-", node = "node7", peak = "-", lost = "-" } = {}) =>
     parsePoll(`task ${attempt} ${state} ${ran} ${code} ${node} ${peak} ${lost}\ndone`).tasks.get(attempt);
 
   it.each(["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD"])("%s: the task waits", (state) => {
     expect(says(state, { ran: "0:00", node: "-" })).toMatchObject({ state: "waiting", node: null, ranMs: null });
+  });
+  it("tells the start of a job that is over, but not of one that never started, whatever time Slurm gives for that", () => {
+    const over = (line: string) =>
+      parsePoll(`task ${attempt} ${line}\nstarts ${attempt} 2026-01-01T10:00:00 None\nclock 2026-01-01T11:00:00\ndone`, Date.UTC(2026, 0, 1, 11)).tasks.get(attempt);
+    expect(over("COMPLETED 10:00 0 node7 - -")).toMatchObject({ state: "exited", startedAt: Date.UTC(2026, 0, 1, 10) });
+    expect(over("CANCELLED 0:00 - - - yes")).toMatchObject({ state: "gone", startedAt: null });
+    // One that has just started, before its node shows.
+    expect(over("RUNNING 0:00 - - - -")).toMatchObject({ state: "running", node: null, ranMs: 0, startedAt: Date.UTC(2026, 0, 1, 10) });
   });
   it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
     expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });
@@ -517,12 +547,40 @@ describe("what a partition is", () => {
   const nodes = (...lines: string[]) => ["missing ", ...lines.map((l) => `nodes ${l}`), "arch x86_64", "os Linux", "freedisk_kb 2048"].join("\n");
 
   it("adds up its nodes, and tells those that a single task may fill", () => {
-    const probe = parseProbe(nodes("   3 64 256000 idle 2-12:00:00", "   2 64 256000 mix 2-12:00:00", "   1 16 1024000 idle~ 2-12:00:00", "   1 8 1000 down* 2-12:00:00"), "batch");
+    const probe = parseProbe(nodes("   3 64 256000 idle 2-12:00:00 0/64/0/64", "   2 64 256000 mix 2-12:00:00 62/2/0/64", "   1 16 1024000 idle~ 2-12:00:00 0/16/0/16", "   1 8 1000 down* 2-12:00:00 0/0/8/8"), "batch");
     expect(probe).toEqual({
       os: "linux", arch: "x86_64", cores: 5 * 64 + 16 + 8, memoryMb: 5 * 256000 + 1024000 + 1000, freeDiskMb: 2, load1: null, freeMemoryMb: null, gpus: 0, missingTools: [],
-      partition: { nodes: 7, idleNodes: 4, largestNodes: [{ cores: 64, memoryMb: 256000 }, { cores: 16, memoryMb: 1024000 }], maxMinutes: 3600 },
+      partition: {
+        nodes: 7, freeCores: 3 * 64 + 2 * 2 + 16, hourStartsAt: null, longestStartsAt: null,
+        largestNodes: [{ cores: 64, memoryMb: 256000 }, { cores: 16, memoryMb: 1024000 }], maxMinutes: 3600,
+      },
     });
-    expect(parseProbe(nodes("1 4 4000 alloc infinite"), "batch").partition).toMatchObject({ idleNodes: 0, maxMinutes: null });
+    expect(parseProbe(nodes("1 4 4000 alloc infinite 4/0/0/4"), "batch").partition).toMatchObject({ freeCores: 0, maxMinutes: null });
+  });
+
+  it("has free cores only on nodes that take jobs now, and where they go to one user as a whole, on those with nothing on them", () => {
+    const states = ["idle", "idle~", "mix", "alloc", "resv", "maint", "drain", "drng", "down", "plnd", "comp", "idle*", "idle#", "idle$", "mix-", "mix*", "mix@"];
+    // So that each state adds a digit of its own, which tells whether it counts.
+    const lines = states.map((state, i) => `1 ${2 ** 20} 4000 ${state} infinite 0/${2 ** i}/0/${2 ** 20}`);
+    const counted = (output: string) => states.filter((_, i) => parseProbe(output, "batch").partition!.freeCores! & (2 ** i));
+    expect(counted(nodes(...lines))).toEqual(["idle", "idle~", "mix", "plnd", "mix-"]);
+    expect(counted(`${nodes(...lines)}\nwhole_nodes yes`)).toEqual(["idle", "idle~", "plnd"]);
+    expect(parseProbe(nodes("1 4 4000 mix infinite", "1 4 4000 idle infinite 0/4/0/4"), "batch").partition).toMatchObject({ freeCores: null });
+  });
+
+  it("tells when a new task would start by the head's clock, wherever the cluster is, and nothing if Slurm does not say", () => {
+    const now = Date.UTC(2026, 0, 1, 0, 30);
+    const said = (limit: string, ...lines: string[]) => {
+      const { hourStartsAt, longestStartsAt } = parseProbe([nodes(`1 4 4000 mix ${limit} 1/3/0/4`), ...lines].join("\n"), "batch", now).partition!;
+      return [hourStartsAt, longestStartsAt].map((at) => (at === null ? null : (at - now) / 60_000));
+    };
+    // There it is the evening before; a second has gone by since it was asked.
+    const clock = "clock 2025-12-31T17:29:59";
+    expect(said("infinite", "hour_starts 2025-12-31T17:29:58", "longest_starts 2026-01-01T03:00:59", clock)).toEqual([-2 / 60, 571 - 1 / 60]);
+    expect(said("infinite", "longest_starts 2026-01-01T03:29:59", clock)).toEqual([null, 600 - 1 / 60]);
+    // Where no job may run for an hour, Slurm refuses one that asks for it.
+    expect(said("30:00", "longest_starts 2025-12-31T17:59:59", clock)).toEqual([30 - 1 / 60, 30 - 1 / 60]);
+    expect(said("infinite", "hour_starts Unknown", "longest_starts 2026-01-01T03:29:59")).toEqual([null, null]);
   });
 
   it("says what is wrong if there is none, or no Slurm", () => {
@@ -536,8 +594,71 @@ describe("what a partition is", () => {
     await expect(c.executor.probe(c.target)).rejects.toThrow(/no sinfo, scontrol/);
     c.command("sinfo", 'case "$*" in *%N*) echo node7 ;; *) echo "4 4000 idle 1:00:00"; echo "4 4000 idle 1:00:00" ;; esac');
     c.command("scontrol", "echo '   NodeName=node7 Arch=aarch64 CoresPerSocket=4'; echo '   OS=Linux 6.1.0 #1 SMP'");
-    expect(await c.executor.probe(c.target)).toMatchObject({ os: "linux", arch: "arm64", cores: 8, partition: { nodes: 2, idleNodes: 2, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 60 } });
+    expect(await c.executor.probe(c.target)).toMatchObject({ os: "linux", arch: "arm64", cores: 8, partition: { nodes: 2, freeCores: null, hourStartsAt: null, longestStartsAt: null, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 60 } });
     c.command("sinfo", "true");
     await expect(c.executor.probe(c.target)).rejects.toThrow(PartitionError);
+  });
+
+  describe("asked of Slurm's commands", () => {
+    /** A partition with a node that is in use and one that is not, whose jobs may run for two days. */
+    const partition = (scontrol = "") => {
+      const c = cluster({ account: "lab-1", sbatchArgs: "--qos=low" });
+      c.command("sinfo", 'case "$*" in *%N*) echo node7 ;; *) echo "4 4000 mix 2-00:00:00 1/3/0/4"; echo "4 4000 idle 2-00:00:00 0/4/0/4" ;; esac');
+      c.command("scontrol", `case "$*" in "--all show node node7") echo 'NodeName=node7 Arch=x86_64 OS=Linux 6.1.0' ;; "--all show partition batch") ${scontrol || "true"} ;; esac`);
+      return c;
+    };
+
+    it("counts the free cores of shared nodes, and only those of empty ones where they are not shared", async () => {
+      const says = (...lines: string[]) => `printf '%s\\n' ${lines.map((l) => `'${l}'`).join(" ")}`;
+      for (const [scontrol, freeCores] of [
+        [says("PartitionName=batch", "   DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO", "   RootOnly=NO ReqResv=NO OverSubscribe=NO"), 7],
+        [says("PartitionName=batch", "   DisableRootJobs=NO ExclusiveUser=YES GraceTime=0 Hidden=NO"), 4],
+        [says("PartitionName=batch", "   RootOnly=NO ReqResv=NO OverSubscribe=EXCLUSIVE"), 4],
+        ["exit 1", 7],
+      ] as const) {
+        const c = partition(scontrol);
+        expect((await c.executor.probe(c.target)).partition).toMatchObject({ nodes: 2, freeCores });
+      }
+    });
+
+    it("asks when a small task would start as real ones are submitted, for an hour and for the longest time, in whatever zone the cluster is", async () => {
+      for (const [zone, longest] of [["UTC", WINTER], ["Asia/Kolkata", WINTER], ["America/St_Johns", WINTER], ["America/St_Johns", SUMMER]] as const) {
+        const c = partition();
+        c.target.slurm!.setup += `; export TZ=${zone}`;
+        // Slurm says the time of its own clock, for the shorter one that of now.
+        c.command("sbatch", `{ printf '%s' sbatch; printf ' [%s]' "$@"; echo; } >> "$(dirname "$0")/log"
+case "$*" in *--time=60*) at=$(date +%Y-%m-%dT%H:%M:%S) ;; *) at=${local(longest)} ;; esac
+echo 'sbatch: a word from the site' >&2
+echo "sbatch: Job 123 to start at $at using 1 processors on nodes node7 in partition batch" >&2`);
+        const { hourStartsAt, longestStartsAt } = (await c.executor.probe(c.target)).partition!;
+        expect(Math.abs(hourStartsAt! - Date.now())).toBeLessThan(40_000);
+        expect(longestStartsAt).toBe(longest);
+        const asked = (time: string) =>
+          `sbatch [--partition=batch] [--account=lab-1] [--time=${time}] [--nodes=1] [--ntasks=1] [--cpus-per-task=1] [--mem=2048M] [--no-requeue] [--output=/dev/null] [--qos=low] [--test-only] [--wrap=true]`;
+        expect(c.calls()).toEqual([asked("60"), asked("2-00:00:00")]);
+      }
+    });
+
+    it("asks for a node with nothing on it where nodes go to one user as a whole, as Slurm may name another's otherwise", async () => {
+      for (const [scontrol, exclusive] of [["echo ExclusiveUser=YES OverSubscribe=EXCLUSIVE", true], ["echo ExclusiveUser=YES", true], ["echo ExclusiveUser=NO OverSubscribe=FORCE:4", false]] as const) {
+        const c = partition(scontrol);
+        c.command("sbatch", `echo "$*" >> "$(dirname "$0")/log"`);
+        await c.executor.probe(c.target);
+        expect(c.calls()).toHaveLength(2);
+        // Before the admin's own arguments, which are to win.
+        for (const asked of c.calls()) expect(asked).toContain(`--output=/dev/null ${exclusive ? "--exclusive " : ""}--qos=low --test-only`);
+      }
+    });
+
+    it("goes without what Slurm refuses to say", async () => {
+      const c = partition();
+      c.command("sbatch", 'case "$*" in *--time=60*) echo "allocation failure: Requested time limit is invalid" >&2; exit 1 ;; esac');
+      expect((await c.executor.probe(c.target)).partition).toMatchObject({ freeCores: 7, hourStartsAt: null, longestStartsAt: null, maxMinutes: 2880 });
+      // No limit is asked for as real tasks do.
+      c.command("sinfo", 'case "$*" in *%N*) echo node7 ;; *) echo "CLUSTER: big"; echo "4 4000 mix infinite 1/3/0/4" ;; esac');
+      c.command("sbatch", `echo "$*" >> "$(dirname "$0")/log"`);
+      await c.executor.probe(c.target);
+      expect(c.calls().at(-1)).toContain("--time=0 ");
+    });
   });
 });

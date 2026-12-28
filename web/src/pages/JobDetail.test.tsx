@@ -14,7 +14,7 @@ const job = (counts: Job["taskCounts"], name = "sweep"): Job => ({
   held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, waitingInSlurm: 0, pendingOn: [], messages: 0, awaitingReply: false, createdAt: 1, taskCounts: counts,
 });
 const task = (id: number, change: Partial<Task>): Task => ({
-  id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
+  id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
   exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 const progress = (change: Partial<JobProgress> = {}): JobProgress => ({

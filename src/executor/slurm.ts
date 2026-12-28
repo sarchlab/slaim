@@ -36,10 +36,11 @@ export const SETUP_FAILED = 97;
  * job that squeue leaves out for one of them would pass for lost, and run
  * twice. Of those of sbatch, which are the user's to choose, only the ones that
  * have a task run several times, or in a cluster where the others do not look,
- * or keep sbatch waiting for its end. SLURM_CLUSTERS stays, by which all of them
- * go: the setup line may choose the cluster with it.
+ * or keep sbatch waiting for its end. And the one that says how all of them write
+ * a time. SLURM_CLUSTERS stays, by which all of them go: the setup line may choose
+ * the cluster with it.
  */
-const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT))=";
+const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
 
 /**
  * The start of every script here. The admin's line runs in the script's own
@@ -56,19 +57,24 @@ trap - EXIT`}
 unset $(env | awk -F= '/${MISLEADING}/ { print $1 }')
 `.trim();
 
-/** An `sbatch` command as far as every job has it. The admin's arguments come last, so that they win. */
-function sbatch({ partition, account, maxMinutes, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">): string {
+/**
+ * An `sbatch` command as far as every job has it, for one that asks for
+ * `time`: in minutes, or as the shell is to write it. The admin's arguments
+ * come last, so that they win, also over what else there is for this one (`more`).
+ */
+function sbatch({ partition, account, sbatchArgs }: SlurmTarget, { cores, memoryMb }: Pick<TaskSpec, "cores" | "memoryMb">, time: number | string | null | undefined, more = ""): string {
   return [
     "sbatch",
     `--partition=${sq(partition)}`,
     account !== null && `--account=${sq(account)}`,
-    // Without it a partition may give a job less than the longest time. 0 asks for no limit.
-    maxMinutes !== undefined && `--time=${maxMinutes ?? 0}`,
+    // Without it a partition gives a job whatever it has for those that do not say. 0 asks for no limit.
+    time !== undefined && `--time=${time ?? 0}`,
     "--nodes=1 --ntasks=1",
     cores !== undefined && `--cpus-per-task=${Math.ceil(cores)}`,
     memoryMb !== undefined && `--mem=${Math.ceil(memoryMb)}M`,
     // Where a lost task runs next is for the policy agent to say.
     "--no-requeue --output=/dev/null",
+    more,
     sbatchArgs,
   ].filter(Boolean).join(" ");
 }
@@ -113,7 +119,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     heredoc(".slaim/batch.sh", BATCH),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",
-    `${sbatch(slurm, spec)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
+    `${sbatch(slurm, spec, spec.minutes)} --job-name=${name} .slaim/batch.sh "$PWD" > /dev/null && exit 0`,
     // sbatch also fails if Slurm's answer takes too long, and Slurm may have taken the job then, or may yet. With a mark
     // of its own, as that of a kill that comes meanwhile is not to be taken away.
     `touch .slaim/refused || exit ${NO_ANSWER}`,
@@ -126,9 +132,16 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
   ].join("\n");
 }
 
-/** Fails, with what Slurm says, if it would not take a small task. */
+/** Fails, with what Slurm says, if it would not take a small task that may run for the longest time. */
 export const checkScript = (workDir: string, slurm: SlurmTarget): string =>
-  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 })} --test-only --wrap=true`].join("\n");
+  [setUp(slurm), `${ownDirectories(workDir)} || exit 1`, `${sbatch(slurm, { cores: 1, memoryMb: 100 }, slurm.maxMinutes)} --test-only --wrap=true`].join("\n");
+
+/**
+ * For the scripts that print times, which Slurm's commands and `date` say
+ * without their zone. In the cluster's own the difference to the head's clock
+ * may not be the same for all: its clocks may change in between.
+ */
+const IN_UTC = "TZ=UTC0; export TZ";
 
 /** States of a job that is over. One that is not known here counts as that of a live job: what still runs must not be run again. */
 const OVER = ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "LAUNCH_FAILED", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "RECONFIG_FAIL", "REVOKED", "TIMEOUT"];
@@ -145,13 +158,15 @@ const WAITING = ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_FED", "REQUEUE_H
  * `graceSeconds` have passed since a poll first found it so, unless Slurm ended
  * it for its memory: then no exit code counts.
  *
- * It prints, for each task, what `statusOf` goes by; and which kills are not
+ * It prints, for each task, what `statusOf` goes by: also when Slurm started it or
+ * expects to, and why one waits, on a line of its own; and which kills are not
  * done, as neither Slurm has a job to cancel nor the attempt could be marked,
  * e.g. because the account may store nothing more.
  */
 export function pollScript(workDir: string, slurm: SlurmTarget, watch: string[], kill: string[], graceSeconds: number): string {
   return `
 ${setUp(slurm)}
+${IN_UTC}
 ${LEFT_BEHIND}
 ${ownDirectories(workDir)} && cd ${taskRoot(workDir)} || exit 1
 me=$(id -un)
@@ -165,17 +180,21 @@ for t in ${watch.map(sq).join(" ")}; do
   if late "$t"; then mark "$t"; fi
 done
 # Without --all it says nothing of jobs in a partition that is hidden.
-jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M') || exit 1
+jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
 nl='
 '
 jobs="$nl$jobs$nl"
 root=${sq(workDir)}
-# The state of the attempt's job, and for how long it has run.
+# The state of the attempt's job, for how long it has run, when it started or will, and why it waits, which may be any text.
 look() {
   name="$nl$root/$1|"
   case "$jobs" in
-    *"$name"*) ran=\${jobs#*"$name"}; ran=\${ran%%"$nl"*}; state=\${ran%%"|"*}; ran=\${ran#*"|"} ;;
-    *) state=- ran=- ;;
+    *"$name"*)
+      row=\${jobs#*"$name"}; row=\${row%%"$nl"*}
+      state=\${row%%"|"*}; row=\${row#*"|"}
+      ran=\${row%%"|"*}; row=\${row#*"|"}
+      starts=\${row%%"|"*} why=\${row#*"|"} ;;
+    *) state=- ran=- starts= why= ;;
   esac
 }
 over() {
@@ -210,8 +229,10 @@ for t in ${watch.map(sq).join(" ")}; do
     rm -f "$s/ended" "$s/killed" "$s/refused"
   fi
   echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
+  printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
   if [ -n "$code" ]; then stderr "$t"; fi
 done
+echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
 echo done
 `.trim();
 }
@@ -222,16 +243,25 @@ function seconds(time: string): number | null {
   return s === undefined ? null : ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes ?? 0)) * 60 + Number(s);
 }
 
-/** What has become of a task attempt; null as long as that cannot be said. */
-function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[], stderrTail: string | null): TaskStatus | null {
+/** What has become of a task attempt; null as long as that cannot be said. `starts`: when it did or will, and why not yet. */
+function statusOf(
+  [, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[],
+  stderrTail: string | null,
+  starts: { at: number | null; reason: string | null } = { at: null, reason: null },
+): TaskStatus | null {
   const ranSeconds = seconds(ran);
-  const neverRan = ranSeconds === 0 && node === "-";
-  const what = { peakMemoryMb: mb(peak), node: node === "-" ? null : node, ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000 };
+  const live = state !== "-" && !OVER.includes(state) && !WAITING.includes(state);
+  // One that is live has started, if only just now.
+  const neverRan = !live && ranSeconds === 0 && node === "-";
+  const what = {
+    peakMemoryMb: mb(peak), node: node === "-" ? null : node,
+    ranMs: ranSeconds === null || neverRan ? null : ranSeconds * 1000, startedAt: neverRan ? null : starts.at,
+  };
   const exitCode = code === "-" ? null : Number(code);
   const gone = (why?: GoneReason): TaskStatus => ({ state: "gone", why, ...what });
   // A task of which Slurm has killed a process often lives long enough to record an exit code, also 0: it counts only once Slurm has said how the job ended.
-  if (WAITING.includes(state)) return { state: "waiting", ...what };
-  if (state !== "-" && !OVER.includes(state)) return { state: "running", memoryMb: null, ...what };
+  if (WAITING.includes(state)) return { state: "waiting", reason: starts.reason, startsAt: starts.at, ...what, startedAt: null };
+  if (live) return { state: "running", memoryMb: null, ...what };
   // Whatever the exit code: the command may have gone on after one of its processes was killed, to a wrong result.
   if (state === "OUT_OF_MEMORY") return gone("memory_limit");
   // There may be one that is not seen yet, and it may be 0.
@@ -245,10 +275,17 @@ function statusOf([, state = "-", ran = "-", code = "-", node = "-", peak, lost 
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
-export function parsePoll(output: string): PollResult {
+export function parsePoll(output: string, now = Date.now()): PollResult {
   const { tasks: lines, stderr } = pollLines(output);
+  const clock = fields(output).get("clock");
+  const starts = new Map(
+    output.split("\n").flatMap((line) => {
+      const [, dir, at, reason] = /^starts (\S+) (\S*) (.*)$/.exec(line) ?? [];
+      return dir ? [[dir, { at: headTime(at, clock, now), reason: reason && reason !== "None" ? reason : null }] as const] : [];
+    }),
+  );
   const statuses = lines.flatMap((line) => {
-    const status = statusOf(line, stderr.get(line[0]!) ?? null);
+    const status = statusOf(line, stderr.get(line[0]!) ?? null, starts.get(line[0]!));
     return status ? [[line[0]!, status] as const] : [];
   });
   const undelivered = output.split("\n").flatMap((line) => (line.startsWith("unmarked ") ? [line.slice("unmarked ".length)] : []));
@@ -257,35 +294,61 @@ export function parsePoll(output: string): PollResult {
 
 const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];
 
-/** Prints how many nodes there are of each size and state, and what one of them is; no more than the missing tools if there are any. */
+/** What a new task is taken to need when Slurm is asked by when it would start one. */
+const SMALL = { cores: 1, memoryMb: 2048 };
+
+/**
+ * Prints how many nodes there are of each size, state and use, what one of
+ * them is, and when Slurm would start a small task; no more than the missing
+ * tools if there are any.
+ */
 export function probeScript(workDir: string, slurm: SlurmTarget): string {
   // It takes no --all beside a partition's name, and says all of that one, hidden or not. scontrol needs it for the node.
   const nodes = `sinfo --noheader --Node --partition=${sq(slurm.partition)}`;
   return `
 ${setUp(slurm)}
+${IN_UTC}
 ${ownDirectories(workDir)} || exit 1
 ${missing(REQUIRED_TOOLS)}
 [ -z "$missing" ] || exit 0
-nodes=$(${nodes} --format='%c %m %t %l') || exit 1
+nodes=$(${nodes} --format='%c %m %t %l %C') || exit 1
 echo "$nodes" | sort | uniq -c | awk '{ print "nodes " $0 }'
 # One that answers, if any does: of the others Slurm may not know this. sinfo, too, may name the cluster first.
 first() { awk '$1 != "CLUSTER:" && NF { print $1; exit }'; }
 one=$(${nodes} --responding --format=%N | first)
 [ -n "$one" ] || one=$(${nodes} --format=%N | first)
 [ -z "$one" ] || scontrol --all show node "$one" | tr ' ' '\\n' | awk -F= '$1 == "Arch" { print "arch " $2 } $1 == "OS" { print "os " $2 }'
+# Where a node goes to one job or one user as a whole, others cannot have what is left of it.
+whole=$(scontrol --all show partition ${sq(slurm.partition)} | tr ' ' '\\n' | awk '/^(OverSubscribe=EXCLUSIVE|ExclusiveUser=YES)$/ { print "whole_nodes yes"; exit }')
+echo "$whole"
+# There --test-only may still name such a node of another user, unless it is asked for a node with nothing on it.
+# sbatch goes by the clock here, which may be wrong, so what that shows is needed too. It may as well say no time.
+starts() { ${sbatch(slurm, SMALL, '"$2"', "${whole:+--exclusive}")} --test-only --wrap=true 2>&1 | awk -v key="$1" '/ to start at / { sub(/.* to start at /, ""); print key, $1 }'; }
+starts hour_starts 60
+starts longest_starts "$(echo "$nodes" | awk 'NF > 3 { print ($4 == "infinite" ? 0 : $4); exit }')"
+echo "clock $(date +%Y-%m-%dT%H:%M:%S)"
 ${FREE_DISK}
 `.trim();
+}
+
+/** What a time that the script printed is by the head's clock, given what the cluster's showed just now; null if Slurm did not say one. The difference is rounded, so that a time said again is the same. */
+function headTime(time: string | undefined, clock: string | undefined, now: number): number | null {
+  const [at, there] = [time, clock].map((t) => (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(t ?? "") ? Date.parse(`${t}Z`) : NaN)) as [number, number];
+  const ahead = Math.round((now - there) / 60_000) * 60_000;
+  return Number.isNaN(at + ahead) ? null : at + ahead;
 }
 
 const OSES: Record<string, string> = { Linux: "linux" };
 const ARCHES: Record<string, string> = { amd64: "x86_64", aarch64: "arm64" };
 
-export function parseProbe(output: string, partition: string): ProbeResult {
+export function parseProbe(output: string, partition: string, now = Date.now()): ProbeResult {
   const f = fields(output);
   if (missingTools(f).length > 0) throw new PartitionError(`the login node has no ${missingTools(f).join(", ")}; the setup line is to make Slurm's commands available`);
   const groups = output.split("\n").flatMap((line) => {
-    const [kind, n, cores, memoryMb, state, limit] = line.trim().split(/\s+/);
-    return kind === "nodes" && limit !== undefined ? [{ n: Number(n), cores: Number(cores), memoryMb: Number(memoryMb), state: state!, limit }] : [];
+    const [kind, n, cores, memoryMb, state, limit, use] = line.trim().split(/\s+/);
+    // Of its cores: allocated/idle/other/total.
+    const idleCores = Number(use?.split("/")[1]);
+    return kind === "nodes" && limit !== undefined ? [{ n: Number(n), cores: Number(cores), memoryMb: Number(memoryMb), state: state!, limit, idleCores }] : [];
   });
   if (groups.length === 0) throw new PartitionError(`Slurm has no partition ${partition} there, or it has no nodes`);
   const os = f.get("os");
@@ -293,6 +356,11 @@ export function parseProbe(output: string, partition: string): ProbeResult {
   if (!os || !arch) throw new PartitionError(`Slurm does not say what OS and architecture the nodes of partition ${partition} have`);
   const sum = (of: (g: (typeof groups)[number]) => number) => groups.reduce((n, g) => n + of(g), 0);
   const limit = seconds(groups[0]!.limit);
+  // Any other state, or one with a mark, keeps new jobs out, but `idle~`: switched off until somebody needs it. `plnd`,
+  // an idle node, and `mix-` wait for a larger job, but take one that ends before that starts.
+  const free = ["idle", "idle~", "plnd", ...(f.has("whole_nodes") ? [] : ["mix", "mix-"])];
+  const freeCores = sum((g) => (free.includes(g.state) ? g.n * g.idleCores : 0));
+  const [hourStartsAt, longestStartsAt] = ["hour_starts", "longest_starts"].map((key) => headTime(f.get(key), f.get("clock"), now)) as [number | null, number | null];
   return {
     os: OSES[os] ?? os,
     arch: ARCHES[arch] ?? arch,
@@ -305,8 +373,10 @@ export function parseProbe(output: string, partition: string): ProbeResult {
     missingTools: [],
     partition: {
       nodes: sum((g) => g.n),
-      // `idle~`: switched off until somebody needs it.
-      idleNodes: sum((g) => (["idle", "idle~"].includes(g.state) ? g.n : 0)),
+      freeCores: Number.isNaN(freeCores) ? null : freeCores,
+      // Where no job may run for an hour, nothing can ask for one.
+      hourStartsAt: limit !== null && limit < 3600 ? longestStartsAt : hourStartsAt,
+      longestStartsAt,
       largestNodes: largest(groups),
       maxMinutes: limit === null ? null : Math.floor(limit / 60),
     },

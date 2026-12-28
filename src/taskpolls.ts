@@ -1,6 +1,7 @@
 import { ownerOf, runDir, type Job, type Machine, type Store, type Task } from "./db.ts";
 import type { Dispatcher } from "./dispatcher.ts";
 import type { Executor, PollResult, Target, TaskStatus } from "./executor/types.ts";
+import type { MonitorOptions } from "./monitor.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import type { MemoryUser } from "./scheduler.ts";
 
@@ -27,12 +28,14 @@ export class TaskPolls {
   private executor: Executor;
   private dispatcher: Dispatcher;
   private emit: (event: PolicyEvent) => void;
+  private options: () => MonitorOptions;
 
-  constructor(store: Store, executor: Executor, dispatcher: Dispatcher, emit: (event: PolicyEvent) => void) {
+  constructor(store: Store, executor: Executor, dispatcher: Dispatcher, emit: (event: PolicyEvent) => void, options: () => MonitorOptions) {
     this.store = store;
     this.executor = executor;
     this.dispatcher = dispatcher;
     this.emit = emit;
+    this.options = options;
   }
 
   /** What a machine is to be asked about now; with `owner` (a `userKey`) only what is of this user's tasks. */
@@ -80,19 +83,32 @@ export class TaskPolls {
       const status = result.tasks.get(dirOf(before));
       // The task may have been cancelled or lost while the poll was under way.
       const task = this.store.getTask(before.id)!;
-      if (!status || task.state !== "running" || task.attempt !== before.attempt) continue;
-      this.record(machine, { ...task, job: before.job }, status);
+      if (task.state !== "running" || task.attempt !== before.attempt) continue;
+      if (!status) {
+        // Nothing can be said of it yet, not even that it still waits in Slurm.
+        this.store.recordSlurmWait(task.id, null);
+        continue;
+      }
+      this.record(machine, { ...task, job: before.job }, status, issuedAt);
       if (status.state === "running") running.push({ ...task, startedAt: task.startedAt ?? issuedAt, memoryMb: status.memoryMb ?? 0 });
     }
     return { result, running, issuedAt };
   }
 
-  /** Records what a poll says of a running task. */
-  private record(machine: Machine, task: Running, status: TaskStatus): void {
+  /** Records what a poll, issued at `askedAt`, says of a running task. */
+  private record(machine: Machine, task: Running, status: TaskStatus, askedAt: number): void {
     if (status.node) this.store.recordNode(task.id, status.node);
-    if (status.state === "waiting") return;
+    if (status.state === "waiting") {
+      // It counts until the next poll, and as long again for the answer to that.
+      const { slurmPollSeconds, pollIntervalSeconds } = this.options();
+      const until = askedAt + 2 * Math.max(slurmPollSeconds, pollIntervalSeconds) * 1000;
+      return this.store.recordSlurmWait(task.id, { reason: status.reason ?? null, startsAt: status.startsAt ?? null, until });
+    }
+    // Of one that is over only Slurm can tell the start: it may have ended long before this poll.
+    const startedAt = status.state === "running" && status.ranMs != null ? Date.now() - status.ranMs : status.startedAt;
+    if (startedAt != null) this.store.recordSlurmStart(task.id, startedAt);
     if (status.state === "running") {
-      this.store.confirmTaskStart(task.id, status.ranMs ?? 0);
+      this.store.confirmTaskStart(task.id);
       const seen = Math.max(status.peakMemoryMb ?? 0, status.memoryMb ?? 0);
       if (seen > 0) this.store.recordTaskPeak(task.id, seen);
       return;

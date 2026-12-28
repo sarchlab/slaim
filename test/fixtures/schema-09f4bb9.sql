@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS machines (
   name TEXT NOT NULL UNIQUE,
   host TEXT NOT NULL,
   port INTEGER,
-  sshUser TEXT NOT NULL,
+  sshUser TEXT,                             -- null for a partition of a Slurm cluster, where each user has an account of their own
+  slurm TEXT,                               -- JSON (Partition); null for a machine that slaim runs tasks on itself
   workDir TEXT NOT NULL,                    -- relative to the SSH user's home
   labels TEXT NOT NULL DEFAULT '[]',
   capCores REAL, capMemoryMb REAL, capGpus INTEGER,
@@ -29,6 +30,20 @@ CREATE TABLE IF NOT EXISTS machines (
   os TEXT, arch TEXT, cores INTEGER, memoryMb REAL, gpus INTEGER,
   load1 REAL, freeMemoryMb REAL, freeDiskMb REAL, measuredAt INTEGER,
   createdAt INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS slurm_accounts ( -- users' own accounts on Slurm clusters, by the address where they log in
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  address TEXT NOT NULL,                    -- see addressKey
+  username TEXT NOT NULL,
+  account TEXT,                             -- whom Slurm charges; null: as the cluster has it
+  PRIMARY KEY (user, address)
+);
+CREATE TABLE IF NOT EXISTS slurm_access (   -- how the last look at such an account on one of the cluster's partitions ended; none before the first
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  machineId INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  error TEXT,                               -- null: the user's tasks may start there
+  checkedAt INTEGER NOT NULL,
+  PRIMARY KEY (user, machineId)
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,12 +91,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   exitCode INTEGER,
   peakMemoryMb REAL,
   placedAt INTEGER,                -- the dispatcher began to start it
-  startedAt INTEGER,               -- the worker confirmed the start
+  startedAt INTEGER,               -- the worker confirmed the start; on a partition: Slurm started it
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
   failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
-  bookedMemoryMb REAL              -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
+  bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
+  node TEXT                        -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
@@ -116,8 +132,8 @@ CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one 
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
 -- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
-CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'too_large');
-CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason = 'low_memory';
+CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'too_large', 'access_lost');
+CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
 CREATE TABLE IF NOT EXISTS queue_ends (  -- the lowest and highest positions handed out so far in each machine's queue: new ones go beyond, so none is handed out twice
   machine TEXT PRIMARY KEY,
   first INTEGER NOT NULL DEFAULT 1,
@@ -248,5 +264,8 @@ CREATE TABLE IF NOT EXISTS machine_samples ( -- each machine's use at the same t
   scheduledMemoryMb REAL NOT NULL, -- what is booked for them
   load1 REAL,                      -- measured on the whole machine, as is the next one; null: no current measurement
   memoryInUseMb REAL,
+  waitingCores REAL,               -- this and the next two only of a partition: how many of usedCores belong to tasks that waited in Slurm
+  nodes INTEGER,
+  idleNodes INTEGER,
   PRIMARY KEY (at, machineId)
 ) WITHOUT ROWID;

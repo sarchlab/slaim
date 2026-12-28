@@ -282,7 +282,7 @@ describe("a task's history", () => {
     await c.tick();
 
     const history = await get(c, "/api/tasks/1/history");
-    const nothing = { machine: null, runId: null, agentReason: null, bookedMemoryMb: null, memoryMb: null, peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null };
+    const nothing = { machine: null, runId: null, agentReason: null, bookedMemoryMb: null, memoryMb: null, peakMemoryMb: null, freeMemoryMb: null, runningTasks: null, ranMs: null, exitCode: null, node: null, askedMinutes: null, expectedWaitMs: null, waitedMs: null };
     const base = { id: expect.any(Number), taskId: 1, jobId: 1, attempt: 0, at: 1_000_000_000, ...nothing };
     expect(history).toEqual([
       { ...base, state: "queued", reason: "submitted" },
