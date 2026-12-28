@@ -533,6 +533,31 @@ describe("a renewal", () => {
     expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { waiting: 0 } });
     expect(pool.asked("renew")[0].runs).toHaveLength(7201);
   });
+
+  it("calls back only runs that slaim named, and none that came meanwhile", async () => {
+    const { pool, c } = await started();
+    pool.add("sim", work());
+    // The answer to a claim is on its way while a renewal is asked and answered.
+    let arrive: (() => void) | undefined;
+    let renewal: ServerResponse | undefined;
+    pool.instead = (call, res) => {
+      if (call === "renew") return !!(renewal = res);
+      const end = res.end.bind(res);
+      res.end = ((text: string) => ((arrive = () => end(text)), res)) as never;
+    };
+    later(MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(arrive).toBeDefined());
+    later(15 * MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(renewal).toBeDefined());
+    arrive!();
+    await vi.waitFor(async () => expect((await views(c))[0].runs.waiting).toBe(2));
+    expect(pool.asked("renew")).toMatchObject([{ runs: [{ id: pool.runs()[0]!.id }] }]);
+    renewal!.end(JSON.stringify({ gone: [pool.runs()[1]!.id] }));
+    await c.slaim.sources.settled();
+    expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { waiting: 2 } });
+  });
 });
 
 describe("the files of a report", () => {

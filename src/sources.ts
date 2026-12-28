@@ -567,8 +567,10 @@ export class Sources {
     if (runs.length > 0 || source.errors.renew) {
       const { gone } = await this.renewRuns(source, runs);
       store.noteSourceCall(source.id, "renew", null);
-      for (const id of gone) this.fetching.get(source.id)?.delete(id);
-      const lost = new Set(gone);
+      // Not one that a claim brought meanwhile: the source was not asked about that.
+      const sent = new Set(runs.map((r) => r.id));
+      const lost = new Set(gone.filter((id) => sent.has(id)));
+      for (const id of lost) this.fetching.get(source.id)?.delete(id);
       store.transaction(() => {
         for (const run of store.openSourceRuns(source.id)) if (lost.has(run.runId)) this.settle(run);
       });

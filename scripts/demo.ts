@@ -138,6 +138,8 @@ const measure = () => {
 measure();
 const measuring = setInterval(measure, 10_000);
 
+/** What each task leaves: a task source may want it back, as examples/task-source.ts does. */
+const RESULT = { "result.json": '{ "demo": true }\n' };
 // Every few seconds some running tasks end; about one in a hundred fails.
 const FAILURES = ["Segmentation fault (core dumped)", "Error: config configs/mi300x-096.json not found", "Killed"];
 let n = 0;
@@ -147,7 +149,7 @@ const churn = setInterval(() => {
   const hurry = new Set(ofSources.flatMap((j) => j.pendingOn.map((p) => p.machine)));
   for (const job of ofSources) {
     for (const t of slaim.store.listTasks({ jobId: job.id, state: "running", limit: -1 })) {
-      if (Math.random() < 0.1 && executor.task(runDir(job, t))) executor.finish(runDir(job, t), 0, 20 + Math.random() * 30, { "result.json": '{ "demo": true }\n' });
+      if (Math.random() < 0.1 && executor.task(runDir(job, t))) executor.finish(runDir(job, t), 0, 20 + Math.random() * 30, RESULT);
     }
   }
   for (const [name, worker] of executor.workers) {
@@ -156,7 +158,7 @@ const churn = setInterval(() => {
       if (task.status.state !== "running" || Math.random() > (hurry.has(name) ? 0.02 : 0.00015)) continue; // the second is about the rate the seed finishes tasks at
       const failed = Math.random() < 0.01;
       const stderr = failed ? `${FAILURES[n++ % FAILURES.length]}\n` : "";
-      executor.finish(dir, failed ? (stderr.startsWith("Seg") ? 139 : 1) : 0, 800 + Math.random() * 1500, { stderr });
+      executor.finish(dir, failed ? (stderr.startsWith("Seg") ? 139 : 1) : 0, 800 + Math.random() * 1500, { stderr, ...RESULT });
     }
   }
 }, 3000);
