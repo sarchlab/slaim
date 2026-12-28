@@ -12,15 +12,18 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import type { LanguageModel } from "ai";
 import { z } from "zod";
+import { targetOf } from "./accounts.ts";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
-import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, contentHash, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
-import { targetOf, type Dispatcher } from "./dispatcher.ts";
-import type { Executor } from "./executor/types.ts";
+import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Store, type User } from "./db.ts";
+import type { Dispatcher } from "./dispatcher.ts";
+import { addressKey, type Executor, type Target } from "./executor/types.ts";
 import { inputDir as inputDirOf, isRelativePath } from "./inputs.ts";
 import { instructions } from "./instructions.ts";
 import { HOST_KEY, JoinRequests, fingerprint as hostKeyFingerprint, joinScript, type JoinRequest, type JoinRequestView } from "./join.ts";
+import type { UserKeys } from "./keys.ts";
 import type { Monitor } from "./monitor.ts";
+import type { Partitions } from "./partitions.ts";
 import { SignInError, type Along, type ChatGPT, type ChatGPTAccountView } from "./policy/chatgpt.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
 import { cancelJob, emitRequeued } from "./policy/events.ts";
@@ -28,7 +31,7 @@ import { testModel } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
 import { fingerprint } from "./scheduler.ts";
 import { auditChanges, isSection, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
-import { clusterSummary, machineViews } from "./views.ts";
+import { clusterSummary, machineViews, type SlurmView } from "./views.ts";
 
 export interface ApiContext {
   config: Config;
@@ -38,7 +41,11 @@ export interface ApiContext {
   chatgpt: ChatGPT;
   auth: Auth;
   executor: Executor;
+  /** How a machine is reached for a user (see `targetFor`). */
+  target: (machine: Machine, user: string) => Target;
+  userKeys: UserKeys;
   dispatcher: Dispatcher;
+  partitions: Partitions;
   monitor: Monitor;
   policy: PolicyEngine;
   /** The model for these settings. With `evenAtRest` a ChatGPT subscription is used also while it is left alone. */
@@ -180,6 +187,16 @@ function newTasks(tasks: z.infer<typeof taskSchema>[], job: Pick<Job, "defaultRe
   });
 }
 
+/** Shell text, on one line. */
+const shellLine = z.string().trim().min(1).regex(/^[^\r\n]*$/, "must be a single line");
+
+/** An IPv6 address stands in brackets. */
+const JUMP_HOST = /^(?:([\w.][\w.-]*)@)?(?:([\w.][\w.-]*)|\[([\w.:]+)\])(?::(\d{1,5}))?$/;
+const jumpHostSchema = z.string().regex(JUMP_HOST, "not of the form [user@]host[:port]").transform((text) => {
+  const [, user, host, ipv6, port] = JUMP_HOST.exec(text)!;
+  return { user, host: (host ?? ipv6)!, port: port ? Number(port) : null };
+});
+
 const machineSchema = z.strictObject({
   // Names stand in addresses, where "." and ".." mean something else. Neither a name, which is the default
   // host, nor a host starts with "-": ssh would take it for an option.
@@ -192,7 +209,28 @@ const machineSchema = z.strictObject({
   capCores: z.number().positive().optional(),
   capMemoryMb: z.number().positive().optional(),
   capGpus: z.number().int().min(0).optional(),
+  /** The machine is this partition of the Slurm cluster whose login node is at the address. */
+  slurm: z
+    .strictObject({
+      partition: z.string().regex(/^[\w.-]+$/, "not a partition's name"),
+      /** Of the head itself, for a login node that it reaches only through another machine; the account is by default as on other machines. */
+      jumpHost: jumpHostSchema.optional(),
+      setup: shellLine.optional(),
+      sbatchArgs: shellLine.optional(),
+    })
+    .optional(),
+}).superRefine((m, ctx) => {
+  if (!m.slurm) return;
+  const wrong = (field: string, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
+  if (m.sshUser !== undefined) wrong("sshUser", "a partition has none: each user connects an account of their own");
+  if (m.capCores === undefined) wrong("capCores", "is needed for a partition: how many cores slaim may take there, over all users");
+  else if (!Number.isInteger(m.capCores)) wrong("capCores", "is a whole number for a partition: Slurm gives out whole cores only");
+  if (m.capGpus !== undefined) wrong("capGpus", "slaim does not use the GPUs of partitions");
 });
+
+/** What a user enters goes to ssh and to Slurm, which would take a word that starts with "-" for an option. */
+const clusterName = z.string().regex(/^[\w.][\w.-]*$/, 'only letters, digits, ".", "_" and "-", which it may not start with');
+const slurmAccountSchema = z.strictObject({ username: clusterName, account: clusterName.nullable().default(null) });
 
 const paramsSchema = z.strictObject({
   memoryReserve: z.number().min(0).max(0.9).optional(),
@@ -314,11 +352,19 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   /** A machine to register, with the SSH defaults of the moment for what is not given. */
   const newMachine = (m: z.infer<typeof machineSchema>): Parameters<Store["addMachine"]>[0] => {
     const defaults = settings.get("ssh");
+    const jumpHost = m.slurm?.jumpHost;
     return {
       name: m.name,
       host: m.host ?? m.name,
       port: m.port ?? null,
-      sshUser: m.sshUser ?? defaults.user,
+      sshUser: m.slurm ? null : (m.sshUser ?? defaults.user),
+      slurm: m.slurm ? {
+        partition: m.slurm.partition,
+        jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null,
+        setup: m.slurm.setup ?? null,
+        sbatchArgs: m.slurm.sbatchArgs ?? null,
+        size: null,
+      } : null,
       workDir: m.workDir ?? defaults.workDir,
       labels: m.labels,
       capCores: m.capCores ?? null,
@@ -427,10 +473,14 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   // ---- jobs and tasks
 
+  /** Whether it is the job's owner who asks, or an admin. */
+  const isOwner = (c: Context<Env>, job: Job): boolean => {
+    const user = c.get("user");
+    return userKey(job.user) === userKey(user.login) || user.isAdmin;
+  };
   /** Only a job's owner and admins may change it or its tasks. */
   const requireOwner = (c: Context<Env>, job: Job) => {
-    const user = c.get("user");
-    if (userKey(job.user) !== userKey(user.login) && !user.isAdmin) throw new HTTPException(403, { message: "not your job" });
+    if (!isOwner(c, job)) throw new HTTPException(403, { message: "not your job" });
   };
   const ownJob = (c: Context<Env>) => {
     const job = store.getJob(id(c));
@@ -613,36 +663,122 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   });
 
   /** Where a task's files are. Outputs stay on the worker; the head only passes them through. */
-  const taskLocation = (c: Context) => {
+  const taskLocation = (c: Context<Env>) => {
     const task = store.getTask(id(c));
     if (!task) throw new HTTPException(404, { message: "no such task" });
     // A pending task's machine is the one in whose queue it waits.
     const machine = task.machine && task.state !== "pending" ? store.getMachine(task.machine) : undefined;
     if (!machine) throw new HTTPException(404, { message: "the task has no files: it has not started, or its machine was removed" });
-    return { target: targetOf(machine), dir: runDir(store.getJob(task.jobId)!, task) };
+    const job = store.getJob(task.jobId)!;
+    // What goes wrong with a user's own account on a cluster is for them and the admins to know.
+    const tellsWhy = !machine.slurm || isOwner(c, job);
+    if (machine.slurm && !store.getSlurmAccount(job.user, addressKey(machine))) {
+      throw new HTTPException(404, { message: "the task's files are in an account on the cluster that its owner has disconnected from slaim" });
+    }
+    return { target: ctx.target(machine, job.user), dir: runDir(job, task), tellsWhy };
   };
-  const reach = async <T>(what: Promise<T>): Promise<T> =>
+  const reach = async <T>(what: Promise<T>, tellsWhy: boolean): Promise<T> =>
     what.catch((e) => {
-      throw new HTTPException(502, { message: `cannot read from the worker: ${(e as Error).message}` });
+      throw new HTTPException(502, { message: `cannot read from the worker${tellsWhy ? `: ${(e as Error).message}` : ""}` });
     });
 
   app.get("/api/tasks/:id/files", async (c) => {
-    const { target, dir } = taskLocation(c);
-    const files = await reach(executor.listFiles(target, dir));
+    const { target, dir, tellsWhy } = taskLocation(c);
+    const files = await reach(executor.listFiles(target, dir), tellsWhy);
     if (!files) throw new HTTPException(404, { message: "the task's directory does not exist on its worker" });
     return c.json(files);
   });
   app.get("/api/tasks/:id/files/*", async (c) => {
-    const { target, dir } = taskLocation(c);
-    const stream = await reach(executor.readFile(target, dir, relativePath(c, "/files/")));
+    const { target, dir, tellsWhy } = taskLocation(c);
+    const stream = await reach(executor.readFile(target, dir, relativePath(c, "/files/")), tellsWhy);
     if (!stream) throw new HTTPException(404, { message: "no such file" });
     return download(stream);
   });
   app.get("/api/tasks/:id/archive", async (c) => {
-    const { target, dir } = taskLocation(c);
-    const stream = await reach(executor.archive(target, dir));
+    const { target, dir, tellsWhy } = taskLocation(c);
+    const stream = await reach(executor.archive(target, dir), tellsWhy);
     if (!stream) throw new HTTPException(404, { message: "the task's directory does not exist on its worker" });
     return download(stream, "application/gzip");
+  });
+
+  // ---- users' own accounts on Slurm clusters: each user sees and changes theirs only
+
+  const slurmView = (login: string): SlurmView => {
+    const accounts = new Map(store.slurmAccounts(login).map((a) => [a.address, a]));
+    // Also those with an account at which no partition is left, so that it can be removed.
+    const addresses = new Set([...store.partitionsAt().map(addressKey), ...accounts.keys()]);
+    return {
+      publicKey: ctx.userKeys.publicKey(login),
+      clusters: [...addresses].sort().map((address) => {
+        const { username = null, account = null } = accounts.get(address) ?? {};
+        const partitions = store.partitionsAt(address).map((m) => {
+          const { error, checkedAt } = store.slurmAccess(m).find((a) => userKey(a.user) === userKey(login)) ?? { error: null, checkedAt: null };
+          return { machine: m.name, partition: m.slurm.partition, works: accessWorks({ error, checkedAt }), error, checkedAt };
+        });
+        return { address, username, account, partitions };
+      }),
+    };
+  };
+  /**
+   * An account cannot be changed or removed while tasks of its user run there,
+   * which could then be neither polled nor killed. `?force=true` gives up only
+   * the kills that are left to do, for a cluster that is gone for good. It does
+   * so at all of the addresses, so the refusal names each.
+   */
+  const requireUnused = (c: Context, login: string, addresses: string[], mayForce = true) => {
+    /** How many there are at which address, e.g. "2 at login:22, 1 at gate:22"; empty if there are none. */
+    const places = (count: (m: Machine) => number) =>
+      addresses
+        .map((address) => ({ address, n: store.partitionsAt(address).reduce((n, m) => n + count(m), 0) }))
+        .filter(({ n }) => n > 0)
+        .map(({ address, n }) => `${n} at ${address}`)
+        .join(", ");
+    const running = places((m) => store.runningTasks(m.name).filter((t) => userKey(t.job.user) === userKey(login)).length);
+    if (running) throw new HTTPException(409, { message: `tasks of ${login} are still running, or wait in Slurm: ${running}. Cancel them or wait until they are over.` });
+    const unfinished = places((m) => dispatcher.startingOn(m.name, login) + store.pendingKills(m.name).filter((dir) => ownerOf(dir) === userKey(login)).length);
+    if (unfinished && !(mayForce && c.req.query("force") === "true")) {
+      throw new HTTPException(409, {
+        message: `cancelled or lost tasks of ${login} may still be running: ${unfinished}. slaim cancels them when it next gets there. Wait${mayForce ? ", or use ?force=true if all that is named here is gone for good" : ""}.`,
+      });
+    }
+  };
+  const ownAccount = (c: Context<Env>) => {
+    const account = store.getSlurmAccount(c.get("user").login, c.req.param("address") ?? "");
+    if (!account) throw new HTTPException(404, { message: "you have connected no account at this address" });
+    return account;
+  };
+  const checkAccount = async (login: string, address: string) => {
+    await ctx.partitions.checkAccount(login, address);
+    machinesChanged();
+  };
+
+  app.get("/api/slurm", (c) => c.json(slurmView(c.get("user").login)));
+  /** Connects the user's own account at a cluster's address, or changes it, and checks it: the answer tells on which partitions it works. The user's key is made with their first. */
+  app.put("/api/slurm/:address", async (c) => {
+    const { login } = c.get("user");
+    const address = c.req.param("address");
+    const wanted = parse(slurmAccountSchema, await json(c));
+    if (store.partitionsAt(address).length === 0) throw new HTTPException(404, { message: "no Slurm partition is registered at this address" });
+    ctx.userKeys.ensure(login);
+    const before = store.getSlurmAccount(login, address);
+    if (before?.username !== wanted.username || before.account !== wanted.account) {
+      if (before) requireUnused(c, login, [address], false);
+      store.saveSlurmAccount({ user: login, address, ...wanted });
+    }
+    await checkAccount(login, address);
+    return c.json(slurmView(login));
+  });
+  app.post("/api/slurm/:address/check", async (c) => {
+    const { user, address } = ownAccount(c);
+    await checkAccount(user, address);
+    return c.json(slurmView(user));
+  });
+  app.delete("/api/slurm/:address", (c) => {
+    const { user, address } = ownAccount(c);
+    requireUnused(c, user, [address]);
+    store.deleteSlurmAccount(user, address);
+    dispatcher.schedule(); // their pending tasks leave the partitions' queues
+    return c.json(slurmView(user));
   });
 
   // ---- cluster state for the dashboard
@@ -987,7 +1123,10 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const user = store.getUser(c.req.param("login"));
     if (!user) throw new HTTPException(404, { message: "no such user" });
     if (user.login === actingAdmin(c).login) throw new HTTPException(409, { message: "you cannot remove yourself; another admin can" });
-    store.deleteUser(user.login);
+    requireUnused(c, user.login, store.slurmAccounts(user.login).map((a) => a.address));
+    store.deleteUser(user.login); // with their accounts on clusters
+    ctx.userKeys.delete(user.login);
+    dispatcher.schedule();
     return c.json({ ok: true });
   });
 
@@ -1007,24 +1146,24 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (!r) throw new HTTPException(404, { message: "this link is unknown or has expired" });
     return r;
   };
-  const addressOf = ({ host, port }: Pick<Machine, "host" | "port">) => `${host.toLowerCase()}:${port ?? 22}`;
   /** Where approving a request leads as things are now: to a new machine, to the one of this name and address, or nowhere because of a conflict. */
   const placeOf = (r: JoinRequest) => {
     const named = store.getMachine(r.name);
-    // By hand, several machines can be registered at one address.
-    const other = store.listMachines().find((m) => m.name !== r.name && addressOf(m) === addressOf(r));
+    // By hand, several machines can be registered at one address, and any number of partitions at that of their cluster's login node.
+    const other = store.listMachines().find((m) => m.name !== r.name && !m.slurm && addressKey(m) === addressKey(r));
     let conflict: string | null = null;
-    if (named && addressOf(named) !== addressOf(r)) {
-      conflict = `Another machine named ${r.name} is registered, at ${addressOf(named)}. Remove that one first, or run the join command with another name: sudo sh -s -- --name NAME`;
+    if (named && (named.slurm || addressKey(named) !== addressKey(r))) {
+      conflict = `Another machine named ${r.name} is registered, at ${addressKey(named)}. Remove that one first, or run the join command with another name: sudo sh -s -- --name NAME`;
     } else if (other) {
-      conflict = `The machine at ${addressOf(r)} is registered already, as ${other.name}. To let it join as ${r.name}, remove ${other.name} first.`;
+      conflict = `The machine at ${addressKey(r)} is registered already, as ${other.name}. To let it join as ${r.name}, remove ${other.name} first.`;
     }
-    const machine = named ?? newMachine({ name: r.name, host: r.host, port: r.port, labels: [] });
+    // Of a partition that has the name no account is known; the conflict is all that matters then.
+    const machine = named && !named.slurm ? named : newMachine({ name: r.name, host: r.host, port: r.port, labels: [] });
     return { registered: named?.id, target: targetOf(machine), conflict, machine };
   };
   const joinView = (r: JoinRequest): JoinRequestView => {
     const { registered, conflict } = placeOf(r);
-    return { name: r.name, address: addressOf(r), fingerprint: hostKeyFingerprint(r.hostKey), state: r.state, outcome: r.outcome, reason: r.reason, registered: registered !== undefined, conflict };
+    return { name: r.name, address: addressKey(r), fingerprint: hostKeyFingerprint(r.hostKey), state: r.state, outcome: r.outcome, reason: r.reason, registered: registered !== undefined, conflict };
   };
   /** Only a request that nobody has answered yet can be answered. */
   const unanswered = (c: Context) => {
@@ -1061,14 +1200,14 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       }
       const { machine: _, ...now } = placeOf(r);
       if (!isDeepStrictEqual(now, place)) {
-        throw new HTTPException(409, { message: `what is registered as ${r.name} or at ${addressOf(r)} was changed meanwhile: look at the request again` });
+        throw new HTTPException(409, { message: `what is registered as ${r.name} or at ${addressKey(r)} was changed meanwhile: look at the request again` });
       }
       store.transaction(() => {
         const key = hostKeyFingerprint(r.hostKey);
         const user = c.get("user").login;
         if (place.registered === undefined) {
           store.addMachine(m);
-          store.addAudit(user, `machines.${r.name}`, "(not registered)", `${addressOf(r)}, host key ${key}`);
+          store.addAudit(user, `machines.${r.name}`, "(not registered)", `${addressKey(r)}, host key ${key}`);
         } else {
           store.addAudit(user, `machines.${r.name}.hostKey`, "(replaced)", key);
         }
@@ -1096,12 +1235,25 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (!probed) throw new HTTPException(409, { message: `machine ${m.name} was removed or changed while it was being probed` });
     return probed;
   };
-  /** Registers a machine and probes it; it is ready if the probe succeeds, else `error` says why not. */
+  /**
+   * Registers a machine and probes it; it is ready if the probe succeeds, else
+   * `error` says why not. A partition of a Slurm cluster is probed through the
+   * accounts that users have there: without any it waits for one. As these are
+   * kept by its address, that must lead to one cluster only: whichever way it
+   * is reached for one partition, it is for all.
+   */
   app.post("/api/admin/machines", async (c) => {
-    const m = parse(machineSchema, await json(c));
+    const m = newMachine(parse(machineSchema, await json(c)));
     if (store.getMachine(m.name)) throw new HTTPException(409, { message: `machine ${m.name} exists` });
-    store.addMachine(newMachine(m));
-    const probed = await probe(store.getMachine(m.name)!);
+    const other = m.slurm && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
+    if (other) {
+      const { jumpHost } = other.slurm;
+      throw new HTTPException(409, { message: `for ${other.name}, slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });
+    }
+    store.addMachine(m);
+    const added = store.getMachine(m.name)!; // another one may have the name by the time the accounts are checked
+    if (m.slurm) await ctx.partitions.checkAll(added);
+    const probed = await probe(added);
     machinesChanged();
     return c.json(machineView(probed), 201);
   });
@@ -1147,6 +1299,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const changes = parse(z.strictObject({ sshUser: sshUserSchema.optional(), workDir: workDirSchema.optional() }), await json(c));
     // From here to the end of the transaction nothing waits: the machine is read, checked and changed in one step.
     const m = machine(c);
+    if (m.slurm) throw new HTTPException(409, { message: `${m.name} is a partition of a Slurm cluster, which slaim reaches with its users' own accounts. To change what it is, remove it and add it again.` });
     const busy = store.runningTasks(m.name).length + dispatcher.startingOn(m.name) + store.pendingKills(m.name).length;
     if (busy > 0) {
       throw new HTTPException(409, {
@@ -1190,6 +1343,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     });
     return c.json({ ok: true });
   });
+
+  /** Whose accounts slaim can use on a partition, and what is wrong with the others. */
+  app.get("/api/admin/machines/:name/accounts", (c) => c.json(store.slurmAccess(machine(c))));
 
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

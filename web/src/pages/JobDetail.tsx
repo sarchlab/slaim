@@ -5,7 +5,7 @@ import { api, withQuery } from "../api/client.ts";
 import { POLL, useAction, useApiQuery, usePagedQuery } from "../api/hooks.ts";
 import type { AgentChange, AgentRun, AgentStatus, FailureGroup, FileEntry, Job, JobProgress, Task, TaskState, User } from "../api/types.ts";
 import { Failing, runPath, RunState } from "../components/agent.tsx";
-import { Notice, QueryError, Section, StateChip } from "../components/bits.tsx";
+import { Notice, QueryError, Section, StateChip, TaskChip } from "../components/bits.tsx";
 import { FinishedBars } from "../components/charts.tsx";
 import { CancelTask } from "../components/CancelTask.tsx";
 import { Conversation } from "../components/Conversation.tsx";
@@ -141,7 +141,7 @@ function Tasks({ job, p, groups, mayChange }: { job: Job; p: Params; groups: Fai
         columns={[
           { header: "Task", title: true, nowrap: true, cell: (t) => <Anchor component="button" type="button" fz="sm" onClick={() => p.set({ task: String(t.id) })}>{t.id}</Anchor> },
           { header: "Command", ellipsis: "38%", cell: (t) => <span className="mono" title={t.command}>{t.command}</span> },
-          { header: "State", nowrap: true, cell: (t) => <StateChip state={t.state} label={t.state === "pending" ? `pending on ${t.machine}` : t.state} /> },
+          { header: "State", nowrap: true, cell: (t) => <TaskChip task={t} /> },
           { header: "Machine", nowrap: true, cell: (t) => t.state !== "pending" && t.machine },
           { header: "Exit", align: "right", cell: (t) => t.exitCode !== null && <span className={t.exitCode ? "fail-text" : undefined}>{t.exitCode}</span> },
           { header: "Peak mem", align: "right", nowrap: true, cell: (t) => t.peakMemoryMb != null && size(t.peakMemoryMb) },
@@ -195,7 +195,7 @@ function WhereItRuns({ progress, p }: { progress: JobProgress; p: Params }) {
   return (
     <section className="section">
       <h2>Where it runs</h2>
-      <p className="sub">{plural(running, "running task")} on {plural(all, "machine")}.</p>
+      <p className="sub">{plural(running, "running task")} on {plural(all, "machine")}{progress.waitingInSlurm > 0 && `, ${count(progress.waitingInSlurm)} of them waiting in Slurm`}.</p>
       <DataTable
         rows={rows}
         rowKey={(m) => m.machine}
@@ -389,7 +389,7 @@ export function JobDetail({ id, me }: { id: string; me: User }) {
 
       <div className="counts">
         <div><b>{count(c.succeeded ?? 0)}</b><span>succeeded</span></div>
-        <div><b>{count(c.running ?? 0)}</b><span>running</span></div>
+        <div><b>{count(c.running ?? 0)}</b><span>running{j.waitingInSlurm > 0 && `, ${count(j.waitingInSlurm)} of them waiting in Slurm`}</span></div>
         <div><b>{count(c.pending ?? 0)}</b><span>pending</span></div>
         <div><b>{count(c.queued ?? 0)}</b><span>{j.held ? "held" : "queued"}</span></div>
         <div><b className={c.failed ? "fail-text" : undefined}>{count(c.failed ?? 0)}</b><span>failed</span></div>

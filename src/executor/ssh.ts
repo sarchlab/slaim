@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
-import type { CachedFile, Executor, OutputFile, PollResult, ProbeResult, Target, TaskSpec } from "./types.ts";
+import * as slurm from "./slurm.ts";
+import { addressKey, isRefused, type CachedFile, type Executor, type Login, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -17,6 +18,8 @@ export interface SshOptions {
   extraArgs?: () => string[];
   /** Kills a command that takes longer, and the transfer of an input file that moves nothing for as long. */
   timeoutMs?: number;
+  /** How long a job of Slurm may be over before it is given up for having left no exit code, which shared storage may show late. */
+  slurmGraceSeconds?: number;
 }
 
 /**
@@ -28,7 +31,13 @@ const MAX_SESSIONS = { control: 4, stream: 3 };
 type SessionKind = keyof typeof MAX_SESSIONS;
 
 /** `newHostKey`: a file with the only host key to accept on a connection made for this command alone. */
-type Connection = Target & { newHostKey?: string };
+type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: string };
+
+/** ssh failed, not what it was to run: that may have been done all the same, or be done yet. */
+class NoAnswer extends Error {}
+
+/** A script about the cache of input files, which on a Slurm cluster is among what others are to be kept from. */
+const inCache = ({ slurm: partition, workDir }: Target, script: string) => (partition ? `${slurm.ownDirectories(workDir)} || exit 1; ${script}` : script);
 
 interface ScriptResult {
   code: number;
@@ -56,7 +65,7 @@ export class SshExecutor implements Executor {
     mkdirSync(this.controlDir, { recursive: true, mode: 0o700 });
   }
 
-  private hostKeyFile = ({ host, port }: Pick<Target, "host" | "port">): string => join(this.options.hostKeysDir, `${host.toLowerCase()}:${port ?? 22}`);
+  private hostKeyFile = (address: Pick<Target, "host" | "port">): string => join(this.options.hostKeysDir, addressKey(address));
 
   /** Writes a host key to a file that is not in use for any address yet. */
   private newHostKeyFile(hostKey: string): string {
@@ -72,12 +81,10 @@ export class SshExecutor implements Executor {
   }
 
   /**
-   * For a target with a host key on record: the options with which ssh
-   * accepts that one alone, and the socket of the connection to share. Only
-   * commands with the same key on record share one, as an open connection
-   * has not been checked against another. Null for a target without a key.
+   * For a target with a host key on record: that key, and the options with
+   * which ssh accepts it alone. Null for a target without one.
    */
-  private pin(target: Connection): { checks: string[]; socket: string } | null {
+  private pin(target: Connection): { checks: string[]; known: Buffer } | null {
     const file = target.newHostKey ?? this.hostKeyFile(target);
     let known;
     try {
@@ -97,17 +104,63 @@ export class SshExecutor implements Executor {
         "-o", "VerifyHostKeyDNS=no",
         // Not KnownHostsCommand: ssh before 8.5 does not know it, and refuses to run.
       ],
-      socket: target.newHostKey ? "none" : `${this.controlDir}/%C-${createHash("sha256").update(known).digest("hex").slice(0, 12)}`,
+      known,
     };
   }
 
   /**
-   * The command line that runs `command` on the target, by default a POSIX
-   * shell that reads its script from stdin. sshd gives it to the account's
-   * login shell.
+   * The socket of the connection to share, if it is not the usual one, whose
+   * name tells the host, the port and the account (`%C`). An open connection
+   * was not checked against another host key, and not opened with another key:
+   * only commands with the same ones may share it. Else a user who names
+   * somebody else's account would get in without their own key ever being tried.
+   * And from another jump host the same address may lead to another machine.
    */
-  protected argv(target: Connection, sshArgs: string[] = [], command = "sh"): string[] {
+  private socket(target: Connection, known: Buffer | undefined): string | null {
+    if (target.newHostKey) return "none";
+    const keys = [...(known ? [known] : []), ...(target.keyPath ? [readFileSync(target.keyPath)] : [])];
+    if (keys.length === 0) return null;
+    const hash = createHash("sha256");
+    for (const key of keys) hash.update(key);
+    if (target.jumpHost) hash.update(`${target.jumpHost.user}@${addressKey(target.jumpHost)}`);
+    return `${this.controlDir}/%C-${hash.digest("hex").slice(0, 12)}`;
+  }
+
+  /**
+   * The options with which ssh logs in. Into a user's own account it may offer
+   * nothing but their key: that the key opens the account is what tells that it
+   * is theirs. The head account's ~/.ssh/config and the admins' extra arguments
+   * may name other keys, so neither is used then.
+   */
+  private identity(target: Connection): string[] {
+    if (target.keyPath === undefined) return ["-i", this.options.keyPath, ...(this.options.extraArgs?.() ?? [])];
+    return [
+      "-F", "/dev/null", "-i", target.keyPath, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+      ...(target.jumpHost ? ["-o", `ProxyCommand=${this.through(target.jumpHost)}`] : []),
+    ];
+  }
+
+  /**
+   * The command with which ssh gets through a jump host: another ssh, which
+   * logs in there as on any machine that the head reaches with its own key, and
+   * passes on what the first one says to the machine behind. So neither of the
+   * two hosts is offered the key that is for the other. ssh's own `-J` would log
+   * in to the jump host without the head's key, and without looking at the host key on record.
+   */
+  private through(jumpHost: Login): string {
+    // A shell reads it, after ssh has put in the address for %h and %p, and one % for two.
+    const [ssh, ...args] = this.argv(jumpHost, [], null).map((arg) => scripts.sq(arg).replaceAll("%", "%%"));
+    return [ssh, "-W", "'[%h]:%p'", ...args].join(" ");
+  }
+
+  /**
+   * The command line that runs `command` on the target, by default a POSIX
+   * shell that reads its script from stdin; null for none. sshd gives it to the
+   * account's login shell.
+   */
+  protected argv(target: Connection, sshArgs: string[] = [], command: string | null = "sh"): string[] {
     const pin = this.pin(target);
+    const socket = this.socket(target, pin?.known);
     return [
       "ssh",
       "-o", "BatchMode=yes",
@@ -119,15 +172,14 @@ export class SshExecutor implements Executor {
       "-o", `ControlPath=${this.controlDir}/%C`,
       "-o", "ControlPersist=120",
       ...(pin?.checks ?? ["-o", "StrictHostKeyChecking=accept-new"]),
-      "-i", this.options.keyPath,
       ...(target.port ? ["-p", String(target.port)] : []),
-      ...(this.options.extraArgs?.() ?? []),
+      ...this.identity(target),
       // Of an option given with -o the first counts, so the checks stand before the admins' arguments. Of -S the last does.
-      ...(pin ? ["-S", pin.socket] : []),
+      ...(socket ? ["-S", socket] : []),
       ...sshArgs,
       "-l", target.user,
       target.host,
-      command,
+      ...(command === null ? [] : [command]),
     ];
   }
 
@@ -137,7 +189,7 @@ export class SshExecutor implements Executor {
 
   /** Waits for a free session of this kind on the host; the result gives it back. */
   private async acquire(target: Connection, kind: SessionKind): Promise<() => void> {
-    const key = `${kind} ${target.user}@${target.host}:${target.port}`;
+    const key = `${kind} ${target.user}@${target.host}:${target.port} ${target.keyPath}`;
     let s = this.sessions.get(key);
     if (!s) this.sessions.set(key, (s = { active: 0, waiting: [] }));
     const slot = s;
@@ -153,10 +205,14 @@ export class SshExecutor implements Executor {
   private spawnCommand(target: Connection, remoteCommand?: string, signal?: AbortSignal): ChildProcess {
     const [command, ...args] = this.argv(target, [], remoteCommand);
     if (!target.newHostKey) { // else nothing is left open
-      const close = this.argv(target, ["-O", "exit"]);
-      this.closing.set(close.join(" "), close);
+      for (const opened of target.jumpHost ? [target, target.jumpHost] : [target]) {
+        const close = this.argv(opened, ["-O", "exit"]);
+        this.closing.set(close.join(" "), close);
+      }
     }
-    const child = spawn(command!, args, { stdio: ["pipe", "pipe", "pipe"], signal });
+    // ssh runs the command that goes through a jump host in this shell. That of the head's account may be one that lets nobody in.
+    const env = target.jumpHost ? { ...process.env, SHELL: "/bin/sh" } : process.env;
+    const child = spawn(command!, args, { stdio: ["pipe", "pipe", "pipe"], signal, env });
     child.stdin!.on("error", () => {}); // the exit status reports a dead connection
     return child;
   }
@@ -178,28 +234,46 @@ export class SshExecutor implements Executor {
     const release = await this.acquire(target, "control");
     try {
       if (!stillWanted()) return null;
-      return await new Promise((resolve, reject) => {
-        const child = this.spawnShell(target, script);
-        let stdout = "";
-        let stderr = "";
-        child.stdout!.on("data", (d) => (stdout += d));
-        child.stderr!.on("data", (d) => (stderr += d));
-        const timer = setTimeout(() => child.kill("SIGKILL"), this.timeoutMs);
-        child.on("error", reject);
-        child.on("close", (code) => {
-          clearTimeout(timer);
-          if (code === null) reject(new Error(`ssh to ${target.host} timed out`));
-          else resolve({ code, stdout, stderr });
-        });
-      });
+      return await this.outcome(target, this.spawnShell(target, script));
     } finally {
       release();
     }
   }
 
-  private ok(target: Target, r: ScriptResult): string {
-    if (r.code !== 0) throw new Error(`command on ${target.host} failed (exit ${r.code}): ${r.stderr.trim()}`);
-    return r.stdout;
+  private outcome(target: Login, child: ChildProcess): Promise<ScriptResult> {
+    return new Promise((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.on("data", (d) => (stdout += d));
+      child.stderr!.on("data", (d) => (stderr += d));
+      const timer = setTimeout(() => child.kill("SIGKILL"), this.timeoutMs);
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === null) reject(new NoAnswer(`ssh to ${target.host} timed out`));
+        else resolve({ code, stdout, stderr });
+      });
+    });
+  }
+
+  private async ok(target: Connection, r: ScriptResult): Promise<string> {
+    if (r.code === 0) return r.stdout;
+    const said = `${r.code === slurm.SETUP_FAILED ? "the setup line failed; it must end with status 0\n" : ""}${r.stderr}`.trim();
+    const answered = r.code !== slurm.NO_ANSWER || isRefused(target, said);
+    if (!answered && target.jumpHost) await this.requireWay(target, target.jumpHost);
+    throw new (answered ? Error : NoAnswer)(`command on ${target.host} failed (exit ${r.code}): ${said}`);
+  }
+
+  /**
+   * Throws if there is no way through the jump host now, saying why: whoever
+   * looks after the account behind it would search for the fault there. ssh
+   * does not tell, as it drops what the command says that leads there. So this
+   * goes to the machine's port once more, by the same way alone, and no further.
+   */
+  private async requireWay(target: Login, jumpHost: Login): Promise<void> {
+    const [command, ...args] = this.argv(jumpHost, ["-W", `[${target.host}]:${target.port ?? 22}`], null);
+    const { code, stderr } = await this.outcome(jumpHost, spawn(command!, args, { stdio: ["ignore", "pipe", "pipe"] }));
+    if (code !== 0) throw new NoAnswer(`the head does not get through the jump host ${jumpHost.host} to ${target.host}, which is no fault of the account there: ${stderr.trim()}`);
   }
 
   private async runOk(target: Connection, script: string): Promise<string> {
@@ -244,6 +318,8 @@ export class SshExecutor implements Executor {
   }
 
   async probe(target: Target, hostKey?: string): Promise<ProbeResult> {
+    const { workDir, slurm: partition } = target;
+    if (partition) return slurm.parseProbe(await this.runOk(target, slurm.probeScript(workDir, partition)), partition.partition);
     const newHostKey = hostKey && this.newHostKeyFile(hostKey);
     try {
       return scripts.parseProbe(await this.runOk({ ...target, newHostKey }, scripts.probeScript(target.workDir)));
@@ -252,17 +328,27 @@ export class SshExecutor implements Executor {
     }
   }
 
+  async checkAccess(target: Target): Promise<void> {
+    await this.runOk(target, slurm.checkScript(target.workDir, target.slurm!));
+  }
+
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
-    const r = await this.run(target, scripts.startScript(target.workDir, spec), stillWanted);
-    if (r === null) return false;
-    this.ok(target, r);
+    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
+    try {
+      const r = await this.run(target, script, stillWanted);
+      if (r === null) return false;
+      await this.ok(target, r);
+    } catch (e) {
+      if (!target.slurm || !(e instanceof NoAnswer)) throw e;
+      console.error(`${target.host}: whether Slurm has ${spec.runDir} is for the polls to find out: ${e.message}`);
+    }
     return true;
   }
 
   async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
-    const r = await this.run(target, scripts.missingInputsScript(target.workDir, files), () => !signal.aborted);
+    const r = await this.run(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), () => !signal.aborted);
     if (r === null) throw signal.reason;
-    return this.ok(target, r).split("\n").filter(Boolean);
+    return (await this.ok(target, r)).split("\n").filter(Boolean);
   }
 
   async putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {
@@ -270,7 +356,7 @@ export class SshExecutor implements Executor {
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
-      const child = this.spawnCommand(target, `sh -c ${scripts.sq(scripts.putInputScript(target.workDir, file))}`, signal);
+      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file)))}`, signal);
       let stderr = "";
       child.stdout!.resume();
       child.stderr!.on("data", (d) => (stderr += d));
@@ -307,6 +393,7 @@ export class SshExecutor implements Executor {
   }
 
   async poll(target: Target, watch: string[], kill: string[]): Promise<PollResult> {
+    if (target.slurm) return slurm.parsePoll(await this.runOk(target, slurm.pollScript(target.workDir, target.slurm, watch, kill, this.options.slurmGraceSeconds ?? 120)));
     return scripts.parsePoll(await this.runOk(target, scripts.pollScript(target.workDir, watch, kill)));
   }
 

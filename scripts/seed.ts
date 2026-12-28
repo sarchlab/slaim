@@ -1,12 +1,14 @@
 /**
  * Fills a Store with a cluster at the scale the website is built for: 200
- * machines, about 40 users, about 2,500 jobs over the last month (one of
- * 100,000 tasks), tasks in the global queue and in machines' queues, what
- * the policy agent did, and a day of use history, of the cluster and of each
- * machine. Only the Store's own methods write; a fake clock stands in for
+ * machines and two partitions of a Slurm cluster, about 40 users, about 2,500
+ * jobs over the last month (one of 100,000 tasks), tasks in the global queue
+ * and in machines' queues, what the policy agent did, and a day of use history,
+ * of the cluster and of each machine. Only the Store's own methods write; a fake clock stands in for
  * the time each step happened. Deterministic: the same `now` gives the same
  * data.
  */
+import type { FakeExecutor } from "../src/executor/fake.ts";
+import { addressKey, type PartitionSize } from "../src/executor/types.ts";
 import type { PolicyEvent } from "../src/policy/events.ts";
 import { fingerprint, type Resources } from "../src/scheduler.ts";
 import { contentHash, USAGE_SAMPLE_MS, type MachineUse, type QueueChange, type Store, type Task } from "../src/db.ts";
@@ -166,7 +168,7 @@ export const BIG_TASKS = 100_000;
 /** The cores the policy agent lets the big sweep hold, so that others' jobs go on. */
 const BIG_SHARE = 16_384;
 /** No limit: the seed puts tasks only where they fit. */
-const ANY: Resources = { cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 };
+const ANY: Resources[] = [{ cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 }];
 
 export function machineSpecs(now: number): MachineSpec[] {
   const specs: MachineSpec[] = [];
@@ -203,6 +205,27 @@ export function measured(name: string, held: Pick<MachineUse, "usedCores" | "sch
     load1: Math.round((0.4 + held.usedCores * (0.55 + 0.55 * r.next())) * 100) / 100,
     memoryInUseMb: Math.min(memoryMb, 0.02 * memoryMb + held.scheduledMemoryMb * (0.4 + 0.55 * r.next())),
   };
+}
+
+/** Where one logs in to the Slurm cluster, and what its partitions are. */
+const LOGIN_NODE = "login.slurm.example";
+const PARTITIONS: { name: string; partition: string; capCores: number; size: PartitionSize }[] = [
+  { name: "slurm-compute", partition: "compute", capCores: 200, size: { nodes: 48, idleNodes: 5, largestNodes: [{ cores: 64, memoryMb: 257_000 }], maxMinutes: 2 * 1440 } },
+  { name: "slurm-bigmem", partition: "bigmem", capCores: 96, size: { nodes: 4, idleNodes: 0, largestNodes: [{ cores: 96, memoryMb: 1_547_000 }], maxMinutes: 7 * 1440 } },
+];
+/** Who has connected an account there, and what is wrong with it, on one partition or on all. */
+const ACCOUNTS: { user: (typeof USERS)[number]; error?: string; on?: string }[] = [
+  { user: "syifan" },
+  { user: "jlee", error: "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified", on: "slurm-bigmem" },
+  { user: "kzhou", error: `hpc_kzhou@${LOGIN_NODE}: Permission denied (publickey).` },
+];
+const usernameOf = (user: string) => `hpc_${user}`;
+
+/** The fake cluster that goes with the seeded partitions: it takes the keys (their paths) of the users whose accounts work somewhere. */
+export function addSlurmCluster(executor: FakeExecutor, keyPath: (user: string) => string) {
+  const cluster = executor.addCluster(LOGIN_NODE, Object.fromEntries(PARTITIONS.map((p) => [p.partition, p.size])));
+  for (const a of ACCOUNTS) if (!a.error || a.on) cluster.slurm.keys.set(usernameOf(a.user), [keyPath(a.user)]);
+  return cluster;
 }
 
 /** Where tasks can go: free resources per machine. Tasks are spread at random, as a scheduler with many jobs ends up doing. */
@@ -530,6 +553,67 @@ export function seed(store: Store, now = Date.now()): Seeded {
         "Took some of the big sweep back to the global queue.",
       );
 
+      // ---- a Slurm cluster, where users' tasks run under their own accounts
+      at(now - 20 * DAY, () => {
+        for (const { name, partition, capCores, size } of PARTITIONS) {
+          store.addMachine({
+            name, host: LOGIN_NODE, port: null, sshUser: null, workDir: "slaim", labels: ["slurm"], capCores, capMemoryMb: null, capGpus: null,
+            slurm: { partition, jumpHost: { user: "slaim", host: "gate.slurm.example", port: null }, setup: ". /etc/profile; module load slurm", sbatchArgs: null, size },
+          });
+          const [node] = size.largestNodes;
+          store.updateMachine(name, {
+            status: "ready", os: "linux", arch: "x86_64", cores: size.nodes * node!.cores, memoryMb: size.nodes * node!.memoryMb, gpus: 0,
+            freeDiskMb: 80_000_000, measuredAt: now - 2 * MINUTE,
+          });
+        }
+        for (const { user } of ACCOUNTS) store.saveSlurmAccount({ user, address: addressKey({ host: LOGIN_NODE, port: null }), username: usernameOf(user), account: null });
+      });
+      at(now - 2 * MINUTE, () => {
+        for (const { user, error, on } of ACCOUNTS) for (const m of store.partitionsAt()) store.setSlurmAccess(m, user, !on || on === m.name ? (error ?? null) : null);
+      });
+      const slurmJob = (user: string, name: string, command: (i: number) => string, tasks: number, need: Resources, hoursAgo: number) => {
+        const commands = Array.from({ length: tasks }, (_, i) => command(i));
+        const jobId = at(now - hoursAgo * HOUR, () =>
+          store.createJob({
+            user, name, intent: "Runs on the Slurm cluster, where its data is", os: "linux", arch: null, labels: ["slurm"], token: `slaim_job_demo_${name}`, held: false,
+            tasks: commands.map((c) => ({ command: c, env: {}, fingerprint: fingerprint(c), ...need })),
+          }),
+        );
+        taskCount += tasks;
+        return store.listTasks({ jobId, limit: tasks, order: "index" });
+      };
+      /** Hands a task to Slurm, which starts it on a node after a while (or has it wait still). */
+      const submit = (t: Task, machine: string, hoursAgo: number, node: string | null) => {
+        at(now - hoursAgo * HOUR, () => {
+          enqueue(t.jobId, t, machine);
+          store.startTask(t.id);
+        });
+        if (node === null) return;
+        at(now - (hoursAgo - 0.1) * HOUR, () => store.confirmTaskStart(t.id));
+        store.recordNode(t.id, node);
+        store.recordTaskPeak(t.id, t.memoryMb * r.log(0.3, 0.9));
+      };
+      const mesh = slurmJob("syifan", "mesh-study", (i) => `./solve --mesh meshes/m${i}.msh --order 3`, 90, { cores: 4, memoryMb: 16_000, gpus: 0, diskMb: 0 }, 9);
+      mesh.forEach((t, i) => {
+        const node = `node${String(1 + (i % 40)).padStart(3, "0")}`;
+        if (i < 28) {
+          submit(t, "slurm-compute", 8.5, node);
+          at(now - (7 - i / 5) * HOUR, () => store.finishTask(t.id, 0, null));
+        } else if (i < 78) submit(t, "slurm-compute", 1 + ((i * 7) % 10) / 10, i < 68 ? node : null);
+        else if (i < 86) at(now - 20 * MINUTE, () => enqueue(t.jobId, t, "slurm-compute"));
+      });
+      const assembly = slurmJob("syifan", "assemble-genomes", (i) => `./assemble --sample s${i} --threads 32`, 6, { cores: 32, memoryMb: 400_000, gpus: 0, diskMb: 0 }, 30);
+      assembly.forEach((t, i) => {
+        // The first one needed more than was booked, and waits to be placed anew.
+        submit(t, "slurm-bigmem", 28 - i, i < 3 ? `big${1 + i}` : null);
+        if (i === 0) {
+          store.recordTaskPeak(t.id, t.memoryMb);
+          at(now - 3 * HOUR, () => store.loseTask(t, "memory_limit", { kill: false }));
+        }
+        if (i > 3) at(now - 2 * HOUR, () => store.putBack(t));
+      });
+      slurmJob("kzhou", "protein-docking", (i) => `./dock --ligand ${i}`, 40, { cores: 1, memoryMb: 4000, gpus: 0, diskMb: 0 }, 0.6);
+
       // ---- a day of use, every five minutes, ending at what runs now
       const current = store.usageByUser();
       const held = new Map(machineViews(store).map((m) => [m.name, m]));
@@ -542,7 +626,17 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const share = t > until ? 0 : (ago > 15.3 ? 0.35 : Math.min(1, 0.35 + (15.3 - ago) / 1.5)) * (1 - 0.45 * Math.sin((ago * Math.PI) / (3 + (k % 7))) ** 2);
         const use = { usedCores: Math.round(full.usedCores * share), scheduledMemoryMb: Math.round(full.scheduledMemoryMb * share) };
         const down = m.downSince !== undefined && t > until;
-        return { id: v.id, ...use, ...(down ? { load1: null, memoryInUseMb: null } : measured(m.name, use, m.memoryMb)) };
+        return { id: v.id, partition: null, ...use, ...(down ? { load1: null, memoryInUseMb: null } : measured(m.name, use, m.memoryMb)) };
+      };
+      /** The same of a partition: what waits in Slurm there comes and goes, as do the idle nodes. */
+      const partitionUse = (p: (typeof PARTITIONS)[number], ago: number): MachineUse & { id: number } => {
+        const v = held.get(p.name)!;
+        const share = Math.max(0, 1 - ago / 26) * (1 - 0.3 * Math.sin(ago * 1.3) ** 2);
+        const { nodes, idleNodes } = p.size;
+        return {
+          id: v.id, usedCores: Math.round(v.usedCores * share), scheduledMemoryMb: Math.round(v.scheduledMemoryMb * share), load1: null, memoryInUseMb: null,
+          partition: { waitingCores: Math.round(v.inSlurm!.waitingCores * share * Math.cos(ago / 2) ** 2), nodes, idleNodes: Math.round(idleNodes * (1 + Math.sin(ago / 3))) },
+        };
       };
       const first = Math.ceil((now - DAY) / USAGE_SAMPLE_MS) * USAGE_SAMPLE_MS;
       for (let t = first; t <= now; t += USAGE_SAMPLE_MS) {
@@ -554,10 +648,10 @@ export function seed(store: Store, now = Date.now()): Seeded {
           const waitingShare = u.user === "syifan" ? (ago > 15.3 ? 0 : 1) : Math.max(0, 0.5 + 0.5 * Math.sin(t / (5 * HOUR) + k));
           return { user: u.user, cores: Math.round(u.cores * share), running: Math.round(u.running * share), waiting: Math.round(u.waiting * waitingShare) };
         });
-        store.addUsageSample(t, samples.filter((s) => s.cores > 0 || s.waiting > 0), machines.map((m, k) => machineUse(m, k, t, ago)));
+        store.addUsageSample(t, samples.filter((s) => s.cores > 0 || s.waiting > 0), [...machines.map((m, k) => machineUse(m, k, t, ago)), ...PARTITIONS.map((p) => partitionUse(p, ago))]);
       }
       clock = now;
-      return { machines, bigJobId, jobs: plans.length + 2, tasks: taskCount };
+      return { machines, bigJobId, jobs: plans.length + 5, tasks: taskCount };
     });
   } finally {
     Date.now = realNow;

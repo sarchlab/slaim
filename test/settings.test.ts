@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { SshExecutor } from "../src/executor/ssh.ts";
+import type { Target } from "../src/executor/types.ts";
 import { agentModel, testModel } from "../src/policy/model.ts";
 import { redactor } from "../src/policy/redact.ts";
 import { addModel, dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
@@ -14,7 +15,8 @@ const KEY = "sk-test-0123456789abcd";
 
 /** Shows the command lines it would run. */
 class ShownExecutor extends SshExecutor {
-  line = (host: string, port: number | null = null, newHostKey?: string) => this.argv({ host, port, user: "slaim", workDir: "slaim", newHostKey });
+  line = (host: string, port: number | null = null, newHostKey?: string) => this.argv({ host, port, user: "slaim", newHostKey });
+  own = (target: Target) => this.argv(target);
 }
 
 const answer = {
@@ -58,13 +60,13 @@ describe("admin settings", () => {
     const c = testCluster({ monitor: {} });
     expect((await c.api("admin", "GET", SETTINGS)).body).toEqual({
       ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
-      monitor: { pollIntervalSeconds: 10, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
+      monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
       agent: { maxSteps: 20, wakeMinutes: 10 },
       agentModels: [],
       chatgpt: { accounts: [], signIn: null },
     });
     const put = (section: string, body: unknown) => c.api("admin", "PUT", `${SETTINGS}/${section}`, body);
-    expect((await put("monitor", { reprobeMinutes: 2 })).body.monitor).toEqual({ pollIntervalSeconds: 10, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 2 });
+    expect((await put("monitor", { reprobeMinutes: 2 })).body.monitor).toEqual({ pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 2 });
     expect((await put("agent", { maxSteps: 5, wakeMinutes: 2.5 })).body.agent).toEqual({ maxSteps: 5, wakeMinutes: 2.5 });
     expect((await put("agent", { maxSteps: null })).body.agent).toEqual({ maxSteps: 20, wakeMinutes: 2.5 }); // null unsets
 
@@ -540,6 +542,71 @@ describe("settings that apply while the head runs", () => {
     expect(option("controlpath", "m2")).toBe("/x");
   });
 
+  it("logs in to a user's own account with their key alone, whatever else the head could offer", () => {
+    const executor = new ShownExecutor({ keyPath: "/head/key", hostKeysDir: tempDir(), extraArgs: () => ["-i", "/an/admins/key", "-o", "ProxyJump=gate"] });
+    const keyPath = join(tempDir(), "id_ed25519");
+    writeFileSync(keyPath, "a key");
+    const [command, ...args] = executor.own({ host: "login", port: 2222, user: "alice2", workDir: "slaim", keyPath });
+    const options = execFileSync(command!, ["-G", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n");
+    expect(options.filter((l) => l.startsWith("identityfile"))).toEqual([`identityfile ${keyPath}`]);
+    expect(options).toEqual(expect.arrayContaining(["identitiesonly yes", "identityagent none", "preferredauthentications publickey", "user alice2", "port 2222", "stricthostkeychecking accept-new"]));
+    expect(options.filter((l) => /^proxy(jump|command) /.test(l))).toEqual([]);
+  });
+
+  it("goes through a jump host with the head's own key, as to any machine, and keeps the user's for the login node", () => {
+    const [hostKeysDir, home] = [join(tempDir(), "it's 100%C"), tempDir()];
+    const executor = new ShownExecutor({ keyPath: "/head/key", hostKeysDir, extraArgs: () => ["-o", "ProxyJump=outer"] });
+    executor.trustHostKey({ host: "gate", port: 2222 }, "ssh-ed25519 A");
+    const keyPath = join(home, "id_ed25519");
+    writeFileSync(keyPath, "a key");
+    const jumpHost = { user: "slaim", host: "gate", port: 2222 };
+    const target = { host: "login", port: null, user: "alice2", workDir: "slaim", keyPath, jumpHost };
+    const [command, ...args] = executor.own(target);
+
+    // Stands in for the ssh that ssh itself starts, and notes what it is given.
+    writeFileSync(join(home, "ssh"), `#!/bin/sh\nfor a; do printf '%s\\n' "$a"; done > '${home}/given'\n`, { mode: 0o755 });
+    const opened = spawnSync(command!, args.map((a) => (a.startsWith("ProxyCommand=") ? a.replace("ProxyCommand='ssh'", `ProxyCommand='${home}/ssh'`) : a)), { encoding: "utf8", input: "" });
+    expect(opened.status).toBe(255); // it leads nowhere
+    const given = readFileSync(join(home, "given"), "utf8").trim().split("\n");
+    expect(given).toEqual(["-W", "[login]:22", ...executor.line("gate", 2222).slice(1, -1)]);
+    expect(given).toContain("/head/key");
+    expect(given.join()).not.toContain(keyPath);
+    expect(args.filter((a) => a.includes("/head/key"))).toHaveLength(1); // within that command
+
+    // Another way may lead to another machine at the same address.
+    const socket = (over: Partial<Target>) => executor.own({ ...target, ...over }).find((_, i, all) => all[i - 1] === "-S");
+    expect(socket({})).toBe(socket({ jumpHost: { ...jumpHost } }));
+    expect(new Set([socket({}), socket({ jumpHost: null }), socket({ jumpHost: { ...jumpHost, port: null } }), socket({ jumpHost: { ...jumpHost, host: "gate2" } })]).size).toBe(4);
+  });
+
+  it("tells a fault on the way through a jump host from one of the account behind it", async () => {
+    /** What ssh says, to which host; it fails if it says anything. */
+    const said: Record<string, string> = {};
+    const asked: string[] = [];
+    class FailingExecutor extends SshExecutor {
+      protected override argv(target: Parameters<SshExecutor["argv"]>[0], sshArgs: string[] = []): string[] {
+        if (!sshArgs.includes("-O")) asked.push([target.host, ...sshArgs].join(" "));
+        return ["sh", "-c", 'echo "$0" >&2; [ -z "$0" ] || exit 255', said[target.host] ?? ""];
+      }
+    }
+    const executor = new FailingExecutor({ keyPath: "/dev/null", hostKeysDir: tempDir() });
+    const target = { host: "Login", port: null, user: "ada", workDir: "slaim", keyPath: "/dev/null", slurm: { partition: "batch", setup: null, sbatchArgs: null, account: null } };
+    const why = (jumpHost: Target["jumpHost"]) => executor.checkAccess({ ...target, jumpHost }).then(() => "", (e) => (e as Error).message);
+    const gate = { user: "slaim", host: "gate", port: null };
+
+    said.Login = "Connection closed by UNKNOWN port 65535";
+    said.gate = "slaim@gate: Permission denied (publickey).";
+    expect(await why(gate)).toBe(`the head does not get through the jump host gate to Login, which is no fault of the account there: ${said.gate}`);
+    expect(asked.splice(0)).toEqual(["Login", "gate -W [Login]:22"]);
+    said.gate = "";
+    expect(await why(gate)).toBe(`command on Login failed (exit 255): ${said.Login}`);
+    asked.length = 0;
+    // The way is clear if the account itself refuses.
+    said.Login = "ada@login: Permission denied (publickey).";
+    for (const jumpHost of [gate, null]) expect(await why(jumpHost)).toBe(`command on Login failed (exit 255): ${said.Login}`);
+    expect(asked).toEqual(["Login", "Login"]);
+  });
+
   it("fails rather than trust any host key when the one on record cannot be read", () => {
     const hostKeysDir = tempDir();
     mkdirSync(join(hostKeysDir, "m1:22"));
@@ -547,7 +614,7 @@ describe("settings that apply while the head runs", () => {
     expect(() => executor.line("m1")).toThrow(/EISDIR/);
   });
 
-  it("shares a connection only among commands with the same host key on record, and closes them all at the end", async () => {
+  it("shares a connection only among commands with the same host key on record and the same user's key, and closes them all at the end", async () => {
     const log = join(tempDir(), "log");
     /** Notes the control path and the command of each ssh, and runs none. */
     class LoggedExecutor extends SshExecutor {
@@ -566,12 +633,19 @@ describe("settings that apply while the head runs", () => {
       await probe();
     }
     await probe("ssh-ed25519 C");
+    // Two users who both name this account as theirs, the first of them twice.
+    for (const user of ["alice", "bob", "alice"]) {
+      const keyPath = join(tempDir(), "id_ed25519");
+      writeFileSync(keyPath, `${user}'s key`);
+      await executor.listFiles({ ...target, keyPath }, "x").catch(() => {});
+    }
     const ran = readFileSync(log, "utf8").trim().split("\n").map((l) => l.replace("run ", ""));
-    expect(ran).toHaveLength(5);
+    expect(ran).toHaveLength(8);
     expect(ran[3]).toBe(ran[1]);
     expect(ran[4]).toBe("none");
-    const shared = [...new Set(ran.slice(0, 4))];
-    expect(shared).toHaveLength(3);
+    expect(ran[7]).toBe(ran[5]);
+    const shared = [...new Set(ran.filter((path) => path !== "none"))];
+    expect(shared).toHaveLength(5);
     // %C becomes 40 characters, and ssh adds 17 while it opens a connection; macOS allows 103.
     for (const path of shared) expect(path.replace("%C", "C".repeat(40)).length + 17).toBeLessThan(104);
 

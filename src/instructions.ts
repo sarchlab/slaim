@@ -18,8 +18,9 @@ export function instructions(url: string): string {
 
 > slaim is a job scheduler for a small cluster. You submit jobs (lists of
 > shell commands) over a REST API; slaim runs each command as a task on a
-> worker machine (Linux or macOS) over SSH. This page tells you, an AI agent
-> working for a team member, how to use it.
+> worker machine (Linux or macOS) over SSH, or through Slurm on a cluster
+> where your user has an account. This page tells you, an AI agent working for
+> a team member, how to use it.
 
 Base URL: ${url}
 
@@ -78,7 +79,8 @@ A task's command is a shell command line; this job needs no input files:
   \`{"command": "./sim --size 10000", "estimateMinutes": 90}\`. Without a
   basis leave it out rather than guess: slaim then goes by how long the same
   program took before. It is used only to decide how much work a machine's
-  queue gets; a wrong value never kills or limits a task.
+  queue gets, and to place no task on a Slurm cluster where it could not finish
+  (section 8); a wrong value never kills or limits a task.
 - \`constraints\` is optional, e.g.
   \`"constraints": {"os": "linux", "arch": "x86_64", "labels": ["bigmem"]}\`:
   \`os\` is "linux" or "macos", \`arch\` is
@@ -153,11 +155,12 @@ start with none:
 - JSON Lines work here too: \`{"batchId": "..."}\` on the first line, then
   one task per line.
 
-Memory is not enforced but measured. What you declare is your best guess of the
-most a task uses; the policy agent decides from it, and from what similar tasks
-were seen to use, how much is booked for the task on its machine. So declare more
-for larger configurations rather than one figure for all, and say in the intent
-what makes a task larger. When a machine runs short of memory all the same, one
+Memory is not enforced but measured; only a Slurm cluster may enforce it
+(section 8). What you declare is your best guess of the most a task uses; the
+policy agent decides from it, and from what similar tasks were seen to use, how
+much is booked for the task on its machine. So declare more for larger
+configurations rather than one figure for all, and say in the intent what makes
+a task larger. When a machine runs short of memory all the same, one
 running task there is stopped and queued again: it starts over, in a new
 directory. A declaration that is far too low or too high is shown on the
 dashboard.
@@ -227,7 +230,9 @@ A task that can tell only while it runs which file it needs may fetch it itself:
     ${PULL_EXAMPLE}
 
 It may also fetch files from anywhere else (git clone, any URL). Workers
-have only standard tools: sh, curl, tar and the like.
+have only standard tools: sh, curl, tar and the like. The nodes of a Slurm
+cluster may have no access to the internet or to slaim: name in \`inputs\` all
+that a task needs if it may run there.
 
 ## 4. Watch a job
 
@@ -241,7 +246,8 @@ ahead of it that does not fit yet. Then a task is \`running\`, and at last
 machine; \`startedAt\` is null until its command has started. A running task
 whose machine became unreachable, or ran short of memory, is queued again, for
 a new attempt (\`GET /api/tasks/<taskId>/history\` tells what happened); failed
-tasks are not retried (submit them again if you want).
+tasks are not retried (submit them again if you want). On a Slurm cluster this
+differs in part: see section 8.
 
 - \`GET /api/jobs/<id>\`: \`state\` (held, queued, pending, running, idle,
   succeeded, failed, cancelled: held is your hold, queued that tasks wait
@@ -412,18 +418,64 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
   tokens (status 409); the policy agent's messages do not count and do not reset
   it. Ask your user to go on at the address in the error.
 
+## 8. Slurm clusters
+
+A machine whose \`slurm\` in \`GET /api/machines\` is not null is one partition
+of a Slurm cluster. slaim runs your tasks there with \`sbatch\`, under your
+user's own account on that cluster; without one, they run on the other machines
+only. To connect it:
+
+    # 1. See which clusters there are: each has the \`address\` of its login node.
+    curl -H "Authorization: Bearer $SLAIM_TOKEN" ${url}/api/slurm
+
+    # 2. Say what your user is called there. "account" is the Slurm account that jobs are charged to: leave it out if the cluster needs none.
+    curl -X PUT ${url}/api/slurm/<address> \\
+      -H "Authorization: Bearer $SLAIM_TOKEN" -H "Content-Type: application/json" \\
+      -d '{"username": "<name there>", "account": "<Slurm account>"}'
+
+    # 3. Add the "publicKey" of the answer, one line, to ~/.ssh/authorized_keys in that account. Then:
+    curl -X POST -H "Authorization: Bearer $SLAIM_TOKEN" ${url}/api/slurm/<address>/check
+
+Every answer lists the cluster's \`partitions\`: \`works\` says whether your
+tasks can start on it, and \`error\` why not. slaim logs in with a key that
+belongs to your user alone; the private half stays on the head. The home
+directory of the account must be on storage that the login node and the compute
+nodes share, as slaim keeps the tasks' files there. \`DELETE\` on the same
+address disconnects the account; it can neither be removed nor changed while
+your tasks run there (status 409).
+
+What is different there:
+
+- slaim hands a task to Slurm, where it may wait for a free node. It is
+  \`running\` for slaim, with \`waitsInSlurm\` true, until Slurm has started it;
+  a job's \`waitingInSlurm\` counts such tasks. \`node\` then names the node.
+- Slurm ends a task that runs for longer than jobs may there (\`time_limit\` in
+  its history) and, if the cluster enforces memory, one that uses more than is
+  booked for it (\`memory_limit\`). It is queued again and starts over. Give
+  \`estimateMinutes\` for long tasks: one that is above a partition's
+  \`maxMinutes\` is not placed there. If slaim could not reach the cluster for
+  some minutes, the reason may be lost: such a task is queued again as
+  \`process_gone\`, or has failed with the exit code that its end left behind,
+  e.g. 137 or 143.
+- If the login node cannot be reached, what was handed to Slurm goes on and
+  still counts as running.
+- What changes there is seen about once a minute.
+
 ## Other endpoints
 
 - \`GET /api/machines\`: machines with OS, arch, labels, size and current use.
   \`note\` is what the admins say about the machine, e.g. when it may be used;
   \`queue\` is null or its pending \`tasks\`, the \`cores\` they declare and
   \`since\`, when the oldest of them was put there; \`draining\` means that it
-  starts nothing more
+  starts nothing more. Of a partition of a Slurm cluster, \`slurm\` has its
+  \`size\`: nodes, idle nodes, the largest nodes (a task must fit one of them) and
+  \`maxMinutes\`, the longest a task may run (null: no limit)
 - \`GET /api/tasks?state=running\`: tasks across all jobs, newest first
 - \`GET /api/tasks/<taskId>/history\`: each change of the task's state, oldest
   first: \`at\`, the \`state\` it entered, the \`reason\` (submitted, enqueued,
-  dequeued, machine_removed, too_large, started, start_not_sent, start_failed,
-  low_memory, machine_lost, process_gone, exited, input_missing, cancelled), \`machine\`,
+  dequeued, machine_removed, too_large, access_lost, started, start_not_sent, start_failed,
+  low_memory, machine_lost, process_gone, time_limit, memory_limit, exited, input_missing,
+  cancelled), \`machine\`,
   \`attempt\`, and what was known then of its memory and the machine's
 - \`GET /api/agent/runs?job=<jobId>\`: the policy agent's runs that were woken
   by an event about the job or changed something about it, newest first;
@@ -436,7 +488,9 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
   one machine with \`&machine=<name>\`. \`at\` are the times; \`machines\` has by
   name \`usedCores\` and \`scheduledMemoryMb\` (held by slaim's tasks), \`load1\`
   and \`memoryInUseMb\` (measured on the whole machine), each a list in the order
-  of the times, with null where there is no value
+  of the times, with null where there is no value; for a Slurm partition also
+  \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm), \`nodes\` and
+  \`idleNodes\`
 - \`GET /api/memory\`: declared and observed memory by job, program and
   declared memory. \`scheduledMb\` is the most that is booked now for one of
   these tasks, null if none runs or is in a machine's queue

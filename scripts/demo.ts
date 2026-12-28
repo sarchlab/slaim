@@ -18,9 +18,10 @@ import { createSlaim } from "../src/app.ts";
 import { parseConfig } from "../src/config.ts";
 import { runDir, type Store } from "../src/db.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
+import { UserKeys } from "../src/keys.ts";
 import { matches } from "../src/scheduler.ts";
 import { machineViews } from "../src/views.ts";
-import { measured, seed } from "./seed.ts";
+import { addSlurmCluster, measured, seed } from "./seed.ts";
 
 /**
  * What the demo's stand-in agent puts in the machines' queues in a run: each
@@ -35,7 +36,8 @@ function topUp(store: Store) {
     .map((j) => ({ job: j, left: j.taskCounts.queued!, cores: j.taskResources?.max.cores ?? 1 }));
   const entries: { machine: string; jobId: number; count: number }[] = [];
   for (const m of machineViews(store)) {
-    if (m.status !== "ready" || m.draining) continue;
+    // Few users have an account on the Slurm cluster, and what it holds changes slowly enough.
+    if (m.status !== "ready" || m.draining || m.slurm) continue;
     let room = 2 * m.capacity.cores - (m.queue?.cores ?? 0);
     for (const j of jobs) {
       if (room < j.cores) continue;
@@ -104,11 +106,12 @@ for (const m of seeded.machines) {
   const worker = executor.addWorker(m.name, { os: "linux", arch: m.arch, cores: m.cores, memoryMb: m.memoryMb, gpus: m.gpus, freeDiskMb: 2_000_000 });
   worker.reachable = m.state !== "unreachable" && m.state !== "error";
 }
+const cluster = addSlurmCluster(executor, (user) => new UserKeys(dataDir).ensure(user).keyPath);
 for (const t of slaim.store.runningTasks()) {
   const dir = runDir(t.job, t);
-  executor.workers.get(t.machine!)!.tasks.set(dir, {
+  (executor.workers.get(t.machine!) ?? cluster).tasks.set(dir, {
     spec: { runDir: dir, command: t.command, env: {} },
-    status: { state: "running", peakMemoryMb: t.peakMemoryMb, memoryMb: t.peakMemoryMb },
+    status: t.waitsInSlurm ? { state: "waiting", peakMemoryMb: null } : { state: "running", peakMemoryMb: t.peakMemoryMb, memoryMb: t.peakMemoryMb },
     files: new Map([["stdout", ""], ["stderr", ""]]),
   });
 }
@@ -132,6 +135,7 @@ let n = 0;
 const churn = setInterval(() => {
   for (const worker of executor.workers.values()) {
     for (const [dir, task] of worker.tasks) {
+      if (task.status.state === "waiting" && Math.random() < 0.01) executor.run(dir, `node${1 + (n++ % 40)}`);
       if (task.status.state !== "running" || Math.random() > 0.00015) continue; // about the rate the seed finishes tasks at
       const failed = Math.random() < 0.01;
       const stderr = failed ? `${FAILURES[n++ % FAILURES.length]}\n` : "";

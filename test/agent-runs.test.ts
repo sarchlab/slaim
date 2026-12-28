@@ -7,7 +7,7 @@ import { INTERRUPTED } from "../src/policy/agent.ts";
 import { agentModel } from "../src/policy/model.ts";
 import { redactor } from "../src/policy/redact.ts";
 import type { ModelSettings } from "../src/settings.ts";
-import { limits } from "../src/db.ts";
+import { admits } from "../src/db.ts";
 import { addModel, dir, job, newJob, putGlobalNote, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, enqueue, say, scripted, type Answer } from "./model.ts";
 
@@ -522,7 +522,7 @@ describe("the record of a run", () => {
       c.slaim.store.addMachine({ name: `marin-${i}`, host: `marin-${i}`, port: null, sshUser: "slaim", workDir: "slaim", labels: ["lab"], capCores: null, capMemoryMb: null, capGpus: null });
       c.slaim.store.updateMachine(`marin-${i}`, { os: "linux", arch: "arm64", cores: 256, memoryMb: 515_000.5, gpus: 0, load1: 12.34 });
       const jobId = c.slaim.store.createJob(newJob(300, { name: `sweep-${i}` }));
-      c.slaim.store.enqueue({ machine: `marin-${i}`, jobId, count: 100, fit: limits(c.slaim.store.getMachine(`marin-${i}`)!, c.slaim.store.getParams()) });
+      c.slaim.store.enqueue({ machine: `marin-${i}`, jobId, count: 100, fit: admits(c.slaim.store.getMachine(`marin-${i}`)!, c.slaim.store.getParams()) });
     }
     await ask(c, "anything");
     await c.slaim.policy.idle();

@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { useLocation } from "wouter";
 import type { MachineHistory } from "../api/types.ts";
 import { clock } from "../format.ts";
-import { busy, json, machine, serveMachines, user } from "../test/machines.ts";
+import { busy, json, machine, partition, serveMachines, user } from "../test/machines.ts";
 import { renderApp } from "../test/render.tsx";
 import { MachineDetail } from "./MachineDetail.tsx";
 
@@ -151,4 +151,43 @@ test("removing a machine leads back to the machines, also when it had to be forc
   await userEvent.click(await screen.findByRole("button", { name: "Force remove" }));
   await waitFor(() => expect(screen.getByText("/machines")).toBeTruthy());
   expect(writes.map((w) => w.path)).toEqual(["DELETE /api/admin/machines/marin-1", "DELETE /api/admin/machines/marin-1?force=true"]);
+});
+
+test("a partition's page tells what Slurm says of it, and who can use it; to admins also why others cannot", async () => {
+  const accounts = [
+    { user: "alice", address: "login:22", username: "ada", account: "lab-1", error: null, checkedAt: Date.now() },
+    { user: "bob", address: "login:22", username: "bob", account: null, error: "Permission denied (publickey).", checkedAt: Date.now() },
+  ];
+  serveMachines([partition({ slurm: { ...partition().slurm!, jumpHost: { user: "slaim", host: "gate", port: 2222 }, setup: "module load slurm" } })], { "GET /api/admin/machines/cluster/accounts": () => json(accounts) });
+  const { unmount } = renderApp(page(false, "cluster"), "/machines/cluster");
+  expect((await fact("Cores")).textContent).toBe("12 / 64 scheduled8 running");
+  expect((await fact("Running tasks")).textContent).toBe("3, 1 of them waiting in Slurm");
+  expect((await fact("Login node")).textContent).toBe("login");
+  expect((await fact("Jump host")).textContent).toBe("slaim@gate:2222");
+  expect((await fact("Slurm partition")).textContent).toBe("batch");
+  expect((await fact("Nodes")).textContent).toBe("5 of 40 idle");
+  expect((await fact("Largest nodes")).textContent).toBe("32 cores, 256.0 GB");
+  expect((await fact("Longest run")).textContent).toBe("2 d");
+  expect((await fact("Users who can use it")).textContent).toBe("1, and 1 whose account does not work there");
+  expect((await fact("Setup line")).textContent).toBe("module load slurm");
+  expect(screen.getByRole("img", { name: "Cores scheduled and running over time" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Idle nodes over time" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Accounts" })).toBeNull();
+  unmount();
+
+  renderApp(page(true, "cluster"), "/machines/cluster");
+  const list = (await screen.findByRole("heading", { name: "Accounts" })).closest("section")!;
+  expect(await within(list).findByText("ada")).toBeTruthy();
+  expect(within(list).getByText("Permission denied (publickey).")).toBeTruthy();
+  // What it is cannot be changed, only removed and added again.
+  await userEvent.click(screen.getByRole("button", { name: "Actions for cluster" }));
+  expect(await screen.findByRole("menuitem", { name: "Drain" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "SSH settings" })).toBeNull();
+});
+
+test("a partition without an account that works says what it waits for", async () => {
+  serveMachines([partition({ status: "unprobed", inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } })]);
+  renderApp(page(false, "cluster"), "/machines/cluster");
+  expect(await screen.findByText("It waits for an account that works")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Account page" }).getAttribute("href")).toBe("/account");
 });

@@ -5,7 +5,7 @@
  * queries and the scheduler's rule for what a running task holds; route
  * handlers only pass these on.
  */
-import { capacity, type AgentLogEntry, type FailingJob, type Machine, type MachineQueue, type MachineUse, type Store, type UserUsage, type WaitingJob } from "./db.ts";
+import { accessWorks, capacity, type AgentLogEntry, type FailingJob, type Machine, type MachineQueue, type MachineUse, type Store, type UserUsage, type WaitingJob } from "./db.ts";
 import { usageInput } from "./dispatcher.ts";
 import { holds } from "./scheduler.ts";
 
@@ -23,10 +23,37 @@ export type MachineView = Machine & {
   scheduledMemoryMb: number;
   usedGpus: number;
   queue: Omit<MachineQueue, "jobs"> | null;
+  /** Null for a machine that is no partition of a Slurm cluster. */
+  inSlurm: InSlurm | null;
 };
 
+/** What there is to show of a partition besides. */
+export interface InSlurm {
+  /** Of its running tasks and the cores they hold, those that wait in Slurm. */
+  waitingTasks: number;
+  waitingCores: number;
+  /** How many users have connected an account there, and with how many of these tasks can start. */
+  accounts: { connected: number; working: number };
+}
+
+/** What `GET /api/slurm` returns: a user's own accounts on the clusters of which partitions are registered. */
+export interface SlurmView {
+  /** What the user adds to ~/.ssh/authorized_keys in these accounts; null until they connect the first. */
+  publicKey: string | null;
+  /** By the address of the login node. */
+  clusters: {
+    address: string;
+    /** Null if no account is connected. */
+    username: string | null;
+    /** The Slurm account that their jobs are charged to; null: as the cluster has it. */
+    account: string | null;
+    /** `machine`: its name in slaim. `works`: the user's tasks can start there; if not, `error` says why, or there was no check yet. */
+    partitions: { machine: string; partition: string; works: boolean; error: string | null; checkedAt: number | null }[];
+  }[];
+}
+
 export function machineViews(store: Store): MachineView[] {
-  const zero = () => ({ runningTasks: 0, usedCores: 0, usedMemoryMb: 0, scheduledMemoryMb: 0, usedGpus: 0 });
+  const zero = () => ({ runningTasks: 0, usedCores: 0, usedMemoryMb: 0, scheduledMemoryMb: 0, usedGpus: 0, waitingTasks: 0, waitingCores: 0 });
   const use = new Map<string, ReturnType<typeof zero>>();
   for (const t of usageInput(store).running) {
     const u = use.get(t.machine) ?? zero();
@@ -35,13 +62,27 @@ export function machineViews(store: Store): MachineView[] {
     u.usedMemoryMb += t.declared.memoryMb;
     u.scheduledMemoryMb += holds(t).memoryMb;
     u.usedGpus += t.declared.gpus;
+    if (t.startedAt === null) {
+      u.waitingTasks += 1;
+      u.waitingCores += t.declared.cores;
+    }
     use.set(t.machine, u);
   }
   const queues = store.queues();
   return store.listMachines().map((m) => {
     const q = queues.get(m.name);
-    return { ...m, capacity: capacity(m), ...(use.get(m.name) ?? zero()), queue: q ? { tasks: q.tasks, cores: q.cores, since: q.since } : null };
+    const { waitingTasks, waitingCores, ...used } = use.get(m.name) ?? zero();
+    return {
+      ...m, capacity: capacity(m), ...used,
+      queue: q ? { tasks: q.tasks, cores: q.cores, since: q.since } : null,
+      inSlurm: m.slurm && { waitingTasks, waitingCores, accounts: accountsOn(store, m) },
+    };
   });
+}
+
+function accountsOn(store: Store, partition: Machine): InSlurm["accounts"] {
+  const all = store.slurmAccess(partition);
+  return { connected: all.length, working: all.filter(accessWorks).length };
 }
 
 /**
@@ -58,6 +99,11 @@ export const machineUse = (store: Store): (MachineUse & { id: number })[] =>
       scheduledMemoryMb: m.scheduledMemoryMb,
       load1: measured ? m.load1 : null,
       memoryInUseMb: measured && m.memoryMb !== null && m.freeMemoryMb !== null ? m.memoryMb - m.freeMemoryMb : null,
+      partition: m.inSlurm && {
+        waitingCores: m.inSlurm.waitingCores,
+        nodes: measured ? (m.slurm!.size?.nodes ?? null) : null,
+        idleNodes: measured ? (m.slurm!.size?.idleNodes ?? null) : null,
+      },
     };
   });
 
@@ -82,8 +128,8 @@ export interface ClusterSummary {
   memoryMb: { capacity: number; scheduled: number };
   gpus: { capacity: number; used: number };
   machines: { total: number; ready: number; draining: number; down: number };
-  /** `pending`: in machines' queues; `queued`: in the global queue, of jobs their owners do not hold. */
-  tasks: { running: number; pending: number; queued: number };
+  /** `waitingInSlurm`: of the running ones, those that Slurm has not started yet. `pending`: in machines' queues; `queued`: in the global queue, of jobs their owners do not hold. */
+  tasks: { running: number; waitingInSlurm: number; pending: number; queued: number };
   users: UserUsage[];
   attention: Attention[];
 }
@@ -112,7 +158,7 @@ export function clusterSummary(store: Store, now = Date.now()): ClusterSummary {
     memoryMb: { capacity: sum(ready, (m) => m.capacity.memoryMb), scheduled: sum(machines, (m) => m.scheduledMemoryMb) },
     gpus: { capacity: sum(ready, (m) => m.capacity.gpus), used: sum(machines, (m) => m.usedGpus) },
     machines: { total: machines.length, ready: ready.filter((m) => !m.draining).length, draining: ready.filter((m) => m.draining).length, down: down.length },
-    tasks: { running: sum(users, (u) => u.running), pending, queued: sum(users, (u) => u.waiting) - pending },
+    tasks: { running: sum(users, (u) => u.running), waitingInSlurm: store.waitingInSlurm(), pending, queued: sum(users, (u) => u.waiting) - pending },
     users,
     attention,
   };

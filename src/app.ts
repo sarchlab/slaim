@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { LanguageModel } from "ai";
+import { targetFor } from "./accounts.ts";
 import { createApi, type ApiContext } from "./api.ts";
 import { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -7,7 +8,9 @@ import { Store, USAGE_SAMPLE_MS } from "./db.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import type { Executor } from "./executor/types.ts";
 import { InputDelivery } from "./inputs.ts";
+import { UserKeys } from "./keys.ts";
 import { Monitor } from "./monitor.ts";
+import { Partitions } from "./partitions.ts";
 import { runAgent } from "./policy/agent.ts";
 import { ChatGPT } from "./policy/chatgpt.ts";
 import { PolicyEngine, SOON_MS, type AgentRunner, type Gaps } from "./policy/engine.ts";
@@ -15,6 +18,7 @@ import { agentModel, modelName } from "./policy/model.ts";
 import { costOf, pricesOf } from "./policy/prices.ts";
 import { redactor, type Redact } from "./policy/redact.ts";
 import { Settings, type ModelSettings } from "./settings.ts";
+import { TaskPolls } from "./taskpolls.ts";
 import { machineUse } from "./views.ts";
 
 export interface Dependencies {
@@ -57,8 +61,10 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const settings = new Settings(store);
   const { executor } = deps;
 
+  const userKeys = new UserKeys(deps.dataDir);
+  const target: ApiContext["target"] = (machine, user) => targetFor(store, userKeys, machine, user);
   const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
-  const dispatcher = new Dispatcher(store, executor, inputs, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
+  const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
   const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
@@ -92,7 +98,10 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     pausesMs: deps.agentPausesMs,
     gaps: deps.agentGaps ?? (() => ({ soon: SOON_MS, routine: settings.get("agent").wakeMinutes * 60_000 })),
   });
-  const monitor = new Monitor(store, executor, dispatcher, (e) => policy.emit(e), () => settings.get("monitor"));
+  const monitorOptions = () => settings.get("monitor");
+  const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e));
+  const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
+  const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
   const closing = new AbortController();
   const auth = new Auth(store, config.auth, deps.fetch);
   // The use of the cluster and of each machine is recorded every few minutes, for the charts over time.
@@ -112,7 +121,10 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     chatgpt,
     auth,
     executor,
+    target,
+    userKeys,
     dispatcher,
+    partitions,
     monitor,
     policy,
     agentModel: model,

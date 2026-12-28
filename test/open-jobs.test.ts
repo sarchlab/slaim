@@ -297,7 +297,7 @@ describe("open jobs", () => {
 
 /** Jobs of every kind, by acceptance, hold and cancellation, with tasks in every mix of states. */
 function everyKindOfJob(store: Store): void {
-  const fit = { cores: 1, memoryMb: 1, gpus: 0, diskMb: 0 };
+  const fit = [{ cores: 1, memoryMb: 1, gpus: 0, diskMb: 0 }];
   for (const acceptsTasks of [true, false]) for (const held of [true, false]) for (const cancelled of [true, false]) for (let mix = 0; mix < 64; mix++) {
     const jobId = store.createJob({
       user: "alice", name: "", intent: "", os: null, arch: null, labels: [], token: `t${acceptsTasks}${held}${cancelled}${mix}`, held, acceptsTasks,

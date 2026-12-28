@@ -2,23 +2,25 @@ import { ActionIcon, Group, Menu, Modal, SimpleGrid, Stack, Text, TextInput, But
 import { IconDots } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { api, ApiError } from "../api/client.ts";
-import { useAction, useApiQuery } from "../api/hooks.ts";
-import type { Machine, User } from "../api/types.ts";
+import { api } from "../api/client.ts";
+import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
+import type { Machine, SlurmAccess, User } from "../api/types.ts";
 import { Fact, Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { CapacityChart, CapacityKey } from "../components/charts.tsx";
-import { confirmDestructive } from "../components/confirm.tsx";
-import { capacityOver, currentUse, MACHINE_CHANGED, MACHINES, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { confirmDestructive, offerForce } from "../components/confirm.tsx";
+import { DataTable } from "../components/DataTable.tsx";
+import { chartsOf, currentUse, MACHINE_CHANGED, MACHINES, statusOf, useMachineHistory } from "../components/machine.tsx";
 import { SegmentBar } from "../components/marks.tsx";
+import { AccessState } from "../components/SlurmAccounts.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
 import { ago, cores, count, duration, memory, num, plural, size } from "../format.ts";
 import { TONE_COLOR } from "../theme.ts";
 
 const ADMIN = "/api/admin/machines";
 
-/** Changes the account and the work directory slaim uses on a machine. */
+/** Changes the account and the work directory slaim uses on a machine that is no partition. */
 function SshSettings({ machine: m, onClose }: { machine: Machine; onClose: () => void }) {
-  const [form, setForm] = useState({ sshUser: m.sshUser, workDir: m.workDir });
+  const [form, setForm] = useState({ sshUser: m.sshUser ?? "", workDir: m.workDir });
   const save = useAction({
     run: () => api<Machine>("POST", `${ADMIN}/${m.name}/ssh`, { sshUser: form.sshUser.trim(), workDir: form.workDir.trim() }),
     success: (saved) => (saved.status === "ready" ? `SSH settings of ${m.name} saved; the probe passed` : `SSH settings of ${m.name} saved, but the probe failed: ${saved.error ?? saved.status}`),
@@ -74,17 +76,7 @@ function MachineActions({ machine: m }: { machine: Machine }) {
     run: ({ force }: { force: boolean }) => api("DELETE", `${ADMIN}/${m.name}${force ? "?force=true" : ""}`),
     success: `${m.name} removed`,
     invalidates: MACHINE_CHANGED,
-    // The server refuses while tasks it has to kill may still run there, and says that `force` overrides it.
-    onError: (error, { force }) => {
-      if (force || !(error instanceof ApiError && error.status === 409 && error.message.includes("force=true"))) return false;
-      confirmDestructive({
-        title: `Force remove ${m.name}?`,
-        message: `${error.message} Forcing gives up on killing those tasks: do it only if the machine is gone for good.`,
-        confirmLabel: "Force remove",
-        onConfirm: () => removeMachine(true),
-      });
-      return true;
-    },
+    onError: (error, { force }) => !force && offerForce(error, { title: `Force remove ${m.name}?`, onlyIf: "the machine is gone for good", onConfirm: () => removeMachine(true) }),
   });
   const [, navigate] = useLocation();
   // Its page is gone with it, also for the back button.
@@ -110,7 +102,7 @@ function MachineActions({ machine: m }: { machine: Machine }) {
             {m.draining ? "Undrain" : "Drain"}
           </Menu.Item>
           <Menu.Item onClick={() => setEditingNote(true)}>Note</Menu.Item>
-          <Menu.Item onClick={() => setEditingSsh(true)}>SSH settings</Menu.Item>
+          {!m.slurm && <Menu.Item onClick={() => setEditingSsh(true)}>SSH settings</Menu.Item>}
           <Menu.Divider />
           <Menu.Item
             onClick={() =>
@@ -175,32 +167,60 @@ function Use({ scheduled, measured, measuredAs, total, format, warnWhenFull = fa
 /** How far back the charts look. */
 const HOURS = 24;
 
-/** The two charts: what was scheduled on the machine and what it measured over the last day. */
+/** The two charts: what was scheduled on the machine and what it measured over the last day, or how a partition's nodes were used. */
 function History({ machine: m }: { machine: Machine }) {
   const history = useMachineHistory(HOURS, m.name);
-  const over = capacityOver(m, history.data, HOURS);
   return (
     <Section title={`Last ${HOURS} hours`}>
       {history.error && <Notice tone="warning" title="Could not load the history">{history.error.message}</Notice>}
-      <div className="keys" style={{ margin: 0 }}><CapacityKey /></div>
+      <div className="keys" style={{ margin: 0 }}>{m.slurm ? <CapacityKey line="cores scheduled, all nodes" area="cores running, idle nodes" /> : <CapacityKey />}</div>
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="xl">
-        {m.capacity.cores > 0 && (
-          <CapacityChart
-            {...over.cores}
-            label="Cores scheduled and load over time"
-            format={(n) => `${num(n)} ${n === 1 ? "core" : "cores"}`}
-            read={(scheduled, load) => [scheduled !== null && `${num(scheduled)} ${scheduled === 1 ? "core" : "cores"} scheduled`, load === null ? "load not measured" : `load ${num(load)}`].filter(Boolean).join(", ")}
-          />
-        )}
-        {m.capacity.memoryMb > 0 && (
-          <CapacityChart
-            {...over.memory}
-            label="Memory scheduled and in use over time"
-            format={memory}
-            read={(scheduled, used) => [scheduled !== null && `${memory(scheduled)} scheduled`, used === null ? "use not measured" : `${memory(used)} in use`].filter(Boolean).join(", ")}
-          />
-        )}
+        {chartsOf(m, history.data, HOURS).map(({ data, label, format, read }) => <CapacityChart key={label} {...data} label={label} format={format} read={read} />)}
       </SimpleGrid>
+    </Section>
+  );
+}
+
+/** The account and the address at which slaim logs in; without the account if each user has their own there. */
+const login = ({ user, host, port }: { user: string | null; host: string; port: number | null }) => `${user === null ? "" : `${user}@`}${host}${port ? `:${port}` : ""}`;
+
+/** What there is to know of a partition besides: Slurm's own limits, and how slaim gets to it and gives it jobs. */
+function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size: slurmSize }, inSlurm: { accounts } }: { slurm: NonNullable<Machine["slurm"]>; inSlurm: NonNullable<Machine["inSlurm"]> }) {
+  return (
+    <>
+      {jumpHost && <Fact label="Jump host" value={login(jumpHost)} />}
+      <Fact label="Slurm partition" value={partition} />
+      {slurmSize && (
+        <>
+          <Fact label="Nodes" value={`${count(slurmSize.idleNodes)} of ${count(slurmSize.nodes)} idle`} />
+          <Fact label="Largest nodes" value={slurmSize.largestNodes.map((n) => `${plural(n.cores, "core")}, ${memory(n.memoryMb)}`).join("; or ")} />
+          <Fact label="Longest run" value={slurmSize.maxMinutes === null ? "no limit" : duration(slurmSize.maxMinutes * 60_000)} />
+        </>
+      )}
+      <Fact label="Users who can use it" value={`${count(accounts.working)}${accounts.connected > accounts.working ? `, and ${count(accounts.connected - accounts.working)} whose account does not work there` : ""}`} />
+      {setup && <Fact label="Setup line" value={<span className="mono">{setup}</span>} />}
+      {sbatchArgs && <Fact label="Arguments for sbatch" value={<span className="mono">{sbatchArgs}</span>} />}
+    </>
+  );
+}
+
+/** For admins: whose tasks can start on a partition, and why not those of others. */
+function Accounts({ machine: m }: { machine: Machine }) {
+  const accounts = useApiQuery<SlurmAccess[]>(`${ADMIN}/${m.name}/accounts`, { poll: POLL.slow });
+  return (
+    <Section title="Accounts" hint="Users connect their own accounts on the Account page. One that does not work is tried again every few minutes; but if the compute nodes did not see a task's directory, only when its user checks again.">
+      <DataTable
+        rows={accounts.data}
+        error={accounts.error} updatedAt={accounts.dataUpdatedAt}
+        rowKey={(a) => a.user}
+        empty="Nobody has connected an account."
+        columns={[
+          { header: "User", title: true, cell: (a) => a.user },
+          { header: "Username there", cell: (a) => a.username },
+          { header: "Slurm account", cell: (a) => a.account ?? <span className="muted">default</span> },
+          { header: "State", cell: (a) => <AccessState {...a} /> },
+        ]}
+      />
     </Section>
   );
 }
@@ -225,23 +245,33 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
       {m && now && (
         <>
           {m.error && <Notice tone="bad">{m.error}</Notice>}
+          {m.inSlurm?.accounts.working === 0 && (
+            <Notice title="It waits for an account that works">
+              slaim uses a Slurm cluster through its users' own accounts, and none works on this partition now. Connect yours on the <Link href="/account">Account page</Link>.
+            </Notice>
+          )}
           <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">
-            <Fact label="Cores" value={<Use scheduled={m.usedCores} measured={now.load1} measuredAs="load" total={m.capacity.cores} format={num} />} />
+            <Fact
+              label="Cores"
+              value={<Use scheduled={m.usedCores} measured={now.partition ? m.usedCores - now.partition.waitingCores : now.load1} measuredAs={now.partition ? "running" : "load"} total={m.capacity.cores} format={num} />}
+            />
             <Fact label="Memory" value={<Use scheduled={m.scheduledMemoryMb} measured={now.memoryInUseMb} measuredAs="in use" total={m.capacity.memoryMb} format={memory} warnWhenFull />} />
           </SimpleGrid>
           <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-            <Fact label="Running tasks" value={count(m.runningTasks)} />
+            <Fact label="Running tasks" value={`${count(m.runningTasks)}${m.inSlurm?.waitingTasks ? `, ${count(m.inSlurm.waitingTasks)} of them waiting in Slurm` : ""}`} />
             <Fact label="Queue" value={<Queue machine={m} />} />
             {m.capacity.gpus > 0 && <Fact label="GPUs" value={`${count(m.usedGpus)} / ${count(m.capacity.gpus)} in use`} />}
             <Fact label="Free disk" value={m.freeDiskMb == null ? "not measured" : size(m.freeDiskMb)} />
             <Fact label="System" value={m.os ? `${m.os} ${m.arch}` : "not probed"} />
             <Fact label="Labels" value={m.labels.join(", ") || "none"} />
-            <Fact label="Address" value={`${m.sshUser}@${m.host}${m.port ? `:${m.port}` : ""}`} />
+            <Fact label={m.slurm ? "Login node" : "Address"} value={login({ ...m, user: m.sshUser })} />
+            {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} />}
             <Fact label="Work directory" value={`~/${m.workDir}`} />
             <Fact label="Last measured" value={ago(m.measuredAt) || "never"} />
           </SimpleGrid>
           {m.note && <Fact label="Note" value={<span style={{ whiteSpace: "pre-wrap" }}>{m.note}</span>} />}
           <History machine={m} />
+          {m.slurm && me.isAdmin && <Accounts machine={m} />}
           {me.isAdmin && (
             <p className="sub">
               To remove the machine: drain it, wait for its tasks to finish, then remove it; tasks still in its queue go back to the global queue.

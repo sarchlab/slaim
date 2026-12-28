@@ -7,7 +7,7 @@ import type { OutputFile } from "../src/executor/types.ts";
 import type { JoinRequestView } from "../src/join.ts";
 import type { AgentStatus } from "../src/policy/engine.ts";
 import type { SchedulerParams } from "../src/scheduler.ts";
-import type { Attention, ClusterSummary } from "../src/views.ts";
+import type { Attention, ClusterSummary, MachineView, SlurmView } from "../src/views.ts";
 
 /**
  * The website keeps its own copy of the API's types, because the server's
@@ -47,7 +47,10 @@ test("the website's API types match the server's", () => {
   expectTypeOf<Extract<Web.Attention, { kind: "agent" }>>().toEqualTypeOf<Extract<Attention, { kind: "agent" }>>();
   expectTypeOf<Web.JoinRequest>().toEqualTypeOf<JoinRequestView>();
   // The views the API builds on top of the stored rows (src/api.ts).
-  type MachineUse = "capacity" | "runningTasks" | "usedCores" | "usedMemoryMb" | "scheduledMemoryMb" | "usedGpus" | "queue";
+  type MachineUse = "capacity" | "runningTasks" | "usedCores" | "usedMemoryMb" | "scheduledMemoryMb" | "usedGpus" | "queue" | "inSlurm";
   expectTypeOf<Omit<Web.Machine, MachineUse>>().toEqualTypeOf<Db.Machine>();
+  expectTypeOf<Web.Machine["inSlurm"]>().toEqualTypeOf<MachineView["inSlurm"]>();
+  expectTypeOf<Web.SlurmView>().toEqualTypeOf<SlurmView>();
+  expectTypeOf<Web.SlurmAccess>().toEqualTypeOf<Db.SlurmAccess>();
   expectTypeOf<Omit<Web.MemoryGroup, "mismatch">>().toEqualTypeOf<Db.MemoryGroup>();
 });

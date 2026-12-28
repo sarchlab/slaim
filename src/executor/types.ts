@@ -1,26 +1,66 @@
 import type { Readable } from "node:stream";
 
-/** How to reach a worker over SSH, and where slaim keeps its files there. */
-export interface Target {
+/** An account on a machine, as ssh is given it. */
+export interface Login {
+  user: string;
   host: string;
   port: number | null;
-  user: string;
+}
+
+/** How to reach a worker over SSH, and where slaim keeps its files there. */
+export interface Target extends Login {
   /** Relative to the SSH user's home. */
   workDir: string;
+  /** The private key of a slaim user, if this is their own account: it alone opens it. Without it, the head's key does. */
+  keyPath?: string;
+  /** The head's own login on a machine from where that account can be reached, if the head cannot reach it directly. */
+  jumpHost?: Login | null;
+  /** Tasks run there as jobs of Slurm, and the machine reached is only the cluster's login node. */
+  slurm?: SlurmTarget;
+}
+
+/** How jobs are given to one partition of a Slurm cluster. */
+export interface SlurmTarget {
+  partition: string;
+  /** A line of shell, from an admin, that makes Slurm's commands available; null if they are anyway. */
+  setup: string | null;
+  /** Further arguments for `sbatch`, from an admin and as in a shell; null for none. */
+  sbatchArgs: string | null;
+  /** The Slurm account that the user's jobs are charged to; null: the one that Slurm takes for them. */
+  account: string | null;
+  /** The longest that a job may run there; null: as long as it takes; left out: not known yet. */
+  maxMinutes?: number | null | undefined;
+}
+
+/** The address of a machine in one form, whichever way it was entered: users' accounts and host keys are kept by it. */
+export const addressKey = ({ host, port }: Pick<Target, "host" | "port">): string => `${host.toLowerCase()}:${port ?? 22}`;
+
+/** What a partition is, as Slurm tells it. */
+export interface PartitionSize {
+  nodes: number;
+  /** Those with nothing on them. */
+  idleNodes: number;
+  /** The nodes that no other surpasses in both, those with most cores first: a job must fit one of them. */
+  largestNodes: { cores: number; memoryMb: number }[];
+  /** The longest that a job may run; null: as long as it takes. */
+  maxMinutes: number | null;
 }
 
 export interface ProbeResult {
   os: string; // "linux" | "macos"
   arch: string; // "x86_64" | "arm64" | whatever `uname -m` says
+  /** Of a partition, this and the next are those of all its nodes together. */
   cores: number;
   memoryMb: number;
   freeDiskMb: number;
-  /** Load and free memory at the time of the probe. */
-  load1: number;
-  freeMemoryMb: number;
+  /** Load and free memory at the time of the probe; null for a partition, whose nodes slaim does not look at. */
+  load1: number | null;
+  freeMemoryMb: number | null;
   gpus: number;
   /** Tools slaim needs on the worker that were not found. */
   missingTools: string[];
+  /** Only of a partition. */
+  partition?: PartitionSize;
 }
 
 /** A file as machines keep it in their caches: known by what is in it, whatever it is called. */
@@ -43,23 +83,50 @@ export interface TaskSpec {
   env: Record<string, string>;
   /** Copied from the worker's cache, where they must be, before the command runs (default: none). */
   inputs?: TaskInput[];
+  /** What Slurm is asked for on a partition, and holds the task to (default: what it gives if not asked). */
+  cores?: number;
+  memoryMb?: number;
 }
 
 export type TaskStatus = (
+  /** Slurm has it and has not started it. */
+  | { state: "waiting" }
   /** `memoryMb`: what its processes use now, null if that could not be told. */
   | { state: "running"; memoryMb: number | null }
   /** `stderrTail`: text decoded from the last bytes of the task's stderr, null if it wrote none or they could not be read. */
   | { state: "exited"; exitCode: number; stderrTail: string | null }
-  /** No live process and no exit code: never started, or died with its worker. */
-  | { state: "gone" }
-) & { peakMemoryMb: number | null };
+  /** No live process and no exit code that counts: never started, died with its worker, or ended by Slurm, which may tell why. */
+  | { state: "gone"; why?: GoneReason | undefined }
+) & {
+  peakMemoryMb: number | null;
+  /** Only on a partition: the node it runs or ran on, and for how long, as far as that is known. */
+  node?: string | null;
+  ranMs?: number | null;
+};
+
+/** It ran for as long as a job may, it used more memory than Slurm was asked for, or its node has not found its directory. */
+export type GoneReason = "time_limit" | "memory_limit" | "directory_not_seen";
 
 export interface PollResult {
+  /** Without those of which nothing can be said yet. */
   tasks: Map<string, TaskStatus>;
-  load1: number;
-  freeMemoryMb: number;
-  freeDiskMb: number;
+  /** Only of a partition: those attempts that are still to be killed, as a submission on its way could not be stopped. */
+  undelivered?: string[];
+  /** These are null for a partition. */
+  load1: number | null;
+  freeMemoryMb: number | null;
+  freeDiskMb: number | null;
 }
+
+/**
+ * Whether what ssh said is that this account did not take the key. ssh names
+ * the account and the host, so that neither the refusal of a jump host nor
+ * anything that is said on the machine itself passes for it.
+ */
+export const isRefused = ({ user, host }: Pick<Login, "user" | "host">, said: string): boolean => said.includes(`${user}@${host.toLowerCase()}: Permission denied (`);
+
+/** A partition cannot be used, whoever asks. Without what ssh says: everybody may read it. */
+export class PartitionError extends Error {}
 
 export interface OutputFile {
   path: string;
@@ -76,6 +143,8 @@ export interface Executor {
    * only if the machine shows this host key; it is not remembered.
    */
   probe(target: Target, hostKey?: string): Promise<ProbeResult>;
+  /** Rejects, with the reason, if Slurm would not take a task for the partition from this account. Submits nothing. */
+  checkAccess(target: Target): Promise<void>;
   /**
    * From now on this host key is the only one accepted at the address,
    * whatever was known before. An address for which this was never called is
@@ -83,9 +152,14 @@ export interface Executor {
    */
   trustHostKey(address: Pick<Target, "host" | "port">, hostKey: string): void;
   /**
-   * Starts a task detached from the connection. The start may have to wait
+   * Starts a task detached from the connection, or on a partition hands it
+   * to Slurm, which starts it when it can. The start may have to wait
    * for its turn; `stillWanted` is asked right before the command is sent,
    * and if it says no, nothing is sent and the result is false.
+   *
+   * On a partition it rejects only if Slurm certainly has no job of it. If the
+   * answer is lost, Slurm may run the task all the same, so that it must not
+   * be started anywhere else: polls tell what has become of it.
    */
   startTask(target: Target, spec: TaskSpec, stillWanted?: () => boolean): Promise<boolean>;
   /**

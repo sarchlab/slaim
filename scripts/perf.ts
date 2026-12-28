@@ -21,11 +21,12 @@ import { createSlaim } from "../src/app.ts";
 import { parseConfig } from "../src/config.ts";
 import { schedulerInput } from "../src/dispatcher.ts";
 import { FakeExecutor } from "../src/executor/fake.ts";
+import { UserKeys } from "../src/keys.ts";
 import { agentTools, concernedWith, snapshot } from "../src/policy/tools.ts";
 import { work } from "../src/policy/work.ts";
 import { fingerprint, schedule } from "../src/scheduler.ts";
 import { machineViews } from "../src/views.ts";
-import { BIG_TASKS, seed } from "./seed.ts";
+import { addSlurmCluster, BIG_TASKS, seed } from "./seed.ts";
 
 const RUNS = Number(process.env.RUNS ?? 30);
 const TARGET_MS = 200;
@@ -51,7 +52,7 @@ const mixedJobId = slaim.store.transaction(() => {
     os: "linux", arch: null, labels: [], token: "slaim_job_perf_mixed", held: false,
     tasks: commands.map((command) => ({ command, env: {}, fingerprint: fingerprint(command), cores: 1, memoryMb: 1024, gpus: 0, diskMb: 0 })),
   });
-  const any = { cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 };
+  const any = [{ cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 }];
   for (const task of slaim.store.listTasks({ jobId, limit: MIXED })) {
     slaim.store.enqueue({ machine: "epyc-001", jobId, count: 1, firstIndex: task.idx, lastIndex: task.idx, fit: any });
     slaim.store.startTask(task.id);
@@ -150,7 +151,7 @@ const [, submitMs] = time(() => slaim.store.createJob({ user: "syifan", name: "s
 console.log(`Submitting a job of ${BIG_TASKS.toLocaleString()} tasks, in the database only: ${submitMs.toFixed(0)} ms.`);
 
 // The policy agent's queue operations, each one statement or transaction, on the big job.
-const fit = { cores: 256, memoryMb: 1_048_576, gpus: 0, diskMb: 1e9 };
+const fit = [{ cores: 256, memoryMb: 1_048_576, gpus: 0, diskMb: 1e9 }];
 const [moved, enqueueMs] = time(() => slaim.store.enqueue({ machine: "epyc-002", jobId: big, count: 5_000, fit }));
 const [, reorderMs] = time(() => slaim.store.reorder({ jobId: big, to: "front" }));
 const [, queuesMs] = time(() => slaim.store.queues());
@@ -169,7 +170,8 @@ console.log(
 // request after the other: one of them waits for the tool call and the pass,
 // which hold up the head. In-process requests issued as the tool returns run
 // before the pass begins.
-for (const m of slaim.store.listMachines()) executor.addWorker(m.host, { cores: m.cores ?? 1, memoryMb: m.memoryMb ?? 1 });
+addSlurmCluster(executor, (user) => new UserKeys(dataDir).ensure(user).keyPath);
+for (const m of slaim.store.listMachines()) if (!m.slurm) executor.addWorker(m.host, { cores: m.cores ?? 1, memoryMb: m.memoryMb ?? 1 });
 const ready = slaim.store.listMachines().filter((m) => m.status === "ready" && !m.draining && m.labels.includes("epyc")).map((m) => m.name);
 const entries = Array.from({ length: 200 }, (_, i) => ({ machine: ready[i % ready.length]!, jobId: big, count: 100 }));
 const runId = slaim.store.startAgentRun({ eventIds: [], provider: "perf", model: "perf", instructions: "", prompt: "" });

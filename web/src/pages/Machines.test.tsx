@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import type { MachineHistory } from "../api/types.ts";
-import { busy, json, machine, serveMachines, user } from "../test/machines.ts";
+import { busy, json, machine, partition, serveMachines, user } from "../test/machines.ts";
 import { renderApp } from "../test/render.tsx";
 import { Machines } from "./Machines.tsx";
 
@@ -139,4 +139,36 @@ test("other users see no way to add a machine", async () => {
   renderApp(<Machines me={user(false)} />, "/machines");
   await tile("marin-1");
   expect(screen.queryByText("Add a machine")).toBeNull();
+});
+
+test("a partition's tile tells the cores that run or wait in Slurm, and the idle nodes", async () => {
+  serveMachines([
+    partition(),
+    partition({ id: 10, name: "fresh", status: "unprobed", cores: null, memoryMb: null, capacity: { cores: 0, memoryMb: 0, gpus: 0 }, slurm: { partition: "long", jumpHost: null, setup: null, sbatchArgs: null, size: null }, runningTasks: 0, usedCores: 0, scheduledMemoryMb: 0, inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } }),
+  ]);
+  renderApp(<Machines me={user(false)} />, "/machines");
+  const known = await tile("cluster");
+  expect(known.textContent).toBe("cluster12 / 64 cores5 of 40 nodes idle");
+  expect(known.getAttribute("aria-label")).toBe("cluster, ready: 12 of 64 cores scheduled, 24.0 GB of 10 TB memory scheduled, 5 of 40 nodes idle, 3 running tasks (1 waiting in Slurm)");
+  expect(screen.getByText(/^of a Slurm partition, the area is cores that run/)).toBeTruthy();
+  // It waits for somebody's account, which is no failure.
+  expect((await tile("fresh")).textContent).toBe("freshwaits for an account");
+});
+
+test("admins can add a partition of a Slurm cluster, which has fields of its own", async () => {
+  const added = partition({ status: "unprobed" });
+  const writes = serveMachines([], { "POST /api/admin/machines": () => json(added, 201) });
+  renderApp(<Machines me={user(true)} />, "/machines");
+  await userEvent.click(await screen.findByLabelText("Partition of a Slurm cluster"));
+  expect(screen.queryByText("curl | sudo sh")).toBeNull();
+  expect(screen.queryByLabelText("SSH user")).toBeNull();
+  const button = screen.getByRole("button", { name: "Add partition" }) as HTMLButtonElement;
+  for (const [label, text] of [["Name", "cluster"], ["Login node", "login"], ["Port", "2222"], ["Partition", "batch"]] as const) await userEvent.type(screen.getByLabelText(label), text);
+  expect(button.disabled).toBe(true); // it must be said how much of it slaim may take
+  await userEvent.type(screen.getByLabelText("Max cores"), "64");
+  await userEvent.type(screen.getByLabelText(/^Jump host/), "gate:2222");
+  await userEvent.type(screen.getByLabelText(/^Setup line/), "module load slurm");
+  await userEvent.click(button);
+  expect(await screen.findByText("cluster added. It is ready once a user has connected an account that works there")).toBeTruthy();
+  expect(writes).toEqual([{ path: "POST /api/admin/machines", body: { name: "cluster", host: "login", port: 2222, labels: [], capCores: 64, slurm: { partition: "batch", jumpHost: "gate:2222", setup: "module load slurm" } } }]);
 });

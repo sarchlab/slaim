@@ -1,41 +1,47 @@
-import { Button, Loader, NativeSelect, SimpleGrid, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { useState } from "react";
+import { Button, Loader, NativeSelect, SegmentedControl, SimpleGrid, Stack, Text, TextInput, Tooltip } from "@mantine/core";
+import { Fragment, useState } from "react";
 import { Link } from "wouter";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
 import type { JoinInfo, Machine, MachineHistory, MemoryGroup, User } from "../api/types.ts";
 import { CopyBlock, Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
-import { CapacityKey, CapacityPlot, type CapacityData } from "../components/charts.tsx";
+import { CapacityKey, CapacityPlot } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { capacityOver, currentUse, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
-import { cores, count, memory, memoryShare, num, plural, size } from "../format.ts";
+import { chartsOf, currentUse, MACHINE_CHANGED, MACHINES, machinePath, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { cores, count, memory, num, plural, size } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const ADMIN = "/api/admin/machines";
 
-const BLANK = { name: "", host: "", sshUser: "", workDir: "", labels: "", capCores: "", capMemoryGb: "", capGpus: "" };
+const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", capCores: "", capMemoryGb: "", capGpus: "", partition: "", jumpHost: "", setup: "", sbatchArgs: "" };
+type Field = keyof typeof BLANK;
 const optional = (text: string) => text.trim() || undefined;
 const optionalNumber = (text: string) => (text.trim() ? Number(text) : undefined);
 
-function AddMachine() {
-  const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
+/** What is entered of a machine by hand, whether slaim runs the tasks there itself or gives them to Slurm. */
+function useMachineForm(slurm: boolean) {
   const [form, setForm] = useState(BLANK);
   const add = useAction({
     run: () =>
       api<Machine>("POST", ADMIN, {
         name: form.name.trim(),
         host: optional(form.host),
+        port: optionalNumber(form.port),
         sshUser: optional(form.sshUser),
         workDir: optional(form.workDir),
         labels: form.labels.split(",").map((l) => l.trim()).filter(Boolean),
         capCores: optionalNumber(form.capCores),
         capMemoryMb: form.capMemoryGb.trim() ? Number(form.capMemoryGb) * 1024 : undefined,
         capGpus: optionalNumber(form.capGpus),
+        slurm: slurm ? { partition: form.partition.trim(), jumpHost: optional(form.jumpHost), setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
       }),
-    success: (m) => (m.status === "ready" ? `${m.name} added and ready` : `${m.name} added, but the probe failed: ${m.error ?? m.status}`),
+    success: (m) =>
+      m.status === "ready" ? `${m.name} added and ready`
+      : m.slurm && !m.error ? `${m.name} added. It is ready once a user has connected an account that works there`
+      : `${m.name} added, but the probe failed: ${m.error ?? m.status}`,
     invalidates: MACHINE_CHANGED,
   });
-  const field = (key: keyof typeof BLANK, label: string, placeholder = "", numeric = false) => (
+  const field = (key: Field, label: string, placeholder = "", numeric = false) => (
     <TextInput
       label={label}
       placeholder={placeholder}
@@ -45,9 +51,62 @@ function AddMachine() {
       onChange={(e) => setForm({ ...form, [key]: e.currentTarget.value })}
     />
   );
+  return { form, field, pending: add.isPending, submit: (e: React.FormEvent) => (e.preventDefault(), add.mutate(undefined, { onSuccess: () => setForm(BLANK) })) };
+}
 
+/** A partition of a Slurm cluster is known by its login node; the accounts are its users'. */
+function AddPartition() {
+  const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
+  const { form, field, pending, submit } = useMachineForm(true);
+  return (
+    <>
+      <Text size="sm">
+        One partition of a Slurm cluster counts as one machine. slaim gives tasks to Slurm on its login node, each under the account of the user it belongs to: users connect theirs on the
+        Account page. The work directory is in their homes, which the compute nodes must see too. Max cores is how much slaim hands to Slurm at a time, for all users together.
+        The setup line makes Slurm's commands available there, and must end with status 0.
+      </Text>
+      <form onSubmit={submit}>
+        <Stack gap="sm" align="flex-start">
+          <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="sm" w="100%">
+            {field("name", "Name")}
+            {field("host", "Login node", "defaults to the name")}
+            {field("port", "Port", "22", true)}
+            {field("partition", "Partition")}
+            {field("capCores", "Max cores", "", true)}
+            {field("capMemoryGb", "Max memory (GB)", "all", true)}
+            {field("workDir", "Work directory", join.data?.workDir)}
+            {field("labels", "Labels", "comma separated")}
+          </SimpleGrid>
+          <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm" w="100%">
+            {field("jumpHost", "Jump host, if the head cannot reach the login node", "[user@]host[:port]")}
+            {field("setup", "Setup line for Slurm's commands", "e.g. . /etc/profile; module load slurm")}
+            {field("sbatchArgs", "Further arguments for sbatch", "e.g. --qos=low")}
+          </SimpleGrid>
+          <Button type="submit" disabled={!form.name.trim() || !form.partition.trim() || !form.capCores.trim()} loading={pending}>Add partition</Button>
+        </Stack>
+      </form>
+    </>
+  );
+}
+
+function AddMachine() {
+  const [kind, setKind] = useState("ssh");
   return (
     <Section title="Add a machine">
+      <SegmentedControl
+        aria-label="What to add" value={kind} onChange={setKind} style={{ alignSelf: "flex-start" }}
+        data={[{ value: "ssh", label: "Machine over SSH" }, { value: "slurm", label: "Partition of a Slurm cluster" }]}
+      />
+      {kind === "slurm" ? <AddPartition /> : <AddOverSsh />}
+    </Section>
+  );
+}
+
+function AddOverSsh() {
+  const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
+  const { form, field, pending, submit } = useMachineForm(false);
+  return (
+    <>
       <Text size="sm">
         Run this on the new machine. It creates the <b>{join.data?.sshUser ?? "service"}</b> account, installs the head's SSH key and shows a link: open it on any device and
         approve, and the machine appears here. On macOS, turn on Remote Login first.
@@ -68,7 +127,7 @@ function AddMachine() {
             </details>
           )}
           <Text size="sm">2. Register it. The head probes it over SSH; leave the limits empty to use the whole machine.</Text>
-          <form onSubmit={(e) => (e.preventDefault(), add.mutate(undefined, { onSuccess: () => setForm(BLANK) }))}>
+          <form onSubmit={submit}>
             <Stack gap="sm" align="flex-start">
               <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="sm" w="100%">
                 {field("name", "Name")}
@@ -80,12 +139,12 @@ function AddMachine() {
                 {field("capMemoryGb", "Max memory (GB)", "all", true)}
                 {field("capGpus", "Max GPUs", "all", true)}
               </SimpleGrid>
-              <Button type="submit" disabled={!form.name.trim()} loading={add.isPending}>Add and probe</Button>
+              <Button type="submit" disabled={!form.name.trim()} loading={pending}>Add and probe</Button>
             </Stack>
           </form>
         </Stack>
       </details>
-    </Section>
+    </>
   );
 }
 
@@ -99,30 +158,22 @@ const describe = (m: Machine): string => {
     now.load1 !== null && `load ${num(now.load1)}`,
     m.capacity.memoryMb > 0 && `${memory(m.scheduledMemoryMb)} of ${memory(m.capacity.memoryMb)} memory scheduled`,
     now.memoryInUseMb !== null && `${memory(now.memoryInUseMb)} in use`,
-    plural(m.runningTasks, "running task"),
+    now.partition?.nodes != null && `${count(now.partition.idleNodes ?? 0)} of ${plural(now.partition.nodes, "node")} idle`,
+    plural(m.runningTasks, "running task") + (m.inSlurm?.waitingTasks ? ` (${count(m.inSlurm.waitingTasks)} waiting in Slurm)` : ""),
     m.queue && `${plural(m.queue.tasks, "task")} in its queue`,
   ].filter(Boolean).join(", ");
 };
 
-const Strip = ({ caption, data }: { caption: string; data: CapacityData }) => (
-  <>
-    {caption}
-    <CapacityPlot {...data} height={22} />
-  </>
-);
-
-/** A machine at a glance: its state, and its cores and memory over the last hours if it is known to have any. Leads to its page. */
+/** A machine at a glance: its state, and its charts over the last hours. Leads to its page. */
 function Tile({ machine: m, history }: { machine: Machine; history: MachineHistory | undefined }) {
   const state = statusOf(m);
-  const over = capacityOver(m, history, HOURS);
   const what = describe(m);
   return (
     <Tooltip label={what} multiline maw={360} withinPortal openDelay={300}>
       <Link href={machinePath(m.name)} className="tile" aria-label={what}>
         <StateChip state={state} label={m.name} />
-        {state !== "ready" && <div>{state}</div>}
-        {m.capacity.cores > 0 && <Strip caption={`${cores(m.usedCores)} / ${cores(m.capacity.cores)} cores`} data={over.cores} />}
-        {m.capacity.memoryMb > 0 && <Strip caption={memoryShare(m.scheduledMemoryMb, m.capacity.memoryMb)} data={over.memory} />}
+        {state !== "ready" && <div>{m.slurm && state === "unprobed" && !m.error ? "waits for an account" : state}</div>}
+        {chartsOf(m, history, HOURS).map(({ caption, label, data }) => <Fragment key={label}>{caption}<CapacityPlot {...data} height={22} /></Fragment>)}
       </Link>
     </Tooltip>
   );
@@ -180,6 +231,7 @@ export function Machines({ me }: { me: User }) {
               <span className="muted">Last {HOURS} hours</span>
               <CapacityKey />
               <span className="muted">full height is the capacity slaim may use</span>
+              {shown.some((m) => m.slurm) && <span className="muted">of a Slurm partition, the area is cores that run (the others wait in Slurm), and idle nodes</span>}
             </div>
             <div className="tiles">
               {shown.map((m) => <Tile key={m.id} machine={m} history={history.data} />)}
@@ -189,6 +241,7 @@ export function Machines({ me }: { me: User }) {
               The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
               A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
               A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.
+              {shown.some((m) => m.slurm) && " On a partition of a Slurm cluster nothing is measured and no memory is kept free: Slurm starts the tasks, and ends those that use more than was booked if the cluster enforces memory."}
             </p>
           </>
         )}

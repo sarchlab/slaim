@@ -23,10 +23,10 @@ import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskSta
 
 export const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-const taskRoot = (workDir: string) => `"$HOME"/${sq(workDir)}`;
+export const taskRoot = (workDir: string) => `"$HOME"/${sq(workDir)}`;
 const cacheDir = (workDir: string) => `${taskRoot(workDir)}/cache`;
 
-function heredoc(path: string, content: string): string {
+export function heredoc(path: string, content: string): string {
   const delimiter = `SLAIM_${randomBytes(8).toString("hex")}`;
   return `cat > ${path} <<'${delimiter}'\n${content}\n${delimiter}\n`;
 }
@@ -129,18 +129,12 @@ fi
 echo "$code" > .slaim/exit_code.tmp && mv .slaim/exit_code.tmp .slaim/exit_code
 `.trim();
 
-/**
- * Starts a task so that it outlives the SSH session. sshd gives every session
- * its own process group, which the task inherits; that group is what a kill
- * signals later. (There is no `setsid` command on macOS.)
- */
-export function startScript(workDir: string, spec: TaskSpec): string {
+/** Makes a task attempt's directory with all that the wrapper needs in it, and goes there. */
+export function prepare(workDir: string, spec: TaskSpec): string {
   const env = Object.entries(spec.env)
     .map(([k, v]) => `export ${k}=${sq(v)}`)
     .join("\n");
   return [
-    "set -eu",
-    FUNCTIONS,
     `d=${taskRoot(workDir)}/${sq(spec.runDir)}`,
     `mkdir -p "$d/.slaim"`,
     `cd "$d"`,
@@ -152,6 +146,19 @@ export function startScript(workDir: string, spec: TaskSpec): string {
     heredoc(".slaim/env.sh", env),
     heredoc(".slaim/command.sh", spec.command),
     heredoc(".slaim/wrapper.sh", WRAPPER),
+  ].join("\n");
+}
+
+/**
+ * Starts a task so that it outlives the SSH session. sshd gives every session
+ * its own process group, which the task inherits; that group is what a kill
+ * signals later. (There is no `setsid` command on macOS.)
+ */
+export function startScript(workDir: string, spec: TaskSpec): string {
+  return [
+    "set -eu",
+    FUNCTIONS,
+    prepare(workDir, spec),
     `ps -o pgid= -p $$ | tr -d ' ' > .slaim/pgid`,
     `nohup /bin/sh .slaim/wrapper.sh > /dev/null 2>&1 < /dev/null &`,
     `echo $! > .slaim/pid`,
@@ -211,6 +218,8 @@ export function putInputScript(workDir: string, { hash, size }: CachedFile): str
   ].join("; ");
 }
 
+export const FREE_DISK = `echo "freedisk_kb $(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')"`;
+
 const METRICS = `
 if [ -r /proc/loadavg ]; then
   echo "load1 $(cut -d' ' -f1 /proc/loadavg)"
@@ -221,11 +230,28 @@ else
     /^Pages (free|inactive|speculative|purgeable)/ { n += $NF }
     END { printf "freemem_kb %d\\n", n * size / 1024 }'
 fi
-echo "freedisk_kb $(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')"
+${FREE_DISK}
 `.trim();
 
 /** How much of an exited task's stderr the poll brings back (as hex, so that any bytes fit on one line). */
 export const STDERR_TAIL_BYTES = 500;
+
+/**
+ * What the task attempt in DIR has left: `peak DIR` prints its peak memory,
+ * `stderr DIR` a line for the poll with the end of its stderr. Both read
+ * regular files only: the task can reach .slaim, and may have made either a
+ * FIFO or a link, and reading that could block the poll of all the others.
+ */
+export const LEFT_BEHIND = `
+peak() {
+  if [ -f "$1/.slaim/peak_kb" ] && [ ! -L "$1/.slaim/peak_kb" ]; then cat "$1/.slaim/peak_kb" 2>/dev/null; fi
+}
+stderr() {
+  if [ -f "$1/stderr" ] && [ ! -L "$1/stderr" ]; then
+    echo "stderr $1 $(tail -c ${STDERR_TAIL_BYTES} "$1/stderr" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n')"
+  fi
+}
+`.trim();
 
 /**
  * Kills are sent to a task's process group, and only while `owns` holds: a
@@ -239,6 +265,7 @@ export const STDERR_TAIL_BYTES = 500;
 export function pollScript(workDir: string, watch: string[], kill: string[]): string {
   return `
 ${FUNCTIONS}
+${LEFT_BEHIND}
 mkdir -p ${taskRoot(workDir)} && cd ${taskRoot(workDir)} || exit 1
 for t in ${kill.map(sq).join(" ")}; do
   if owns "$t"; then
@@ -260,23 +287,17 @@ for t in ${watch.map(sq).join(" ")}; do
   else
     st="gone -"
   fi
-  # Like stderr below, only from a regular file: the task can reach .slaim.
-  if [ -f "$s/peak_kb" ] && [ ! -L "$s/peak_kb" ]; then pk=$(cat "$s/peak_kb" 2>/dev/null); else pk=; fi
+  pk=$(peak "$t")
   echo "task $t $st \${pk:--} $now"
-  case "$st" in
-    # Only from a regular file: a task may have made its stderr a FIFO or a
-    # link, and reading that could block the poll of the whole machine.
-    exited*) if [ -f "$t/stderr" ] && [ ! -L "$t/stderr" ]; then
-        echo "stderr $t $(tail -c ${STDERR_TAIL_BYTES} "$t/stderr" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n')"
-      fi ;;
-  esac
+  case "$st" in exited*) stderr "$t" ;; esac
 done
 ${METRICS}
 echo done
 `.trim();
 }
 
-function fields(output: string): Map<string, string> {
+/** The lines of a script's output as values by their first word. */
+export function fields(output: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const line of output.split("\n")) {
     const space = line.indexOf(" ");
@@ -285,7 +306,7 @@ function fields(output: string): Map<string, string> {
   return map;
 }
 
-function number(map: Map<string, string>, key: string): number {
+export function number(map: Map<string, string>, key: string): number {
   const n = Number(map.get(key));
   if (map.get(key) === undefined || map.get(key) === "" || !Number.isFinite(n)) {
     throw new Error(`worker reported no valid ${key}`);
@@ -293,29 +314,36 @@ function number(map: Map<string, string>, key: string): number {
   return n;
 }
 
-export function parsePoll(output: string): PollResult {
+/** Kilobytes as a poll prints them, in MB; null for `-`. */
+export const mb = (kb: string | undefined): number | null => (kb === undefined || kb === "-" ? null : Number(kb) / 1024);
+
+/** What a poll prints of tasks: the fields after `task` of each, and the end of the stderr of those that left one, by run directory. */
+export function pollLines(output: string): { tasks: string[][]; stderr: Map<string, string> } {
   const lines = output.trim().split("\n");
   if (lines.at(-1) !== "done") throw new Error("incomplete poll output");
-  const tasks = new Map<string, TaskStatus>();
+  const tasks: string[][] = [];
   const stderr = new Map<string, string>();
   for (const line of lines) {
-    const [kind, dir, state, code, peak, now] = line.split(" ");
-    if (kind === "stderr" && dir) {
+    const [kind, ...rest] = line.split(" ");
+    if (kind === "stderr" && rest[0]) {
       // Cut at an arbitrary byte, so the first character may be broken: it decodes as a replacement character.
-      const text = Buffer.from(state ?? "", "hex").toString("utf8");
-      if (text) stderr.set(dir, text);
-      continue;
+      const text = Buffer.from(rest[1] ?? "", "hex").toString("utf8");
+      if (text) stderr.set(rest[0], text);
+    } else if (kind === "task" && rest[0]) {
+      tasks.push(rest);
     }
-    if (kind !== "task" || !dir) continue;
-    const mb = (kb: string | undefined) => (kb === undefined || kb === "-" ? null : Number(kb) / 1024);
-    const peakMemoryMb = mb(peak);
-    if (state === "exited") tasks.set(dir, { state, exitCode: Number(code), peakMemoryMb, stderrTail: null });
-    else if (state === "running") tasks.set(dir, { state, peakMemoryMb, memoryMb: mb(now) });
-    else if (state === "gone") tasks.set(dir, { state, peakMemoryMb });
   }
-  for (const [dir, text] of stderr) {
-    const status = tasks.get(dir);
-    if (status?.state === "exited") status.stderrTail = text;
+  return { tasks, stderr };
+}
+
+export function parsePoll(output: string): PollResult {
+  const { tasks: lines, stderr } = pollLines(output);
+  const tasks = new Map<string, TaskStatus>();
+  for (const [dir, state, code, peak, now] of lines) {
+    const peakMemoryMb = mb(peak);
+    if (state === "exited") tasks.set(dir!, { state, exitCode: Number(code), peakMemoryMb, stderrTail: stderr.get(dir!) ?? null });
+    else if (state === "running") tasks.set(dir!, { state, peakMemoryMb, memoryMb: mb(now) });
+    else if (state === "gone") tasks.set(dir!, { state, peakMemoryMb });
   }
   const f = fields(output);
   return {
@@ -327,6 +355,18 @@ export function parsePoll(output: string): PollResult {
 }
 
 const REQUIRED_TOOLS = ["curl", "ps", "awk", "nohup", "df", "find", "tar", "tail", "od"];
+
+/** Prints which of the tools are not there; leaves them in `missing`. */
+export const missing = (tools: string[]) => `
+missing=
+for tool in ${tools.join(" ")}; do
+  command -v "$tool" > /dev/null 2>&1 || missing="$missing $tool"
+done
+echo "missing $missing"
+`.trim();
+
+/** The other end of that. */
+export const missingTools = (f: Map<string, string>) => (f.get("missing") ?? "").split(" ").filter(Boolean);
 
 export function probeScript(workDir: string): string {
   return `
@@ -352,11 +392,7 @@ else
   gpus=0
 fi
 echo "gpus $gpus"
-missing=
-for tool in ${REQUIRED_TOOLS.join(" ")}; do
-  command -v "$tool" > /dev/null 2>&1 || missing="$missing $tool"
-done
-echo "missing $missing"
+${missing(REQUIRED_TOOLS)}
 `.trim();
 }
 
@@ -374,7 +410,7 @@ export function parseProbe(output: string): ProbeResult {
     load1: number(f, "load1"),
     freeMemoryMb: number(f, "freemem_kb") / 1024,
     gpus: number(f, "gpus"),
-    missingTools: (f.get("missing") ?? "").split(" ").filter(Boolean),
+    missingTools: missingTools(f),
   };
 }
 

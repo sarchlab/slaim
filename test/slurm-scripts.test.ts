@@ -1,0 +1,525 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { describe, expect, it } from "vitest";
+import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
+import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
+import { tempDir } from "./helpers.ts";
+import { LocalExecutor } from "./local-executor.ts";
+
+const attempt = "users/alice/jobs/3/7-0";
+const other = "users/alice/jobs/3/8-0";
+
+/**
+ * A cluster that is only its commands: small programs that write down what
+ * they were called with, and say what the test has them say. The real Slurm is
+ * for the integration tests.
+ */
+function cluster(slurm: Partial<SlurmTarget> = {}) {
+  const executor = new LocalExecutor({ slurmGraceSeconds: 60 });
+  const bin = tempDir();
+  const command = (name: string, script: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  /** What squeue lists: lines of name, state and run time. */
+  const queue = (...jobs: [dir: string, state: string, ran?: string][]) =>
+    writeFileSync(join(bin, "jobs"), jobs.map(([dir, state, ran = "1:00"]) => `slaim/${dir}|${state}|${ran}\n`).join(""));
+  /** Time goes by since a poll first found the attempt's job over, or none. */
+  const longAgo = (dir = attempt) => {
+    const then = Date.now() / 1000 - 61;
+    utimesSync(join(executor.dir(dir), ".slaim/ended"), then, then);
+  };
+  const log = join(bin, "log");
+  for (const name of ["sbatch", "scancel"]) command(name, `{ printf '%s' ${name}; printf ' [%s]' "$@"; echo; } >> ${log}; echo 'Submitted batch job 1'`);
+  command("squeue", `cat ${join(bin, "jobs")}`);
+  queue();
+  const target: Target = {
+    host: "login", port: null, user: "nobody", workDir: "slaim",
+    slurm: { partition: "batch", setup: `PATH=${bin}:$PATH`, sbatchArgs: null, account: null, ...slurm },
+  };
+  return {
+    executor, target, command, queue, longAgo,
+    has: (path: string, dir = attempt) => existsSync(join(executor.dir(dir), path)),
+    /** The calls of sbatch and scancel so far, in brackets each argument. */
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
+    start: (over = {}) => executor.startTask(target, { runDir: attempt, command: "echo hi", env: {}, cores: 1, memoryMb: 100, ...over }),
+    /** What Slurm does on a compute node. */
+    runJob: (dir = attempt) => execFileSync("sh", [".slaim/batch.sh", executor.dir(dir)], { cwd: executor.dir(dir), env: { ...process.env, HOME: executor.home, SLURMD_NODENAME: "node7" } }),
+    poll: (watch: string[], kill: string[] = []) => executor.poll(target, watch, kill),
+    status: async (dir = attempt) => (await executor.poll(target, [dir], [])).tasks.get(dir),
+  };
+}
+
+describe("starting tasks through Slurm", () => {
+  it("submits a batch script that runs the task as on other machines, and tells the node", async () => {
+    const c = cluster();
+    expect(await c.start({ command: 'echo "$A in $(pwd)"; echo problem >&2', env: { A: "it's $1" }, cores: 1.5, memoryMb: 1000.2 })).toBe(true);
+    const dir = c.executor.dir(attempt);
+    expect(c.calls()).toEqual([
+      `sbatch [--partition=batch] [--nodes=1] [--ntasks=1] [--cpus-per-task=2] [--mem=1001M] [--no-requeue] [--output=/dev/null] [--job-name=slaim/${attempt}] [.slaim/batch.sh] [${dir}]`,
+    ]);
+    // It holds the job's token, and strangers may have accounts there.
+    expect(statSync(join(dir, ".slaim")).mode & 0o777).toBe(0o700);
+
+    c.runJob();
+    expect(readFileSync(join(dir, "stdout"), "utf8")).toBe(`it's $1 in ${dir}\n`);
+    c.queue([attempt, "COMPLETED", "2:03"]);
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0, node: "node7", ranMs: 123_000, stderrTail: "problem\n" });
+  });
+
+  it("asks for the user's Slurm account and the longest time, and puts the admin's arguments behind, as a shell reads them", async () => {
+    const c = cluster({ account: "lab-1", maxMinutes: 2880, sbatchArgs: "--qos=low --comment='for slaim' --time=5" });
+    await c.start();
+    expect(c.calls()[0]).toContain("[--partition=batch] [--account=lab-1] [--time=2880] [--nodes=1]");
+    expect(c.calls()[0]).toContain("[--output=/dev/null] [--qos=low] [--comment=for slaim] [--time=5] [--job-name=");
+    const endless = cluster({ maxMinutes: null });
+    await endless.start();
+    expect(endless.calls()[0]).toContain("[--time=0]"); // no limit, whatever a job gets that does not say
+  });
+
+  it("checks an account with the same options, without submitting anything", async () => {
+    const c = cluster({ account: "lab-1", maxMinutes: 60, sbatchArgs: "--qos=low" });
+    await c.executor.checkAccess(c.target);
+    expect(c.calls()).toEqual([
+      "sbatch [--partition=batch] [--account=lab-1] [--time=60] [--nodes=1] [--ntasks=1] [--cpus-per-task=1] [--mem=100M] [--no-requeue] [--output=/dev/null] [--qos=low] [--test-only] [--wrap=true]",
+    ]);
+    expect(existsSync(join(c.executor.home, "slaim"))).toBe(true);
+    c.command("sbatch", "echo 'invalid account' >&2; exit 1");
+    await expect(c.executor.checkAccess(c.target)).rejects.toThrow("invalid account");
+    await expect(c.start()).rejects.toThrow("invalid account");
+  });
+
+  it("keeps the setup line from reading the script and from adding to its output", async () => {
+    const c = cluster();
+    c.target.slurm!.setup = `echo task ${attempt} RUNNING; cat; echo noise >&2; ${c.target.slurm!.setup} # a comment`;
+    await c.start();
+    expect(c.calls()).toHaveLength(1);
+    c.queue([other, "PENDING"]);
+    expect([...(await c.poll([other])).tasks]).toMatchObject([[other, { state: "waiting" }]]);
+  });
+
+  it("does nothing if the setup line fails, as Slurm's commands may be those of another cluster then", async () => {
+    // The first ends with a status, the others end the shell, of which the last would pass for no answer.
+    for (const fails of ["false", ". /nowhere/profile", "exit 0", "exit 255"]) {
+      const c = cluster();
+      await c.start();
+      const { setup } = c.target.slurm!;
+      c.target.slurm!.setup += `; ${fails}`;
+      const failed = /exit 97\): the setup line failed; it must end with status 0/;
+      await expect(c.poll([attempt], [other])).rejects.toThrow(failed);
+      expect([c.has(".slaim/ended"), c.has(".slaim/killed"), c.has("", other)]).toEqual([false, false, false]);
+      await expect(c.start({ runDir: other })).rejects.toThrow(failed);
+      await expect(c.executor.checkAccess(c.target)).rejects.toThrow(failed);
+      await expect(c.executor.probe(c.target)).rejects.toThrow(failed);
+      expect(c.calls()).toHaveLength(1);
+      c.target.slurm!.setup = setup;
+      c.queue([attempt, "RUNNING"]);
+      expect(await c.status()).toMatchObject({ state: "running" });
+    }
+  });
+
+  it("asks Slurm as if nothing in the account's environment told its commands what to show, but in the cluster that is chosen there", async () => {
+    const c = cluster();
+    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT"];
+    const kept = ["SLURM_CONF", "SLURM_CLUSTERS", "SBATCH_QOS", "MY_SQUEUE_ALL"];
+    c.target.slurm!.setup += `; export ${[...misleading, ...kept].map((v) => `${v}=x`).join(" ")} TEXT='two\nlines'`;
+    const seen = join(c.executor.home, "seen");
+    const look = `for v in ${[...misleading, ...kept].join(" ")}; do if printenv $v > /dev/null; then echo "\${0##*/} $v"; fi; done >> ${seen}`;
+    for (const name of ["sbatch", "scancel", "scontrol"]) c.command(name, look);
+    c.command("squeue", `${look}; cat "$(dirname "$0")/jobs"`);
+    c.command("sinfo", `${look}; echo 4 4000 idle 1:00`);
+    await c.start();
+    await c.executor.checkAccess(c.target);
+    c.queue([attempt, "RUNNING"]);
+    await c.poll([], [attempt]);
+    await c.executor.probe(c.target).catch(() => {}); // these commands do not say enough for it
+    const commands = ["sbatch", "scancel", "scontrol", "sinfo", "squeue"];
+    expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))].sort()).toEqual(commands.flatMap((name) => kept.map((v) => `${name} ${v}`)).sort());
+  });
+
+  it("takes the name of a cluster, which old versions print first if one is chosen, neither for a job nor for a node", async () => {
+    const c = cluster();
+    c.command("squeue", `echo "CLUSTER: big"; cat "$(dirname "$0")/jobs"`);
+    c.command("sinfo", 'echo "CLUSTER: big"; case "$*" in *%N*) echo node7 ;; *) echo "4 4000 idle 1:00:00" ;; esac');
+    c.command("scontrol", `[ "$4" = node7 ] && echo "Arch=x86_64 OS=Linux"`);
+    expect(await c.executor.probe(c.target)).toMatchObject({ arch: "x86_64", partition: { nodes: 1 } });
+
+    c.command("sbatch", "echo 'Requested node configuration is not available' >&2; exit 1");
+    await expect(c.start()).rejects.toThrow("not available");
+    c.queue([other, "RUNNING"]);
+    expect(await c.start({ runDir: other })).toBe(true);
+    expect([...(await c.poll([attempt, other])).tasks]).toMatchObject([[other, { state: "running" }]]);
+  });
+
+  it("submits nothing for an attempt that was killed before, and runs nothing of one killed since", async () => {
+    const c = cluster();
+    await c.poll([], [attempt]);
+    expect(await c.start()).toBe(true);
+    expect(c.calls()).toEqual([]);
+
+    await c.start({ runDir: other });
+    expect(c.calls()).toHaveLength(1);
+    await c.poll([], [other]); // squeue does not know the job yet
+    expect(c.calls()).toHaveLength(1);
+    c.runJob(other);
+    expect(c.has("stdout", other)).toBe(false);
+  });
+
+  it("runs nothing of a submission that gets there while its kill is under way", async () => {
+    const c = cluster();
+    await c.start();
+    // Slurm starts the job as soon as it has answered that there is none.
+    c.command("squeue", `cd "$HOME/slaim/${attempt}" && sh .slaim/batch.sh "$PWD" >&2`);
+    expect(await c.poll([], [attempt])).toMatchObject({ undelivered: [] });
+    expect(c.has(".slaim/node")).toBe(true);
+    expect(c.has("stdout")).toBe(false);
+  });
+
+  it("goes on with a kill that finds neither a job nor room for its mark, and answers about the other tasks", async () => {
+    const c = cluster();
+    mkdirSync(c.executor.dir(attempt), { recursive: true });
+    writeFileSync(join(c.executor.dir(attempt), ".slaim"), ""); // so that nothing can be written there
+    c.queue([other, "RUNNING"]);
+    const { tasks, undelivered } = await c.poll([other], [attempt]);
+    expect(tasks.get(other)).toMatchObject({ state: "running" });
+    expect(undelivered).toEqual([attempt]);
+    // Once Slurm has the job, there is one to cancel.
+    c.queue([attempt, "PENDING"]);
+    expect(await c.poll([], [attempt])).toMatchObject({ undelivered: [] });
+    expect(c.calls()).toEqual([expect.stringMatching(/^scancel .*\[--name=slaim\/users\/alice\/jobs\/3\/7-0\]$/)]);
+  });
+});
+
+describe("a start without an answer", () => {
+  it("counts as one, as Slurm may have the job: polls find it", async () => {
+    const c = cluster();
+    // The connection breaks when Slurm has just taken the job.
+    c.command("sbatch", `echo "slaim/${attempt}|PENDING|0:00" > "$(dirname "$0")/jobs"; kill -9 0`);
+    expect(await c.start()).toBe(true);
+    expect(await c.status()).toMatchObject({ state: "waiting" });
+  });
+
+  it("is given up some time after a poll has found no job, and does not run if it gets there later", async () => {
+    const c = cluster();
+    c.executor.instead = "echo 'Connection closed by remote host' >&2; exit 255";
+    expect(await c.start()).toBe(true);
+    c.executor.instead = null;
+    expect(await c.status()).toBeUndefined();
+    expect(statSync(join(c.executor.dir(attempt), ".slaim")).mode & 0o777).toBe(0o700); // the late start is to find it as it would make it
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone", why: undefined });
+    await c.start();
+    expect(c.calls()).toEqual([]);
+  });
+
+  it("is not given up as long as nothing could stop it", async () => {
+    const c = cluster();
+    mkdirSync(c.executor.dir(attempt), { recursive: true });
+    writeFileSync(join(c.executor.dir(attempt), ".slaim"), "");
+    expect(await c.status()).toBeUndefined();
+  });
+
+  it("is not given up if the job begins when Slurm has just answered that there is none, and the time ends then too", async () => {
+    const c = cluster();
+    await c.start();
+    expect(await c.status()).toBeUndefined();
+    // The command begins, and has left no exit code yet.
+    writeFileSync(join(c.executor.dir(attempt), ".slaim/wrapper.sh"), "touch began\n");
+    c.command("squeue", `cd "$HOME/slaim/${attempt}" && touch -t 202001010000 .slaim/ended && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD" >&2`);
+    expect(await c.status()).toBeUndefined();
+    expect(c.has("began")).toBe(true);
+    c.command("squeue", 'cat "$(dirname "$0")/jobs"');
+    c.queue([attempt, "RUNNING"]);
+    expect(await c.status()).toMatchObject({ state: "running", node: "node7" });
+    expect(c.has(".slaim/killed")).toBe(false);
+  });
+
+  it("has all its time for the exit code still if it gets there after a poll", async () => {
+    const c = cluster();
+    await c.start();
+    for (const state of ["PENDING", "RUNNING", "COMPLETED"]) {
+      c.queue();
+      expect(await c.status()).toBeUndefined();
+      c.longAgo();
+      c.queue([attempt, state]);
+      if (state === "COMPLETED") expect(await c.status()).toBeUndefined();
+      else {
+        expect(await c.status()).toMatchObject({ state: state === "PENDING" ? "waiting" : "running" });
+        expect(c.has(".slaim/killed")).toBe(false);
+      }
+    }
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone" });
+  });
+
+  it("is one that failed if ssh says that the account does not take the key, or Slurm refuses the job", async () => {
+    const c = cluster();
+    c.executor.instead = "echo 'nobody@login: Permission denied (publickey).' >&2; exit 255";
+    await expect(c.start()).rejects.toThrow("Permission denied");
+    c.executor.instead = null;
+    c.command("sbatch", "echo 'invalid account' >&2; exit 1");
+    await expect(c.start()).rejects.toThrow("invalid account");
+    // If Slurm takes it later all the same, it does not run.
+    c.runJob();
+    expect(c.has("stdout")).toBe(false);
+  });
+
+  it("is not one that failed if only Slurm's answer to sbatch came too late", async () => {
+    const c = cluster();
+    c.command("sbatch", `echo "slaim/${attempt}|PENDING|0:00" > "$(dirname "$0")/jobs"; echo 'Socket timed out on send/recv operation' >&2; exit 1`);
+    expect(await c.start()).toBe(true);
+    c.runJob();
+    expect(c.has("stdout")).toBe(true);
+    // Whether it has the job, Slurm does not say either.
+    c.command("squeue", "echo 'Unable to contact slurm controller' >&2; exit 1");
+    expect(await c.start({ runDir: other })).toBe(true);
+    c.runJob(other);
+    expect(c.has("stdout", other)).toBe(true);
+  });
+
+  it("runs nothing if it failed as far as anybody could see, and Slurm takes the job right then", async () => {
+    const c = cluster();
+    c.command("sbatch", "echo 'Socket timed out on send/recv operation' >&2; exit 1");
+    // Slurm starts the job as soon as it has answered that there is none.
+    const starts = `(cd "$HOME/slaim/${attempt}" && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD") >&2`;
+    c.command("squeue", starts);
+    await expect(c.start()).rejects.toThrow("Socket timed out");
+    expect(c.has(".slaim/node")).toBe(true);
+    expect(c.has("stdout")).toBe(false);
+  });
+
+  it("is given up if the job began while the start still had to find out that Slurm has it", async () => {
+    const c = cluster();
+    c.command("sbatch", "echo 'Socket timed out on send/recv operation' >&2; exit 1");
+    c.command("squeue", `(cd "$HOME/slaim/${attempt}" && SLURMD_NODENAME=node7 sh .slaim/batch.sh "$PWD") >&2; echo "slaim/${attempt}|COMPLETED|0:00"`);
+    expect(await c.start()).toBe(true);
+    expect(c.has("stdout")).toBe(false);
+    c.queue([attempt, "COMPLETED", "0:00"]);
+    c.command("squeue", 'cat "$(dirname "$0")/jobs"');
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone", why: undefined, node: "node7" });
+  });
+
+  it("does not take away the mark of a kill that comes while it finds out", async () => {
+    const c = cluster();
+    c.command("sbatch", "exit 1");
+    c.command("squeue", `touch "$HOME/slaim/${attempt}/.slaim/killed"; echo "slaim/${attempt}|PENDING|0:00"`);
+    expect(await c.start()).toBe(true);
+    c.runJob();
+    expect(c.has("stdout")).toBe(false);
+  });
+
+  it("runs if Slurm has taken it after all, although the start had found that it had not, and could not say so", async () => {
+    const c = cluster();
+    c.command("sbatch", "exit 1");
+    await expect(c.start()).rejects.toThrow();
+    c.queue([attempt, "PENDING"]);
+    expect(await c.status()).toMatchObject({ state: "waiting" });
+    c.runJob();
+    expect(c.has("stdout")).toBe(true);
+  });
+});
+
+describe("what slaim keeps in an account", () => {
+  const file = { hash: "a".repeat(64), size: 3 };
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  it("is for its owner only, whatever comes first, and what is uploaded can be run", async () => {
+    const first: [string, (c: ReturnType<typeof cluster>) => Promise<unknown>][] = [
+      ["check", (c) => c.executor.checkAccess(c.target)],
+      ["probe", (c) => c.executor.probe(c.target).catch(() => {})], // which does not get far, for lack of a sinfo
+      ["poll", (c) => c.poll([], [attempt])],
+      ["start", (c) => c.start()],
+      ["inputs", (c) => c.executor.missingInputs(c.target, [file], new AbortController().signal)],
+      ["input", (c) => c.executor.putInput(c.target, file, Readable.from([Buffer.from("abc")]), new AbortController().signal)],
+    ];
+    for (const [name, run] of first) {
+      const c = cluster();
+      await run(c);
+      expect([name, ...["", "cache", "users"].map((dir) => mode(c.executor.dir(dir)))]).toEqual([name, 0o700, 0o700, 0o700]);
+      if (name === "input") expect(mode(c.executor.dir(`cache/${file.hash}`))).toBe(0o755);
+    }
+  });
+
+  it("is so also in a directory that was there before, but stays open if the owner has opened it", async () => {
+    const c = cluster();
+    mkdirSync(c.executor.dir(""));
+    chmodSync(c.executor.dir(""), 0o755);
+    await c.start();
+    expect(["", "cache", "users"].map((dir) => mode(c.executor.dir(dir)))).toEqual([0o755, 0o700, 0o700]);
+    chmodSync(c.executor.dir("users"), 0o750);
+    await c.start({ runDir: other });
+    expect(mode(c.executor.dir("users"))).toBe(0o750);
+  });
+
+  it("leaves the task the umask of the account", async () => {
+    const c = cluster();
+    c.target.slurm!.setup += "; umask 027";
+    c.command("sbatch", `umask > "$HOME/umask"`);
+    await c.start();
+    expect(readFileSync(join(c.executor.home, "umask"), "utf8")).toMatch(/^0*27\n$/);
+  });
+});
+
+describe("asking Slurm about tasks", () => {
+  it("cancels by name what waits or runs, and nothing that is over", async () => {
+    const c = cluster();
+    const [waits, runs, over] = ["1-0", "2-0", "3-0"].map((t) => `users/alice/jobs/1/${t}`) as [string, string, string];
+    c.queue([waits, "PENDING", "0:00"], [runs, "RUNNING"], [over, "COMPLETED"]);
+    await c.poll([], [waits, runs, over]);
+    const me = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+    expect(c.calls()).toEqual([waits, runs].map((dir) => `scancel [--user=${me}] [--name=slaim/${dir}]`));
+    // Else the kill would count as delivered.
+    c.command("scancel", "exit 1");
+    await expect(c.poll([], [runs])).rejects.toThrow();
+  });
+
+  it("fails if squeue does: that is not to pass for no jobs", async () => {
+    const c = cluster();
+    await c.start();
+    c.command("squeue", "echo 'Unable to contact slurm controller' >&2; exit 1");
+    await expect(c.poll([attempt])).rejects.toThrow("Unable to contact slurm controller");
+  });
+
+  it("waits a while for the exit code of a job that is over, as other nodes may see a new file late", async () => {
+    const c = cluster();
+    await c.start();
+    c.queue();
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone", why: undefined });
+    writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "3\n");
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 3 });
+  });
+
+  it("goes by what Slurm said last of a job that it has forgotten since", async () => {
+    const c = cluster();
+    await c.start();
+    c.queue([attempt, "FAILED", "0:07"]);
+    expect(await c.status()).toBeUndefined();
+    c.queue();
+    expect(await c.status()).toBeUndefined();
+    c.longAgo();
+    expect(await c.status()).toMatchObject({ state: "gone", why: "directory_not_seen", ranMs: 7000 });
+    // Also if there is an exit code, and the answer to the poll that said more was lost.
+    c.queue([attempt, "RUNNING"]);
+    await c.poll([attempt]);
+    writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "137\n");
+    c.queue([attempt, "OUT_OF_MEMORY", "0:07"]);
+    await c.poll([attempt]);
+    c.queue();
+    expect(await c.status()).toMatchObject({ state: "gone", why: "memory_limit" });
+  });
+
+  it("waits for it also if Slurm ended the job, whose command may have ended well just before", async () => {
+    for (const [state, why] of [["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"], ["NODE_FAIL", undefined]] as const) {
+      const c = cluster();
+      for (const dir of [attempt, other]) {
+        await c.start({ runDir: dir });
+        writeFileSync(join(c.executor.dir(dir), ".slaim/node"), "node7\n");
+      }
+      c.queue([attempt, state, "0:07"], [other, state, "0:07"]);
+      expect((await c.poll([attempt, other])).tasks.size).toBe(0);
+      c.queue(); // Slurm forgets them meanwhile
+      expect((await c.poll([attempt, other])).tasks.size).toBe(0);
+      writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "0\n");
+      expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0 });
+      c.longAgo(other);
+      expect(await c.status(other)).toMatchObject({ state: "gone", why, ranMs: 7000 });
+    }
+  });
+
+  it("cannot tell the reason if Slurm forgot the job before anybody could ask", async () => {
+    const c = cluster();
+    await c.start({ command: "kill -KILL $$" });
+    c.runJob();
+    c.queue();
+    // All that is left is what its end left behind.
+    expect(await c.status()).toMatchObject({ state: "exited", exitCode: 137, node: "node7" });
+
+    await c.start({ runDir: other });
+    writeFileSync(join(c.executor.dir(other), ".slaim/node"), "node7\n");
+    expect(await c.status(other)).toBeUndefined();
+    c.longAgo(other);
+    expect(await c.status(other)).toMatchObject({ state: "gone", why: undefined, node: "node7" });
+  });
+
+  it("does not wait for the exit code of a job that is over where nothing can be written any more", async () => {
+    const c = cluster();
+    mkdirSync(c.executor.dir(attempt), { recursive: true });
+    writeFileSync(join(c.executor.dir(attempt), ".slaim"), "");
+    c.queue([attempt, "FAILED"]);
+    expect(await c.status()).toMatchObject({ state: "gone" });
+  });
+});
+
+describe("what Slurm's answer means", () => {
+  const says = (state: string, { ran = "10:00", code = "-", node = "node7", peak = "-", lost = "-" } = {}) =>
+    parsePoll(`task ${attempt} ${state} ${ran} ${code} ${node} ${peak} ${lost}\ndone`).tasks.get(attempt);
+
+  it.each(["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD"])("%s: the task waits", (state) => {
+    expect(says(state, { ran: "0:00", node: "-" })).toMatchObject({ state: "waiting", node: null, ranMs: null });
+  });
+  it.each(["RUNNING", "COMPLETING", "SUSPENDED", "A_STATE_OF_LATER"])("%s: the task runs, also if an exit code is there that Slurm may still explain", (state) => {
+    expect(says(state)).toMatchObject({ state: "running", node: "node7", ranMs: 600_000 });
+    expect(says(state, { code: "137" })).toMatchObject({ state: "running" });
+  });
+  it.each(["COMPLETING", "COMPLETED", "TIMEOUT", "NODE_FAIL", "-"])("%s with exit code 0: it succeeded", (state) => {
+    expect(says(state, { code: "0" })).toMatchObject({ state: "exited", exitCode: 0 });
+  });
+  it.each([["TIMEOUT", "time_limit"], ["OUT_OF_MEMORY", "memory_limit"]])("%s: ended at a limit, whatever exit code its end left behind", (state, why) => {
+    expect(says(state)).toBeUndefined();
+    expect(says(state, { lost: "yes" })).toMatchObject({ state: "gone", why });
+    expect(says(state, { code: "137", peak: "2048" })).toMatchObject({ state: "gone", why, peakMemoryMb: 2 });
+  });
+  it.each(["CANCELLED", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"])("%s: gone, and not by its own doing", (state) => {
+    expect(says(state, { code: "143" })).toMatchObject({ state: "gone", why: undefined });
+  });
+  it.each(["COMPLETED", "FAILED", "-"])("%s with another exit code: it failed", (state) => {
+    expect(says(state, { code: "3" })).toMatchObject({ state: "exited", exitCode: 3 });
+  });
+  it("without an exit code: nothing for some time, then gone, for lack of its directory if no node was in it", () => {
+    for (const state of ["COMPLETED", "FAILED", "-"]) {
+      expect(says(state)).toBeUndefined();
+      expect(says(state, { lost: "yes" })).toMatchObject({ state: "gone", why: undefined });
+    }
+    expect(says("FAILED", { node: "-", ran: "0:00", lost: "yes" })).toMatchObject({ state: "gone", why: "directory_not_seen", ranMs: null });
+    expect(says("-", { node: "-", lost: "yes" })).toMatchObject({ state: "gone", why: undefined });
+  });
+  it.each([["0:07", 7], ["59:59", 3599], ["2:00:00", 7200], ["1-00:00:01", 86_401], ["INVALID", null]])("a run time of %s", (ran, seconds) => {
+    expect(says("RUNNING", { ran })).toMatchObject({ ranMs: seconds === null ? null : seconds * 1000 });
+  });
+});
+
+describe("what a partition is", () => {
+  const nodes = (...lines: string[]) => ["missing ", ...lines.map((l) => `nodes ${l}`), "arch x86_64", "os Linux", "freedisk_kb 2048"].join("\n");
+
+  it("adds up its nodes, and tells those that a single task may fill", () => {
+    const probe = parseProbe(nodes("   3 64 256000 idle 2-12:00:00", "   2 64 256000 mix 2-12:00:00", "   1 16 1024000 idle~ 2-12:00:00", "   1 8 1000 down* 2-12:00:00"), "batch");
+    expect(probe).toEqual({
+      os: "linux", arch: "x86_64", cores: 5 * 64 + 16 + 8, memoryMb: 5 * 256000 + 1024000 + 1000, freeDiskMb: 2, load1: null, freeMemoryMb: null, gpus: 0, missingTools: [],
+      partition: { nodes: 7, idleNodes: 4, largestNodes: [{ cores: 64, memoryMb: 256000 }, { cores: 16, memoryMb: 1024000 }], maxMinutes: 3600 },
+    });
+    expect(parseProbe(nodes("1 4 4000 alloc infinite"), "batch").partition).toMatchObject({ idleNodes: 0, maxMinutes: null });
+  });
+
+  it("says what is wrong if there is none, or no Slurm", () => {
+    expect(() => parseProbe(nodes(), "batch")).toThrow(new PartitionError("Slurm has no partition batch there, or it has no nodes"));
+    expect(() => parseProbe("missing sinfo sbatch\n", "batch")).toThrow(PartitionError);
+    expect(() => parseProbe("missing sinfo sbatch\n", "batch")).toThrow(/no sinfo, sbatch.*setup line/);
+  });
+
+  it("is asked of the commands that the setup line brings", async () => {
+    const c = cluster();
+    await expect(c.executor.probe(c.target)).rejects.toThrow(/no sinfo, scontrol/);
+    c.command("sinfo", 'case "$*" in *%N*) echo node7 ;; *) echo "4 4000 idle 1:00:00"; echo "4 4000 idle 1:00:00" ;; esac');
+    c.command("scontrol", "echo '   NodeName=node7 Arch=aarch64 CoresPerSocket=4'; echo '   OS=Linux 6.1.0 #1 SMP'");
+    expect(await c.executor.probe(c.target)).toMatchObject({ os: "linux", arch: "arm64", cores: 8, partition: { nodes: 2, idleNodes: 2, largestNodes: [{ cores: 4, memoryMb: 4000 }], maxMinutes: 60 } });
+    c.command("sinfo", "true");
+    await expect(c.executor.probe(c.target)).rejects.toThrow(PartitionError);
+  });
+});

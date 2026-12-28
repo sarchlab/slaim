@@ -1,10 +1,8 @@
-import { limits, reservedMemoryMb, runDir, type Job, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
+import { admits, limits, ownerOf, reservedMemoryMb, runDir, userKey, type Job, type Machine, type ScheduledTask, type Store, type Task } from "./db.ts";
 import type { Executor, Target, TaskInput } from "./executor/types.ts";
 import { InputMissing, type InputDelivery } from "./inputs.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { isTooLarge, schedule, type MachineState, type SchedulerInput, type SchedulerParams } from "./scheduler.ts";
-
-export const targetOf = (m: Pick<Machine, "host" | "port" | "sshUser" | "workDir">): Target => ({ host: m.host, port: m.port, user: m.sshUser, workDir: m.workDir });
 
 /**
  * What the scheduler needs to know about a machine. A machine starts tasks
@@ -16,6 +14,7 @@ function machineState(m: Machine, params: SchedulerParams): MachineState {
     name: m.name,
     schedulable: m.status === "ready" && !m.draining && m.measuredAt !== null,
     capacity: limits(m, params),
+    admits: admits(m, params),
     cores: m.cores ?? 0,
     load1: m.load1,
     freeMemoryMb: m.freeMemoryMb,
@@ -24,7 +23,14 @@ function machineState(m: Machine, params: SchedulerParams): MachineState {
   };
 }
 
-const base = ({ id, machine, bookedMemoryMb, cores, memoryMb, gpus, diskMb }: ScheduledTask) => ({ id, machine, bookedMemoryMb, declared: { cores, memoryMb, gpus, diskMb } });
+/** The tasks as the scheduler sees them. Slurm gives out whole cores only. */
+function base(store: Store, tasks: ScheduledTask[]) {
+  const partitions = new Set(store.partitionsAt().map((m) => m.name));
+  return tasks.map(({ id, machine, bookedMemoryMb, cores, memoryMb, gpus, diskMb, startedAt, peakMemoryMb }) => ({
+    id, machine, bookedMemoryMb, startedAt, peakMemoryMb,
+    declared: { cores: partitions.has(machine) ? Math.ceil(cores) : cores, memoryMb, gpus, diskMb },
+  }));
+}
 
 /**
  * The scheduler's input without the pending tasks: enough to work out what
@@ -32,7 +38,8 @@ const base = ({ id, machine, bookedMemoryMb, cores, memoryMb, gpus, diskMb }: Sc
  * many tasks wait in the machines' queues. A machine that still has an
  * attempt to kill takes no tasks until a poll has delivered the kill: what
  * the attempt uses, e.g. a GPU, is no longer booked, but still in use. A
- * scheduling pass follows every poll.
+ * scheduling pass follows every poll. On a partition Slurm knows what is
+ * still in use, and one user's kill must not keep the others waiting.
  */
 export function usageInput(store: Store): SchedulerInput {
   const params = store.getParams();
@@ -40,23 +47,24 @@ export function usageInput(store: Store): SchedulerInput {
   return {
     machines: store.listMachines().map((m) => {
       const state = machineState(m, params);
-      return killing.has(m.name) ? { ...state, schedulable: false } : state;
+      return killing.has(m.name) && !m.slurm ? { ...state, schedulable: false } : state;
     }),
-    running: store.tasksToSchedule("running").map((t) => ({ ...base(t), startedAt: t.startedAt, peakMemoryMb: t.peakMemoryMb })),
+    running: base(store, store.tasksToSchedule("running")),
     pending: [],
     params,
   };
 }
 
 /** Reads the scheduler's input from the database. */
-export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput(store), pending: store.tasksToSchedule("pending").map(base) });
+export const schedulerInput = (store: Store): SchedulerInput => ({ ...usageInput(store), pending: base(store, store.tasksToSchedule("pending")) });
 
 /**
  * Carries out the scheduler's decisions: asks it which pending tasks start,
  * records that, brings their input files to their workers and starts them
  * there. A start that fails sends the task back to the global queue, as does
- * a machine that has become too small for a task in its queue, and the policy
- * agent is told.
+ * a machine that has become too small for a task in its queue, or on which the
+ * task's owner no longer has an account that works, and the policy agent is
+ * told.
  */
 export class Dispatcher {
   /**
@@ -72,16 +80,19 @@ export class Dispatcher {
   private store: Store;
   private executor: Executor;
   private inputs: InputDelivery;
+  /** How the machine is reached for a user (see `targetFor`). */
+  private target: (machine: Machine, user: string) => Target;
   private publicUrl: string;
   /** Called in one transaction with the change it reports. */
   private emit: (event: PolicyEvent) => void;
   /** Asks for a scheduling pass soon, one for all who ask until then: a pass reads all pending tasks. */
   private requestPass: () => void;
 
-  constructor(store: Store, executor: Executor, inputs: InputDelivery, publicUrl: string, emit: (event: PolicyEvent) => void, requestPass: () => void) {
+  constructor(store: Store, executor: Executor, inputs: InputDelivery, target: (machine: Machine, user: string) => Target, publicUrl: string, emit: (event: PolicyEvent) => void, requestPass: () => void) {
     this.store = store;
     this.executor = executor;
     this.inputs = inputs;
+    this.target = target;
     this.publicUrl = publicUrl;
     this.emit = emit;
     this.requestPass = requestPass;
@@ -94,6 +105,9 @@ export class Dispatcher {
    */
   schedule(): void {
     if (this.paused) return;
+    this.store.transaction(() => {
+      for (const change of this.store.returnWithoutAccess()) this.emit({ type: "tasks_shut_out", ...change });
+    });
     const machines = new Map(this.store.listMachines().map((m) => [m.name, m]));
     const input = schedulerInput(this.store);
     this.returnTooLarge(input, machines);
@@ -152,9 +166,9 @@ export class Dispatcher {
     return this.delivering.has(dir);
   }
 
-  /** How many starts are under way to this machine. */
-  startingOn(machine: string): number {
-    return [...this.starting.values()].filter((s) => s.machine === machine).length;
+  /** How many starts are under way to this machine, of one user's tasks or of all. */
+  startingOn(machine: string, user?: string): number {
+    return [...this.starting].filter(([dir, s]) => s.machine === machine && (user === undefined || ownerOf(dir) === userKey(user))).length;
   }
 
   /** Resolves when no start is in flight. */
@@ -180,38 +194,42 @@ export class Dispatcher {
   private async start(task: Task, machine: Machine): Promise<void> {
     const job = this.store.getJob(task.jobId)!;
     const dir = runDir(job, task);
-    const target = targetOf(machine);
     const os = machine.os ?? "";
     const arch = machine.arch ?? "";
     const current = () => {
       const now = this.store.getTask(task.id);
       return now?.state === "running" && now.attempt === task.attempt;
     };
-    /** The machine as it was booked still takes tasks: not drained, put in error by a failed start, removed or replaced meanwhile. */
+    /** The machine as it was booked still takes the task: not drained, put in error by a failed start, removed or replaced meanwhile, nor its owner's account there. */
     const takes = () => {
       const now = this.store.getMachine(machine.name);
-      return now?.id === machine.id && now.status === "ready" && !now.draining;
+      return now?.id === machine.id && now.status === "ready" && !now.draining && (!now.slurm || this.store.hasSlurmAccess(now, job.user));
     };
     /**
      * What the scheduler went by can be different as well once input files are there: too little memory may be
      * free for the task now, or an attempt may have to be killed first. The scheduler would not start it then.
+     * On a partition, room is for Slurm to find.
      */
     const hasRoom = () => {
       const now = this.store.getMachine(machine.name)!;
-      return now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
+      return now.slurm !== null || now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
     };
     /**
      * Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
      * If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
      * may have taken back what it saw pending there.
      */
-    const putBack = () =>
+    const putBack = () => {
       this.store.transaction(() => {
         if (this.store.putBack(task) && !takes()) this.emit({ type: "tasks_returned", jobId: task.jobId, machine: machine.name, tasks: 1 });
       });
+      // If it is its owner's account that no longer works, a pass takes it from that queue as well.
+      if (machine.slurm) this.requestPass();
+    };
     /** Whether the start command may have been sent, so that something of the attempt may be on the machine. */
     let sending = false;
     try {
+      const target = this.target(machine, job.user);
       const inputs = Object.keys(task.inputs).length > 0 ? await this.deliver(dir, job, task, target, os, arch) : [];
       sending = true;
       // A start can wait for a connection to its worker. If the task was
@@ -234,6 +252,8 @@ export class Dispatcher {
             SLAIM_ARCH: arch,
           },
           inputs,
+          cores: task.cores,
+          memoryMb: task.bookedMemoryMb!,
         },
         () => !this.paused && current() && takes() && hasRoom(),
       );
@@ -261,6 +281,12 @@ export class Dispatcher {
         if (lost) this.emit({ type: "tasks_lost", jobId: task.jobId, machine: machine.name, tasks: 1 });
         if (!this.store.isRegistered(machine)) return; // removed meanwhile: nothing to clean up or blame
         if (!lost && sending) this.store.addKill(machine.name, dir);
+        // Others' accounts may work on a partition: only this user's tasks are kept from it, until a check of the account succeeds.
+        // If they are already, what is known stays: it may be something that no check can find (`DIRECTORY_NOT_SEEN`).
+        if (machine.slurm) {
+          if (this.store.hasSlurmAccess(machine, job.user)) this.store.setSlurmAccess(machine, job.user, message);
+          return;
+        }
         // The machine takes no more tasks until a probe of it succeeds, so a
         // machine that cannot start tasks is not tried over and over. The
         // agent is told, as by the monitor (a draining machine stays
@@ -270,9 +296,12 @@ export class Dispatcher {
           for (const change of this.store.machineChanges()) this.emit({ type: "machine_changed", ...change });
         }
       });
+      if (machine.slurm) this.requestPass(); // which returns what waits there of this user's
       return;
     }
-    if (current()) this.store.confirmTaskStart(task.id);
-    else if (this.store.isRegistered(machine)) this.store.addKill(machine.name, dir); // cancelled or lost while it was starting
+    if (current()) {
+      // Of a partition a poll tells when Slurm has started it.
+      if (!machine.slurm) this.store.confirmTaskStart(task.id);
+    } else if (this.store.isRegistered(machine)) this.store.addKill(machine.name, dir); // cancelled or lost while it was starting
   }
 }

@@ -11,14 +11,14 @@ const me: User = { login: "me", isAdmin: false, createdAt: 0 };
 const one = { cores: 1, memoryMb: 512, gpus: 0, diskMb: 0 };
 const job = (counts: Job["taskCounts"], name = "sweep"): Job => ({
   id: 1, user: "me", name, sessionId: 10, state: "running", intent: "", taskResources: { min: one, max: one }, coresInUse: counts.running ?? 0, os: null, arch: null, labels: [],
-  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, pendingOn: [], messages: 0, awaitingReply: false, createdAt: 1, taskCounts: counts,
+  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, waitingInSlurm: 0, pendingOn: [], messages: 0, awaitingReply: false, createdAt: 1, taskCounts: counts,
 });
 const task = (id: number, change: Partial<Task>): Task => ({
-  id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
+  id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, queuePos: null, enqueuedAt: null, attempt: 0, estimateMinutes: null,
   exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, ...change,
 });
 const progress = (change: Partial<JobProgress> = {}): JobProgress => ({
-  counts: {}, bucketMs: 600_000, finished: [], etaMs: null, failureGroups: [], otherFailures: { groups: 0, tasks: 0 }, machines: [], otherMachines: { machines: 0, running: 0, failed: 0 }, ...change,
+  counts: {}, waitingInSlurm: 0, bucketMs: 600_000, finished: [], etaMs: null, failureGroups: [], otherFailures: { groups: 0, tasks: 0 }, machines: [], otherMachines: { machines: 0, running: 0, failed: 0 }, ...change,
 });
 
 /** Answers the page's requests: the job, its summary, its inputs, and its tasks by the URL asked. */
@@ -418,4 +418,16 @@ test("only an open job offers Close, and only to those who may", async () => {
   theirs.unmount();
   renderApp(<JobDetail id="1" me={{ ...me, login: "root", isAdmin: true }} />, "/jobs/1");
   expect(await screen.findByRole("button", { name: "Close job" })).toBeTruthy();
+});
+
+test("the running tasks that wait in Slurm are told apart, in the counts and in the list", async () => {
+  serve(
+    () => ({ ...job({ running: 3 }), waitingInSlurm: 2 }),
+    () => ({ body: [task(1, { state: "running", machine: "cluster", node: "node7" }), task(2, { state: "running", machine: "cluster", waitsInSlurm: true })] }),
+    progress({ waitingInSlurm: 2, machines: [{ machine: "cluster", running: 3, failed: 0 }] }),
+  );
+  renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
+  expect(await screen.findByText("waits in Slurm")).toBeTruthy();
+  expect(screen.getByText("running, 2 of them waiting in Slurm")).toBeTruthy();
+  expect(await screen.findByText("3 running tasks on 1 machine, 2 of them waiting in Slurm.")).toBeTruthy();
 });

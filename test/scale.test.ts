@@ -287,7 +287,7 @@ describe("cluster summary and history", () => {
     expect(body.memoryMb.capacity).toBe(16000);
     expect(body.machines).toEqual({ total: 2, ready: 2, draining: 0, down: 0 });
     // bob's second task waits for the GPU; his held job does not count.
-    expect(body.tasks).toEqual({ running: 3, pending: 1, queued: 0 });
+    expect(body.tasks).toEqual({ running: 3, waitingInSlurm: 0, pending: 1, queued: 0 });
     expect(body.users).toEqual([
       { user: "alice", cores: 4, gpus: 0, running: 2, waiting: 0, jobs: 1 },
       { user: "bob", cores: 1, gpus: 1, running: 1, waiting: 1, jobs: 1 },

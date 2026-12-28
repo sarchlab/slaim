@@ -1,0 +1,806 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PartitionError, type PartitionSize } from "../src/executor/types.ts";
+import { FakeExecutor } from "../src/executor/fake.ts";
+import { dir, job, tempDir, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
+import { call, say, scripted } from "./model.ts";
+
+const LOGIN = "login:22";
+const MINUTE = 60_000;
+
+/** A head to which an admin has added the partition `batch` of a cluster, as `cluster`. Time stands still but for `pass`. */
+async function withPartition(size: Partial<PartitionSize> = {}, extra: Record<string, unknown> = {}, options: Parameters<typeof testCluster>[0] = {}) {
+  const c = testCluster(options);
+  const login = c.executor.addCluster("login", { batch: size, other: {} });
+  const added = await add(c, "cluster", "batch", extra);
+  if (added.status !== 201) throw new Error(JSON.stringify(added.body));
+  return { ...c, login };
+}
+const add = (c: TestCluster, name: string, partition: string, extra: Record<string, unknown> = {}) =>
+  c.api("admin", "POST", "/api/admin/machines", { name, host: "login", capCores: 8, slurm: { partition }, ...extra });
+
+/** What the head keeps the private half of a user's key in. */
+const keyOf = (c: TestCluster, user: string) => join(c.dataDir, "user_keys", user, "id_ed25519");
+type Slurm = Awaited<ReturnType<typeof withPartition>>;
+/** What a user does: enters their account, puts the key they are shown into it, and has slaim look again. */
+async function connect(c: Slurm, user: string, username = `${user}-hpc`) {
+  await c.api(user, "PUT", `/api/slurm/${LOGIN}`, { username });
+  c.login.slurm.keys.set(username, [keyOf(c, user)]);
+  return c.api(user, "POST", `/api/slurm/${LOGIN}/check`);
+}
+/** Time goes by, and the monitor ticks at its end. */
+const pass = async (c: TestCluster, ms: number) => {
+  vi.setSystemTime(Date.now() + ms);
+  await c.tick();
+};
+/** Holds the checks of accounts on a partition back until `go`. */
+function holdChecks(c: TestCluster, partition: string) {
+  let go!: () => void;
+  const held = new Promise<void>((resolve) => (go = resolve));
+  const check = c.executor.checkAccess.bind(c.executor);
+  const spy = vi.spyOn(c.executor, "checkAccess").mockImplementation(async (target) => {
+    if (target.slurm!.partition === partition) await held;
+    return check(target);
+  });
+  return { go, spy };
+}
+const task = async (c: TestCluster, id: number) => (await c.api("admin", "GET", `/api/tasks/${id}`)).body;
+const reasons = async (c: TestCluster, id: number) => (await c.api("admin", "GET", `/api/tasks/${id}/history`)).body.map((e: { reason: string }) => e.reason);
+const machine = async (c: TestCluster, name = "cluster") => (await c.api("alice", "GET", "/api/machines")).body.find((m: { name: string }) => m.name === name);
+
+beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"] }));
+afterEach(() => void vi.useRealTimers());
+
+describe("adding a partition of a Slurm cluster", () => {
+  it("takes what a partition has, and refuses what it has not", async () => {
+    const c = testCluster();
+    const refused = async (extra: Record<string, unknown>, why: RegExp) => {
+      const { status, body } = await add(c, "cluster", "batch", extra);
+      expect(status).toBe(400);
+      expect(body.error).toMatch(why);
+    };
+    await refused({ sshUser: "slaim" }, /each user connects an account of their own/);
+    await refused({ capCores: undefined }, /how many cores slaim may take there/);
+    await refused({ capCores: 1.5 }, /whole cores only/);
+    await refused({ capGpus: 1 }, /does not use the GPUs/);
+    await refused({ slurm: { partition: "a b" } }, /not a partition's name/);
+    await refused({ slurm: { partition: "batch", setup: "one\ntwo" } }, /a single line/);
+    await refused({ slurm: {} }, /partition/);
+    for (const jumpHost of ["-oProxyCommand=x", "a b", "$(id)", "me@-gate", "-l@gate", "gate:", "gate:22:22", "fe80::1", "a@b@gate", ""]) {
+      await refused({ slurm: { partition: "batch", jumpHost } }, /not of the form \[user@\]host\[:port\]/);
+    }
+    const slurm = { partition: "batch", setup: ". /etc/profile; module load slurm", sbatchArgs: "--qos=low" };
+    const { status, body } = await add(c, "cluster", "batch", { slurm });
+    expect(status).toBe(201);
+    expect(body).toMatchObject({ sshUser: null, slurm: { ...slurm, jumpHost: null, size: null }, capCores: 8, status: "unprobed", error: null, inSlurm: { accounts: { connected: 0, working: 0 } } });
+  });
+
+  it("goes through a jump host if it has one, the same for all partitions at one address", async () => {
+    const c = testCluster();
+    c.executor.addCluster("login", { batch: {}, other: {} });
+    const added = async (name: string, jumpHost?: string, extra = {}) => (await add(c, name, "batch", { slurm: { partition: "batch", jumpHost }, ...extra })).body;
+    expect((await added("p1", "gate")).slurm.jumpHost).toEqual({ user: "slaim", host: "gate", port: null });
+    expect((await added("p2", "slaim@gate")).name).toBe("p2");
+    for (const other of [undefined, "me@gate", "gate:2222", "gate2"]) {
+      expect((await added("p3", other)).error).toBe("for p1, slaim reaches login:22 through slaim@gate:22: it must be the same for all partitions at one address");
+    }
+    // Another port is another address.
+    expect((await added("p4", "me.too@[fe80::1]:2222", { port: 2222 })).slurm.jumpHost).toEqual({ user: "me.too", host: "fe80::1", port: 2222 });
+
+    const target = vi.spyOn(c.executor, "checkAccess");
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
+    expect(target.mock.calls[0]![0]).toMatchObject({ user: "ada", host: "login", keyPath: keyOf(c, "alice"), jumpHost: { user: "slaim", host: "gate", port: null } });
+  });
+
+  it("waits, which is no failure, until somebody has an account there that works", async () => {
+    const c = await withPartition();
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "unprobed", error: null });
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" }); // her key is not there yet
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "unprobed", error: null, inSlurm: { accounts: { connected: 1, working: 0 } } });
+    expect((await c.api("alice", "GET", "/api/cluster/summary")).body.attention).toEqual([]);
+
+    await connect(c, "alice", "ada");
+    expect(await machine(c)).toMatchObject({
+      status: "ready", error: null, os: "linux", arch: "x86_64", cores: 128, memoryMb: 512_000, gpus: 0, load1: null, freeMemoryMb: null,
+      capacity: { cores: 8 }, slurm: { size: { nodes: 4, idleNodes: 4, maxMinutes: 1440 } }, inSlurm: { accounts: { connected: 1, working: 1 } },
+    });
+  });
+
+  it("looks at once at the accounts that users have there already", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("bob", "PUT", `/api/slurm/${LOGIN}`, { username: "bob-hpc" });
+    expect((await add(c, "second", "other")).body).toMatchObject({ status: "ready", inSlurm: { accounts: { connected: 2, working: 1 } } });
+    expect((await add(c, "third", "nosuch")).body).toMatchObject({ status: "unprobed", error: "Slurm has no partition nosuch there" });
+  });
+
+  it("says so if it was removed while the accounts there were looked at, whatever has its name by then", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    const { go, spy } = holdChecks(c, "other");
+    const first = add(c, "second", "other");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    expect((await c.api("admin", "DELETE", "/api/admin/machines/second")).status).toBe(200);
+    expect((await add(c, "second", "batch")).body).toMatchObject({ status: "ready", slurm: { partition: "batch" } });
+    go();
+    expect(await first).toMatchObject({ status: 409, body: { error: "machine second was removed or changed while it was being probed" } });
+  });
+
+  it("does not change its account or directory, which are not slaim's, nor take its name for a machine that joins", async () => {
+    const c = await withPartition();
+    const { status, body } = await c.api("admin", "POST", "/api/admin/machines/cluster/ssh", { workDir: "x" });
+    expect([status, body.error]).toEqual([409, expect.stringContaining("remove it and add it again")]);
+    const asks = new URLSearchParams({ name: "cluster", address: "login", hostKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"A".repeat(43)}` });
+    const code = await (await c.slaim.app.request("/api/join", { method: "POST", body: asks })).text();
+    const path = `/api/admin/join-requests/${code}`;
+    expect((await c.api("admin", "GET", path)).body.conflict).toMatch(/Another machine named cluster is registered/);
+    expect((await c.api("admin", "POST", `${path}/approve`)).status).toBe(409);
+  });
+});
+
+describe("a user's own account on a cluster", () => {
+  it("gets a key of its own when it is connected, and works once that is in place", async () => {
+    const c = await withPartition();
+    expect((await c.api("alice", "GET", "/api/slurm")).body).toEqual({
+      publicKey: null,
+      clusters: [{ address: LOGIN, username: null, account: null, partitions: [{ machine: "cluster", partition: "batch", works: false, error: null, checkedAt: null }] }],
+    });
+    const { status, body } = await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada", account: "lab-1" });
+    expect(status).toBe(200);
+    expect(body.publicKey).toMatch(/^ssh-ed25519 \S+ slaim:alice$/);
+    expect(body.clusters).toEqual([
+      { address: LOGIN, username: "ada", account: "lab-1", partitions: [{ machine: "cluster", partition: "batch", works: false, error: "ada@login: Permission denied (publickey).", checkedAt: Date.now() }] },
+    ]);
+    expect(statSync(keyOf(c, "alice")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(c.dataDir, "user_keys", "alice")).mode & 0o777).toBe(0o700);
+
+    c.login.slurm.keys.set("ada", [keyOf(c, "alice")]);
+    const again = (await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`)).body;
+    expect(again.clusters[0].partitions).toEqual([{ machine: "cluster", partition: "batch", works: true, error: null, checkedAt: Date.now() }]);
+    expect(again.publicKey).toBe(body.publicKey);
+    // Another user has another key.
+    await c.api("bob", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
+    const bobs = (await c.api("bob", "GET", "/api/slurm")).body;
+    expect(bobs.publicKey).not.toBe(body.publicKey);
+    expect(bobs.clusters[0].partitions[0]).toMatchObject({ works: false, error: expect.stringContaining("Permission denied") });
+  });
+
+  it("takes only names that neither ssh nor a shell could take for anything else, at the address of a partition", async () => {
+    const c = await withPartition();
+    for (const name of ["-oProxyCommand=x", "a b", "a;b", "$(id)", "a/b", "", "a\nb"]) {
+      expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: name })).status, name).toBe(400);
+      expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada", account: name })).status, name).toBe(400);
+    }
+    expect((await c.api("alice", "PUT", "/api/slurm/elsewhere:22", { username: "ada" })).status).toBe(404);
+    expect((await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`)).status).toBe(404);
+    expect((await c.api(null, "GET", "/api/slurm")).status).toBe(401);
+    expect(existsSync(join(c.dataDir, "user_keys"))).toBe(false);
+  });
+
+  it("is seen by its user and by admins only, and so is what goes wrong with it", async () => {
+    const c = await withPartition();
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
+    for (const path of ["/api/machines", "/api/slurm", "/api/cluster/summary"]) expect(JSON.stringify((await c.api("bob", "GET", path)).body)).not.toContain("ada");
+    expect((await c.api("bob", "GET", "/api/admin/machines/cluster/accounts")).status).toBe(403);
+    expect((await c.api("admin", "GET", "/api/admin/machines/cluster/accounts")).body).toEqual([
+      { user: "alice", address: LOGIN, username: "ada", account: null, error: "ada@login: Permission denied (publickey).", checkedAt: Date.now() },
+    ]);
+
+    // What everybody may read of a task is read through its owner's account.
+    await connect(c, "alice", "ada");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.slaim.dispatcher.settled();
+    c.executor.task(dir("1-0"))!.files.set("stdout", "hello");
+    expect((await c.api("bob", "GET", "/api/tasks/1/files/stdout")).body).toBe("hello");
+    c.login.slurm.keys.clear();
+    expect((await c.api("bob", "GET", "/api/tasks/1/files")).body).toEqual({ error: "cannot read from the worker" });
+    expect((await c.api("alice", "GET", "/api/tasks/1/files")).body.error).toContain("ada@login: Permission denied");
+  });
+
+  it("is tried again now and then while it does not work, but only by its check, so that no cluster shuts the head out", async () => {
+    const c = await withPartition();
+    await add(c, "second", "other");
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "ada" });
+    const logins = vi.spyOn(c.executor, "checkAccess");
+    const probes = vi.spyOn(c.executor, "probe");
+    for (let i = 0; i < 4; i++) await pass(c, MINUTE);
+    expect(logins).toHaveBeenCalledTimes(0);
+    await pass(c, MINUTE);
+    expect(logins).toHaveBeenCalledTimes(1); // for both partitions
+    expect(probes).toHaveBeenCalledTimes(0);
+    c.login.slurm.keys.set("ada", [keyOf(c, "alice")]);
+    await pass(c, 5 * MINUTE);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions).toMatchObject([{ works: true }, { works: true }]);
+    logins.mockClear();
+    await pass(c, 60 * MINUTE);
+    expect(logins).toHaveBeenCalledTimes(0); // it works
+  });
+
+  it("counts as refused only if ssh says so of this very account", async () => {
+    const c = await withPartition();
+    await connect(c, "alice", "ada");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const { polls } = c.login.slurm;
+    for (const [said, goesOn] of [
+      ["the head does not get through the jump host gate to login, which is no fault of the account there: slaim@gate: Permission denied (publickey).", true],
+      ["mkdir: cannot create directory '/home/ada/slaim': Permission denied (disk full?)", true],
+      ["command on login failed (exit 255): ada@login: Permission denied (publickey,password).", false],
+    ] as const) {
+      c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", said);
+      polls.length = 0;
+      await pass(c, MINUTE);
+      expect(polls, said).toHaveLength(goesOn ? 1 : 0);
+    }
+  });
+
+  it("may not be changed or removed while tasks run under it; what is left to kill can be given up", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.slaim.dispatcher.settled();
+    const change = () => c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "other" });
+    const remove = (query = "") => c.api("alice", "DELETE", `/api/slurm/${LOGIN}${query}`);
+    const removeUser = (query = "") => c.api("admin", "DELETE", `/api/admin/users/alice${query}`);
+    for (const attempt of [change, remove, () => remove("?force=true"), removeUser, () => removeUser("?force=true")]) {
+      expect(await attempt()).toMatchObject({ status: 409, body: { error: "tasks of alice are still running, or wait in Slurm: 1 at login:22. Cancel them or wait until they are over." } });
+    }
+    expect((await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "alice-hpc" })).status).toBe(200); // nothing new
+    expect((await c.api("bob", "DELETE", `/api/slurm/${LOGIN}`)).status).toBe(200);
+
+    c.login.reachable = false;
+    await c.api("alice", "POST", "/api/jobs/1/cancel");
+    await c.tick();
+    for (const attempt of [change, remove, removeUser]) expect(await attempt()).toMatchObject({ status: 409, body: { error: expect.stringContaining("may still be running") } });
+    expect((await remove("?force=true")).body.clusters).toMatchObject([{ username: null }]);
+    await c.tick();
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+  });
+
+  it("is given up with its user only once the admin has been told of every cluster where something is left to kill", async () => {
+    const c = await withPartition();
+    const second = c.executor.addCluster("second", { batch: {} });
+    await add(c, "far", "batch", { host: "second" });
+    await connect(c, "alice");
+    await c.api("alice", "PUT", "/api/slurm/second:22", { username: "ada" });
+    second.slurm.keys.set("ada", [keyOf(c, "alice")]);
+    await c.api("alice", "POST", "/api/slurm/second:22/check");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "far");
+    await c.slaim.dispatcher.settled();
+    c.login.reachable = second.reachable = false;
+    const remove = async (query = "") => (await c.api("admin", "DELETE", `/api/admin/users/alice${query}`)).body;
+    await c.api("alice", "POST", "/api/jobs/1/cancel");
+    // What runs is in the way wherever it runs, also if the first address has only kills left.
+    expect((await remove("?force=true")).error).toBe("tasks of alice are still running, or wait in Slurm: 2 at second:22. Cancel them or wait until they are over.");
+    await c.api("alice", "POST", "/api/jobs/2/cancel");
+    await c.tick();
+    expect((await remove()).error).toBe(
+      "cancelled or lost tasks of alice may still be running: 1 at login:22, 2 at second:22. slaim cancels them when it next gets there. Wait, or use ?force=true if all that is named here is gone for good.",
+    );
+    expect(await remove("?force=true")).toEqual({ ok: true });
+  });
+
+  it("goes with its user, and so does their key", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    expect(existsSync(keyOf(c, "alice"))).toBe(true);
+    expect((await c.api("admin", "DELETE", "/api/admin/users/alice")).status).toBe(200);
+    expect(existsSync(join(c.dataDir, "user_keys", "alice"))).toBe(false);
+    expect((await c.api("admin", "GET", "/api/admin/machines/cluster/accounts")).body).toEqual([]);
+  });
+});
+
+describe("tasks on a partition", () => {
+  it("run under their owner's account, with whole cores and what is booked, and wait in Slurm first", async () => {
+    const c = await withPartition({}, { slurm: { partition: "batch", setup: "module load slurm", sbatchArgs: "--qos=low" } });
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "PUT", `/api/slurm/${LOGIN}`, { username: "alice-hpc", account: "lab-1" });
+    await c.api("alice", "POST", "/api/jobs", job(1, { resources: { cores: 1.5, memoryMb: 1000 } }));
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "cluster");
+    await c.slaim.dispatcher.settled();
+    expect(c.executor.task(dir("1-0"))).toMatchObject({
+      spec: { cores: 1.5, memoryMb: 1000 },
+      job: { username: "alice-hpc", slurm: { partition: "batch", setup: "module load slurm", sbatchArgs: "--qos=low", account: "lab-1", maxMinutes: 1440 } },
+    });
+    expect(c.executor.task(dir("2-0", 2, "bob"))).toMatchObject({ job: { username: "bob-hpc", slurm: { account: null } } });
+
+    await c.tick();
+    expect(await task(c, 1)).toMatchObject({ state: "running", waitsInSlurm: true, startedAt: null, node: null });
+    expect((await c.api("alice", "GET", "/api/jobs/1")).body).toMatchObject({ state: "running", waitingInSlurm: 1 });
+    expect((await c.api("alice", "GET", "/api/jobs/1/summary")).body).toMatchObject({ waitingInSlurm: 1 });
+    expect((await c.api("alice", "GET", "/api/cluster/summary")).body.tasks).toMatchObject({ running: 2, waitingInSlurm: 2 });
+    expect(await machine(c)).toMatchObject({ runningTasks: 2, usedCores: 3, inSlurm: { waitingTasks: 2, waitingCores: 3 } });
+
+    c.executor.run(dir("1-0"), "node7", 40_000);
+    await pass(c, MINUTE);
+    // Slurm knows since when: a poll a minute does not.
+    expect(await task(c, 1)).toMatchObject({ state: "running", waitsInSlurm: false, startedAt: Date.now() - 40_000, node: "node7" });
+    expect(await machine(c)).toMatchObject({ inSlurm: { waitingTasks: 1, waitingCores: 1 } });
+    c.slaim.store.sampleUsage((await import("../src/views.ts")).machineUse(c.slaim.store));
+    expect((await c.api("alice", "GET", "/api/machines/history")).body.machines.cluster).toEqual({
+      usedCores: [3], scheduledMemoryMb: [2000], load1: [null], memoryInUseMb: [null], partition: { waitingCores: [1], nodes: [4], idleNodes: [4] },
+    });
+
+    c.executor.finish(dir("1-0"), 0);
+    c.executor.task(dir("1-0"))!.status.ranMs = 70_000;
+    await pass(c, MINUTE);
+    const done = await task(c, 1);
+    expect(done).toMatchObject({ state: "succeeded", node: "node7", waitsInSlurm: false });
+    expect(done.finishedAt - done.startedAt).toBe(70_000);
+  });
+
+  it("are handed over up to the core limit, whoever they belong to, those that wait in Slurm among them; its load, its memory and a kill to deliver hold none back", async () => {
+    const c = await withPartition({}, { capCores: 4 });
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    await c.api("bob", "POST", "/api/jobs", job(3, { resources: { cores: 1, memoryMb: 100_000 } }));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "cluster");
+    await c.tick();
+    expect((await c.api("alice", "GET", "/api/jobs/1")).body.taskCounts).toEqual({ running: 3 });
+    expect((await c.api("alice", "GET", "/api/jobs/2")).body.taskCounts).toEqual({ running: 1, pending: 2 });
+    // alice's kill does not get through, as her account is closed.
+    c.login.slurm.keys.delete("alice-hpc");
+    await c.api("alice", "POST", "/api/jobs/1/cancel");
+    await c.tick();
+    expect(c.slaim.store.pendingKills("cluster")).toHaveLength(3);
+    expect((await c.api("alice", "GET", "/api/jobs/2")).body.taskCounts).toEqual({ running: 3 });
+  });
+
+  it("fit if one of its nodes is large enough, within the admin's limits", async () => {
+    const c = await withPartition({ largestNodes: [{ cores: 32, memoryMb: 64_000 }, { cores: 8, memoryMb: 512_000 }] }, { capCores: 16, capMemoryMb: 300_000 });
+    await connect(c, "alice");
+    const fits = async (cores: number, memoryMb: number) => {
+      const { id } = (await c.api("alice", "POST", "/api/jobs", job(1, { resources: { cores, memoryMb } }))).body;
+      return c.enqueue(id, "cluster") === 1;
+    };
+    expect(await fits(16, 64_000)).toBe(true);
+    expect(await fits(8, 300_000)).toBe(true);
+    expect(await fits(9, 65_000)).toBe(false); // no node has both
+    expect(await fits(17, 1000)).toBe(false);
+    expect(await fits(1, 300_001)).toBe(false);
+  });
+
+  it("cannot be put there for a user without an account that works", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster"); // past the agent, whose tool refuses it
+    await c.slaim.dispatcher.settled();
+    expect(await task(c, 1)).toMatchObject({ state: "queued", machine: null });
+    expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "access_lost"]);
+  });
+
+  it("are asked about once a minute for each user, and at once if one is to be killed", async () => {
+    const c = await withPartition();
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    c.enqueue(1, "cluster");
+    const { polls } = c.login.slurm;
+    await c.tick();
+    await c.tick();
+    expect(polls).toEqual(["alice-hpc"]);
+    for (let i = 0; i < 5; i++) await pass(c, 10_000);
+    expect(polls).toHaveLength(1);
+    await pass(c, 10_000);
+    expect(polls).toHaveLength(2);
+
+    await pass(c, 10_000);
+    await c.api("alice", "POST", "/api/tasks/2/cancel");
+    await c.slaim.monitor.settled();
+    expect(polls).toHaveLength(3);
+    expect(c.login.killed).toEqual([dir("2-0")]);
+  });
+
+  // "alice" comes before "bob" wherever one follows the other.
+  it.each(["checkAccess", "probe", "poll"] as const)("do not wait for another user's account that does not answer: %s", async (method) => {
+    const c = await withPartition();
+    for (const [i, user] of ["alice", "bob"].entries()) {
+      await connect(c, user);
+      await c.api(user, "POST", "/api/jobs", job(1));
+      c.enqueue(i + 1, "cluster");
+    }
+    await c.tick();
+    // Only an account that did not work is checked again.
+    if (method === "checkAccess") c.slaim.store.setSlurmAccess(c.slaim.store.getMachine("cluster")!, "alice", "sbatch: error: Unable to contact slurm controller");
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const real = c.executor[method].bind(c.executor) as (...args: unknown[]) => Promise<never>;
+    const holding = vi.fn();
+    vi.spyOn(c.executor, method as "poll").mockImplementation(async (target, ...args) => {
+      if (target.user === "alice-hpc") await (holding(), held);
+      return real(target, ...args);
+    });
+    const passed = pass(c, 5 * MINUTE);
+    await vi.waitFor(() => expect(holding).toHaveBeenCalled());
+
+    await c.api("bob", "POST", "/api/jobs/2/cancel");
+    await vi.waitFor(() => expect(c.login.killed).toEqual([dir("2-0", 2, "bob")]));
+    expect(holding).toHaveBeenCalledTimes(1);
+    // The head does not go down in the middle of it.
+    let stopped = false;
+    const stopping = c.slaim.monitor.stop().then(() => (stopped = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
+    go();
+    await Promise.all([stopping, passed]);
+  });
+
+  it("make room for the next as soon as it is known that they are over, however long the answer took", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 8, memoryMb: 1000 } }));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    c.executor.finish(dir("1-0"), 0);
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const poll = c.executor.poll.bind(c.executor);
+    const spy = vi.spyOn(c.executor, "poll").mockImplementation(async (...args) => (await held, poll(...args)));
+    const passed = pass(c, MINUTE);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await c.slaim.monitor.requestSchedule(); // so that the pass that this tick began with is over
+    expect(await task(c, 2)).toMatchObject({ state: "pending" });
+    go();
+    await passed;
+    expect(await task(c, 1)).toMatchObject({ state: "succeeded" });
+    expect(await task(c, 2)).toMatchObject({ state: "running" });
+  });
+
+  it("keep a kill of which nobody can be sure yet, and are not asked about any more often for it", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const poll = c.executor.poll.bind(c.executor);
+    const full = vi.spyOn(c.executor, "poll").mockImplementation(async (target, watch, kill) => ({ ...(await poll(target, watch, kill)), undelivered: kill }));
+    await c.api("alice", "POST", "/api/tasks/1/cancel");
+    await c.slaim.monitor.settled();
+    expect(full).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) await pass(c, 10_000);
+    expect(full).toHaveBeenCalledTimes(1);
+    c.executor.finish(dir("2-0"), 0);
+    await pass(c, 10_000);
+    expect(full).toHaveBeenCalledTimes(2);
+    expect(await task(c, 2)).toMatchObject({ state: "succeeded" });
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([dir("1-0")]);
+    full.mockRestore();
+    await pass(c, MINUTE);
+    expect(c.slaim.store.pendingKills("cluster")).toEqual([]);
+  });
+
+  it("go back to the global queue, with the reason, when Slurm ends them at a limit or loses them", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(4));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    c.executor.end(dir("1-0"), "time_limit", 90 * MINUTE);
+    c.executor.end(dir("2-0"), "memory_limit", MINUTE);
+    c.executor.end(dir("3-0"));
+    c.executor.finish(dir("4-0"), 3);
+    await pass(c, MINUTE);
+    for (const [id, reason] of [[1, "time_limit"], [2, "memory_limit"], [3, "process_gone"]] as const) {
+      expect(await task(c, id)).toMatchObject({ state: "queued", machine: null, attempt: 1, node: null });
+      expect((await reasons(c, id)).at(-1)).toBe(reason);
+    }
+    expect((await c.api("alice", "GET", "/api/tasks/1/history")).body.at(-1)).toMatchObject({ ranMs: 90 * MINUTE, bookedMemoryMb: 1000 });
+    expect(await task(c, 4)).toMatchObject({ state: "failed", exitCode: 3 });
+    expect(c.slaim.store.taskPeaks(1).stoppedForMemory).toBe(1);
+    expect(c.slaim.store.tasksSentBack(10).tasks.map((t) => t.id)).toEqual([2, 3, 1]); // memory first
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(true); // it is not the account's fault
+  });
+
+  it("that cannot be started close the partition to their owner alone, until the account works again", async () => {
+    const c = await withPartition({}, { capCores: 1 });
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(2));
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    c.login.slurm.refuses = "sbatch: error: Invalid account or account/partition combination specified";
+    c.enqueue(1, "cluster");
+    await c.slaim.dispatcher.settled();
+    await c.slaim.monitor.settled();
+    c.login.slurm.refuses = null;
+    expect(await reasons(c, 1)).toEqual(["submitted", "enqueued", "started", "start_failed"]);
+    expect(await reasons(c, 2)).toEqual(["submitted", "enqueued", "access_lost"]);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: expect.stringContaining("starting task 1 failed: sbatch: error: Invalid account") });
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null, inSlurm: { accounts: { connected: 2, working: 1 } } });
+    c.enqueue(2, "cluster");
+    await c.slaim.dispatcher.settled();
+    expect(await task(c, 3)).toMatchObject({ state: "running" });
+    await c.tick();
+    expect(c.login.killed).toEqual([dir("1-0")]); // whatever may have got there
+
+    await pass(c, 5 * MINUTE);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: true, error: null });
+  });
+
+  it("whose node does not see their directory tell their owner so", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    await pass(c, MINUTE);
+    expect((await reasons(c, 1)).at(-1)).toBe("start_failed");
+    const access = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0];
+    expect(await access()).toMatchObject({ works: false, error: expect.stringMatching(/compute nodes do not see the work directory.*storage that they share with the login node/) });
+    // No check can tell whether they see it now, so it takes the owner's word, also after a restart of the head.
+    for (let i = 0; i < 3; i++) await pass(c, 5 * MINUTE);
+    expect((await access()).works).toBe(false);
+    await c.slaim.stop();
+    const again = testCluster({ dataDir: c.dataDir, executor: c.executor });
+    await pass(again, 5 * MINUTE);
+    expect((await again.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(false);
+    expect((await again.api("alice", "POST", `/api/slurm/${LOGIN}/check`)).body.clusters[0].partitions[0]).toMatchObject({ works: true, error: null });
+  });
+
+  it("say so also after what was under way then: a start that fails, and a check that nobody asked for", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await add(c, "second", "other");
+    const access = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions as { error: string | null }[];
+    const notSeen = expect.stringContaining("the compute nodes do not see the work directory");
+    await c.api("alice", "POST", "/api/jobs", job(3));
+    c.enqueue(1, "cluster", 1);
+    await c.tick();
+    let fail!: (e: Error) => void;
+    vi.spyOn(c.executor, "startTask").mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    c.enqueue(1, "cluster", 1);
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    vi.setSystemTime(Date.now() + MINUTE);
+    await c.slaim.monitor.requestTick();
+    expect((await access())[0]!.error).toEqual(notSeen);
+    fail(new Error("sbatch: error: Requested node configuration is not available"));
+    await c.slaim.dispatcher.settled();
+    expect((await reasons(c, 2)).at(-1)).toBe("start_failed");
+    expect((await access())[0]!.error).toEqual(notSeen);
+
+    // One check is for all partitions of a cluster. The tasks on each are asked about meanwhile.
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    c.enqueue(1, "second", 1);
+    await c.tick();
+    c.login.reachable = false;
+    for (let i = 0; i < 3; i++) await pass(c, MINUTE);
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    expect(await access()).toMatchObject([{ error: "cannot reach login" }, { error: "cannot reach login" }]);
+    c.login.reachable = true;
+    c.executor.end(c.slaim.store.runningTasks("second").map((t) => dir(`${t.id}-${t.attempt}`))[0]!, "directory_not_seen");
+    const check = holdChecks(c, "batch");
+    const passed = pass(c, 5 * MINUTE);
+    await vi.waitFor(async () => expect((await access())[1]!.error).toEqual(notSeen));
+    check.go();
+    await passed;
+    expect(await access()).toMatchObject([{ error: null }, { error: notSeen }]);
+  });
+
+  it("say so also after a check that their owner asked for before", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    const error = async () => (await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].error;
+    const { go, spy } = holdChecks(c, "batch");
+    const asked = c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    c.executor.end(dir("1-0"), "directory_not_seen");
+    await pass(c, MINUTE);
+    const notSeen = await error();
+    expect(notSeen).toContain("the compute nodes do not see the work directory");
+    go();
+    expect((await asked).body.clusters[0].partitions[0].error).toBe(notSeen);
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    expect(await error()).toBeNull();
+  });
+});
+
+describe("a cluster whose login node does not answer", () => {
+  it("keeps its tasks, which count as running and are not run again, and is ready when it is back", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(10));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    c.executor.run(dir("1-0"), "node7", 1000);
+    await pass(c, MINUTE);
+    c.login.reachable = false;
+    for (let i = 0; i < 8; i++) await pass(c, MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "unreachable", error: "none of the accounts that users have connected gets an answer from Slurm there" });
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: "cannot reach login" });
+    // Those not handed over yet can go elsewhere.
+    expect((await c.api("alice", "GET", "/api/jobs/1")).body.taskCounts).toEqual({ running: 8, queued: 2 });
+
+    c.executor.finish(dir("1-0"), 0);
+    c.login.reachable = true;
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
+    expect(await task(c, 1)).toMatchObject({ state: "succeeded", attempt: 0 });
+    expect((await c.api("alice", "GET", "/api/jobs/1")).body.taskCounts).toEqual({ running: 7, succeeded: 1, queued: 2 });
+    expect(c.login.killed).toEqual([]);
+    expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(true);
+  });
+
+  it("keeps what waits in its queue of users who have nothing in Slurm, and the agent is told, as of any machine", async () => {
+    const c = await withPartition({}, { capCores: 1 });
+    await connect(c, "alice");
+    await connect(c, "bob");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    c.enqueue(2, "cluster");
+    await c.tick();
+    const told = vi.spyOn(c.slaim.store, "addAgentEvent");
+    c.login.reachable = false;
+    for (let i = 0; i < 8; i++) await pass(c, MINUTE);
+    expect(told.mock.calls.map(([event]) => event)).toContainEqual({ type: "machine_changed", machine: "cluster", status: "unreachable" });
+    expect(await task(c, 2)).toMatchObject({ state: "pending", machine: "cluster" });
+    c.executor.finish(dir("1-0"), 0);
+    c.login.reachable = true;
+    await pass(c, 5 * MINUTE);
+    await c.tick();
+    expect(await task(c, 2)).toMatchObject({ state: "running", attempt: 0 });
+  });
+
+  it("is asked what the partition is through any account, and every few minutes", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await connect(c, "bob");
+    c.login.slurm.partitions.get("batch")!.idleNodes = 1;
+    await pass(c, 4 * MINUTE);
+    expect((await machine(c)).slurm.size.idleNodes).toBe(4);
+    c.login.slurm.keys.delete("alice-hpc");
+    await pass(c, MINUTE);
+    expect((await machine(c)).slurm.size.idleNodes).toBe(1);
+    // An admin of the cluster has taken the partition away.
+    c.login.slurm.partitions.delete("batch");
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "error", error: "Slurm has no partition batch there" });
+    await c.api("bob", "DELETE", `/api/slurm/${LOGIN}`);
+    await c.api("alice", "DELETE", `/api/slurm/${LOGIN}`);
+    await c.tick();
+    expect(await machine(c)).toMatchObject({ status: "unprobed", error: null });
+  });
+
+  it.each(["alice", "bob"])("is ready if anybody can use the partition, whatever is wrong for %s", async (user) => {
+    const c = await withPartition();
+    const probe = c.executor.probe.bind(c.executor);
+    vi.spyOn(c.executor, "probe").mockImplementation(async (target) => {
+      if (target.user === `${user}-hpc`) throw new PartitionError("the login node has no sinfo");
+      return probe(target);
+    });
+    await connect(c, user);
+    expect(await machine(c)).toMatchObject({ status: "unprobed", error: "the login node has no sinfo" });
+    await connect(c, user === "alice" ? "bob" : "alice");
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
+    await pass(c, 5 * MINUTE);
+    expect(await machine(c)).toMatchObject({ status: "ready", error: null });
+  });
+
+  it("learns after a restart of the head what became of its tasks", async () => {
+    const c = await withPartition();
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(1, "cluster");
+    await c.tick();
+    await c.slaim.stop();
+    c.executor.finish(dir("1-0"), 0);
+    const again = testCluster({ dataDir: c.dataDir, executor: c.executor });
+    await again.tick();
+    expect(await task(again, 1)).toMatchObject({ state: "succeeded" });
+  });
+});
+
+describe("the policy agent", () => {
+  it("is told what Slurm says of a partition and who can use it, and can put nothing there that would never run", async () => {
+    const entry = (jobId: number, more: Record<string, unknown> = {}) => ({ machine: "cluster", jobId, count: 9, ...more });
+    const model = scripted(
+      call(["enqueue", { entries: [entry(1, { memoryMb: 600_000 }), entry(1), entry(2)], reason: "its data is there" }]),
+      say("Queued."),
+      call(["query_job", { jobId: 1 }], ["query_task", { taskId: 1 }], ["query_machine", { machine: "cluster" }]),
+      say("One waits in Slurm, one runs."),
+    );
+    const c = await withPartition({ idleNodes: 1, largestNodes: [{ cores: 32, memoryMb: 512_000 }] }, {}, { agentModel: () => model });
+    await connect(c, "alice");
+    await c.api("alice", "POST", "/api/jobs", job(2, { resources: { cores: 1.5, memoryMb: 1000 } }));
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    await turnAgent(c, true);
+    await c.settle();
+    const calls = (run: number) => c.slaim.store.getAgentRun(run)!.steps[0]!.toolCalls.map((x) => x.output as any);
+    const shown = (run: number) => JSON.parse(c.slaim.store.getAgentRun(run)!.prompt.split("## Cluster state\n")[1]!).machines[0];
+    const partition = shown(1);
+    expect(partition).toMatchObject({
+      name: "cluster", status: "ready", coresInUse: 0,
+      slurm: { nodes: 4, idleNodes: 1, largestTask: [{ cores: 8, memoryMb: 512_000 }], maxMinutes: 1440, waitingInSlurm: 0, users: ["alice"] },
+    });
+    expect(partition).not.toHaveProperty("measuredLoad");
+    expect(calls(1)[0].results).toMatchObject([
+      { ok: false, error: expect.stringContaining("a task may have on cluster: 8 cores and 512000 MB of memory, and no GPUs") },
+      { ok: true, tasks: 2 },
+      { ok: false, error: expect.stringContaining("bob's tasks cannot run on cluster") },
+    ]);
+
+    c.executor.run(dir("2-0"), "node3");
+    await pass(c, MINUTE);
+    c.slaim.policy.emit({ type: "global_note_changed" });
+    await c.settle();
+    expect(shown(2)).toMatchObject({ runningTasks: 2, coresInUse: 4 }); // whole ones, as Slurm gives them
+    const [ofJob, ofTask, ofMachine] = calls(2);
+    expect(ofMachine).toMatchObject({ roomNow: { cores: 4 }, running: [{ jobId: 1, tasks: 2, cores: 4 }] });
+    expect(ofJob).toMatchObject({ job: { waitingInSlurm: 1 }, tasks: [{ index: 0, waitsInSlurm: true }, { index: 1, runningForMs: 0 }] });
+    expect(ofTask).toMatchObject({ taskId: 1, state: "running", waitsInSlurm: true });
+  });
+
+  it("cannot put tasks there that run for longer than Slurm lets them, by what their owner says", async () => {
+    const entry = (jobId: number, machine = "cluster") => ({ machine, jobId, count: 100 });
+    const model = scripted(
+      call(["enqueue", { entries: [entry(1), entry(1, "second"), entry(2), entry(3), entry(4), entry(4, "m1")], reason: "they are free" }]),
+      say("Queued."),
+    );
+    const c = await withPartition({ maxMinutes: 60 }, {}, { agentModel: () => model });
+    c.login.slurm.partitions.get("other")!.maxMinutes = null;
+    await add(c, "second", "other");
+    await c.addMachine("m1");
+    await connect(c, "alice");
+    // The long one comes after more tasks than the agent is shown.
+    const tasks = Array.from({ length: 62 }, (_, i) => ({ command: `./sim ${i}`, ...(i ? { estimateMinutes: i < 61 ? 60 : 61 } : {}) }));
+    await c.api("alice", "POST", "/api/jobs", { ...job(0), tasks });
+    await c.api("alice", "POST", "/api/jobs", job(1)); // nobody says how long it takes
+    for (let i = 0; i < 2; i++) await c.api("alice", "POST", "/api/jobs", job(1, { estimateMinutes: 61 }));
+    await turnAgent(c, true);
+    await c.settle();
+    const has = "a task may have on cluster: 8 cores and 128000 MB of memory, and no GPUs, for up to 60 minutes (estimateMinutes)";
+    expect((c.slaim.store.getAgentRun(1)!.steps[0]!.toolCalls[0]!.output as any).results).toMatchObject([
+      { ok: true, tasks: 61, tooLarge: 1, why: `1 of its queued tasks need more than ${has}: they stay queued` },
+      { ok: true, machine: "second", tasks: 1 },
+      { ok: true, tasks: 1 },
+      { ok: false, error: `the queued tasks of job 3 need more than ${has}` },
+      { ok: false, error: `the queued tasks of job 4 need more than ${has}` },
+      { ok: true, machine: "m1", tasks: 1 },
+    ]);
+    expect(await task(c, 62)).toMatchObject({ idx: 61, machine: "second" });
+  });
+
+  it("is told when an account begins to work, if its user has tasks that wait for a machine", async () => {
+    const c = await withPartition();
+    await add(c, "second", "other");
+    const told = vi.spyOn(c.slaim.store, "addAgentEvent");
+    const events = () => told.mock.calls.map(([event]) => event).filter((e) => e.type === "account_works" || e.type === "machine_changed");
+    await c.api("bob", "POST", "/api/jobs", job(1));
+    await c.api("carol", "POST", "/api/jobs", job(1, { hold: true }));
+    // The first account that works makes the partitions ready, of which the agent is told anyway.
+    await connect(c, "bob");
+    expect(events()).toEqual(["cluster", "second"].map((machine) => ({ type: "machine_changed", machine, status: "ready" })));
+    await c.api("alice", "POST", "/api/jobs", job(1));
+    for (const user of ["alice", "carol", "dave"]) await connect(c, user);
+    const alices = ["cluster", "second"].map((machine) => ({ type: "account_works", user: "alice", machine }));
+    expect(events().slice(2)).toEqual(alices);
+    // It works still, which is nothing new; and one of them takes nothing now.
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    await c.api("admin", "POST", "/api/admin/machines/second/drain", {});
+    c.login.reachable = false;
+    await c.api("alice", "POST", `/api/slurm/${LOGIN}/check`);
+    c.login.reachable = true;
+    await pass(c, 5 * MINUTE);
+    expect(events().filter((e) => e.type === "account_works")).toEqual([...alices, alices[0]]);
+  });
+});

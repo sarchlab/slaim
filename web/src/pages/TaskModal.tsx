@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { encodePath, previewFile } from "../api/client.ts";
 import { POLL, useApiQuery } from "../api/hooks.ts";
 import type { FileEntry, Task } from "../api/types.ts";
-import { CopyBlock, Fact, QueryError, StateChip } from "../components/bits.tsx";
+import { CopyBlock, Fact, QueryError, TaskChip } from "../components/bits.tsx";
 import { CancelTask } from "../components/CancelTask.tsx";
 import { useIsNarrow } from "../components/DataTable.tsx";
 import { DownloadButton, FileList } from "../components/FileList.tsx";
@@ -65,8 +65,9 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
   return (
     <Stack gap="md">
       <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-        <Fact label="State" value={<Group gap="xs"><StateChip state={task.state} label={task.state === "pending" ? `pending on ${task.machine}` : task.state} />{mayChange && <CancelTask task={task} />}</Group>} />
+        <Fact label="State" value={<Group gap="xs"><TaskChip task={task} />{mayChange && <CancelTask task={task} />}</Group>} />
         <Fact label="Machine" value={machineOf(task)} />
+        {task.node !== null && <Fact label="Node" value={task.node} />}
         <Fact label="Attempt" value={task.attempt} />
         <Fact label="Exit code" value={task.exitCode ?? "none"} />
         <Fact label="Declared" value={resources(task)} />

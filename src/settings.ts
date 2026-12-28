@@ -65,11 +65,13 @@ const schemas = {
   }),
   monitor: z.strictObject({
     pollIntervalSeconds: z.number().positive().default(10),
+    /** The same for each user's tasks on a partition of a Slurm cluster: every question is work for the cluster's own scheduler. */
+    slurmPollSeconds: z.number().positive().default(60),
     /** Consecutive failed polls before a worker counts as unreachable and its tasks as lost. */
     unreachableAfterPolls: z.number().int().positive().default(3),
     /** A job with pending tasks and no task start for this long wakes the policy agent. */
     longWaitMinutes: z.number().positive().default(60),
-    /** How often a machine on which a task start failed is probed again. */
+    /** How often a machine on which a task start failed is probed again; and a user's account on a Slurm cluster that did not work, and what each partition there is. */
     reprobeMinutes: z.number().positive().default(5),
   }),
   /** The policy agent's runs; its models are a list of their own. */

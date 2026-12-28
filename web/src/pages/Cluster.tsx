@@ -54,7 +54,7 @@ function Heatmap({ machines }: { machines: Machine[] }) {
               const { state, step } = heatState(m);
               const what =
                 state === "down" ? `${m.status}${m.error ? `: ${m.error}` : ""}`
-                : `${cores(m.usedCores)} of ${cores(m.capacity.cores)} cores, ${plural(m.runningTasks, "task")}${m.queue ? `, ${plural(m.queue.tasks, "task")} in its queue` : ""}${m.draining ? ", draining" : ""}`;
+                : `${cores(m.usedCores)} of ${cores(m.capacity.cores)} cores, ${plural(m.runningTasks, "task")}${m.inSlurm?.waitingTasks ? ` (${count(m.inSlurm.waitingTasks)} waiting in Slurm)` : ""}${m.queue ? `, ${plural(m.queue.tasks, "task")} in its queue` : ""}${m.draining ? ", draining" : ""}`;
               return (
                 <Tooltip key={m.name} label={`${m.name}: ${what}${m.note ? `. Note: ${m.note}` : ""}`} multiline maw={360} withinPortal openDelay={100}>
                   <Link
@@ -117,6 +117,7 @@ function AttentionItem({ item, machines }: { item: Attention; machines: Machine[
     const seen = lost.flatMap((m) => m.lastSeen ?? []);
     const states = [...new Set(item.machines.map((m) => m.status))].join(" or ");
     title = `${plural(item.machines.length, "machine")} ${states}${seen.length ? ` since ${clock(Math.min(...seen))}` : ""}`;
+    const unreachable = (inSlurm: boolean) => down.filter((m) => m.status === "unreachable" && !!m.slurm === inSlurm).map((m) => m.name).join(", ");
     const downCores = down.reduce((n, m) => n + (m.cores ?? 0), 0);
     const gpus = down.reduce((n, m) => n + (m.gpus ?? 0), 0);
     detail = (
@@ -124,7 +125,8 @@ function AttentionItem({ item, machines }: { item: Attention; machines: Machine[
         {item.machines.map((m, i) => <span key={m.name}>{i ? ", " : ""}<Link href={machinePath(m.name)}>{m.name}</Link></span>).slice(0, 6)}
         {item.machines.length > 6 && ` and ${item.machines.length - 6} more`}.
         {downCores > 0 && ` ${cores(downCores)} cores${gpus ? ` and ${count(gpus)} GPUs` : ""} out of service.`}
-        {lost.some((m) => m.status === "unreachable") && " Their running tasks are queued again for the policy agent to place; tasks in their queues wait there."}
+        {unreachable(false) && ` The running tasks of ${unreachable(false)} are queued again for the policy agent to place; tasks in the queues wait there.`}
+        {unreachable(true) && ` What was given to Slurm on ${unreachable(true)} goes on there, and counts as running.`}
         {unprobed[0] && ` The probe of ${unprobed[0].name} failed: ${unprobed[0].error}`}
       </>
     );
@@ -232,6 +234,7 @@ export function Cluster() {
         <Kpi value={`${memory(s.memoryMb.scheduled)} of ${memory(s.memoryMb.capacity)}`}>memory scheduled</Kpi>
         {s.gpus.capacity > 0 && <Kpi value={`${count(s.gpus.used)} of ${count(s.gpus.capacity)}`}>GPUs</Kpi>}
         <Kpi value={count(s.tasks.pending)}>tasks in machines' queues</Kpi>
+        {s.tasks.waitingInSlurm > 0 && <Kpi value={count(s.tasks.waitingInSlurm)}>waiting in Slurm</Kpi>}
         <Kpi value={count(s.tasks.queued)}>in the global queue</Kpi>
         <Kpi value={`${count(s.machines.ready)} of ${count(s.machines.total)}`}>machines in service</Kpi>
       </div>

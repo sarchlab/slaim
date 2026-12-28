@@ -2,11 +2,17 @@
 import { ActionIcon, Box, Button, CloseButton, Code, CopyButton, Group, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { useState, type ReactNode } from "react";
+import type { Task } from "../api/types.ts";
 import { TONE_COLOR, toneOf, type Tone } from "../theme.ts";
 
 /** A state: a dot in its tone, then its name. */
 export const StateChip = ({ state, label = state }: { state: string; label?: string }) => (
   <span className="state" data-tone={toneOf(state)} style={{ "--tone": TONE_COLOR[toneOf(state)] } as React.CSSProperties}>{label}</span>
+);
+
+/** A task's state, and where it waits. One that waits in Slurm counts as running, as it is no longer slaim's to start. */
+export const TaskChip = ({ task: t }: { task: Task }) => (
+  <StateChip state={t.waitsInSlurm ? "pending" : t.state} label={t.waitsInSlurm ? "waits in Slurm" : t.state === "pending" ? `pending on ${t.machine}` : t.state} />
 );
 
 /** A page: its title (with an optional quieter part), actions on the right, then its content. */

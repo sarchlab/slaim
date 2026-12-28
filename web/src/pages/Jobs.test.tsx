@@ -10,7 +10,7 @@ const me: User = { login: "me", isAdmin: false, createdAt: 0 };
 const two = { cores: 2, memoryMb: 4096, gpus: 0, diskMb: 0 };
 const job = (id: number, user: string, state: Job["state"], name: string): Job => ({
   id, user, name, sessionId: id + 100, state, intent: "", taskResources: { min: two, max: two }, coresInUse: state === "running" ? 6 : 0, os: null, arch: null, labels: [],
-  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, pendingOn: state === "pending" ? [{ machine: "m1", tasks: 3 }] : [], messages: 0, awaitingReply: false, createdAt: 1_800_000_000_000, taskCounts: { [state === "held" ? "queued" : state]: 3 },
+  held: false, cancelled: false, acceptsTasks: false, defaultResources: {}, defaultEstimateMinutes: null, defaultInputs: {}, waitingSince: 1, longWaitNotifiedAt: null, waitingInSlurm: 0, pendingOn: state === "pending" ? [{ machine: "m1", tasks: 3 }] : [], messages: 0, awaitingReply: false, createdAt: 1_800_000_000_000, taskCounts: { [state === "held" ? "queued" : state]: 3 },
 });
 const mine = job(1, "me", "running", "fir sweep");
 const theirs = job(2, "alice", "succeeded", "training");
@@ -229,4 +229,10 @@ test("a job whose conversation waits for a reply is marked", async () => {
   serve({ "GET /api/jobs?state=unfinished&limit=25": { body: [{ ...mine, awaitingReply: true }, job(3, "me", "running", "other")] } });
   renderApp(<Jobs me={me} />, "/jobs");
   expect(await screen.findAllByText("waits for a reply")).toHaveLength(1);
+});
+
+test("the tasks of a job that wait in Slurm are told among those that wait", async () => {
+  serve({ "GET /api/jobs?state=unfinished&limit=25": { body: [{ ...mine, waitingInSlurm: 2, taskCounts: { running: 3, queued: 4 } }] } });
+  renderApp(<Jobs me={me} />, "/jobs");
+  expect(await screen.findByText("4 queued, 2 in Slurm")).toBeTruthy();
 });
