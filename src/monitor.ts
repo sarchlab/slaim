@@ -393,10 +393,10 @@ export class Monitor {
    * one, and none while another attempt is still to be killed there: what that
    * frees is measured first. None either while a task runs there that this poll
    * did not see, as its start was still on its way: it is among those started
-   * last, and the next poll tells what it uses. That is soon: the scheduler
-   * begins no start on a machine this short of memory, and one that hangs is
-   * given up. One whose input files are still on their way, which can take
-   * long, uses no memory yet and does not count.
+   * last, and the next poll tells what it uses. That is soon: nothing starts
+   * on a machine this short of memory, and a start that hangs is given up. One
+   * whose input files are still on their way, which can take long, uses no
+   * memory yet and does not count.
    */
   private relieve(machine: Machine, freeMemoryMb: number, running: (Task & MemoryUser)[]): void {
     const shortageMb = reservedMemoryMb(machine, this.store.getParams()) - freeMemoryMb;

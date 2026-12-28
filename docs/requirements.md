@@ -150,8 +150,9 @@ outputs stay where they are written.
     tried again a few times; then the start has failed, as if its command could
     not be sent. While files travel the task counts as running and holds what is
     booked for it; polls and other starts go on, and cancelling it frees the
-    machine at once. When the head stops, the transfer is broken off and the task
-    goes back to its place in the machine's queue.
+    machine at once. If the machine has too little free memory for the task by
+    the time they are there, or the head stops before that, which breaks the
+    transfer off, the task goes back to its place in the machine's queue.
   - A task whose file was not uploaded fails without having run, and says which
     path is missing. The machine is not blamed. The same goes for a path that
     would leave the job's uploads by what a worker reports as its OS or

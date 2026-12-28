@@ -65,7 +65,7 @@ describe("inputs of a submission", () => {
 
   it.each([
     "", "/etc/passwd", "a//b", "a/", "../x", "a/../b", "./a", "a\nb", "a\0b", "stdout", "stderr", "STDERR", ".slaim", ".slaim/pid", "stdout/x",
-    "x".repeat(256), "ü".repeat(128), Array.from({ length: 11 }, () => "x".repeat(99)).join("/"),
+    "a\ud800", "x".repeat(256), "ü".repeat(128), Array.from({ length: 11 }, () => "x".repeat(99)).join("/"),
   ])("are refused under the name %j, whose file could not be made", async (name) => {
     expect(await refusal({ tasks: [{ command: "true", inputs: { [name]: "x" } }] })).toEqual([400, expect.stringContaining("not a name for an input file")]);
   });
@@ -77,7 +77,7 @@ describe("inputs of a submission", () => {
     expect(status, JSON.stringify(body)).toBe(201);
   });
 
-  it.each(["", "/x", "../x", "a/../../x", "a//b"])("are refused with the path %j", async (path) => {
+  it.each(["", "/x", "../x", "a/../../x", "a//b", "a\ud800"])("are refused with the path %j", async (path) => {
     expect(await refusal({ inputs: { a: path }, tasks: [{ command: "true" }] })).toEqual([400, expect.stringContaining("not a plain relative path")]);
   });
 
@@ -298,7 +298,7 @@ describe("while inputs are on their way", () => {
     expect(c.slaim.store.getMachine("m1")!.status).toBe("ready");
   });
 
-  it("a machine short of memory still has a running task stopped", async () => {
+  it("a machine short of memory still has a running task stopped, and starts the waiting one only once it has recovered", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     onTestFinished(() => void vi.useRealTimers());
     const c = testCluster();
@@ -316,8 +316,39 @@ describe("while inputs are on their way", () => {
     await c.slaim.monitor.requestTick();
     expect(statesOf(c, running)).toEqual(["running", "queued"]);
     expect(statesOf(c, id)).toEqual(["running"]);
+
+    release();
+    for (let i = 0; i < 3; i++) await c.tick(); // it is not tried over and over either
+    expect(tasksOf(c, id)).toMatchObject([{ state: "pending", machine: "m1", attempt: 1 }]);
+    expect(reasonsOf(c, 3)).toEqual(["submitted", "enqueued", "started", "start_not_sent"]);
+    expect(c.slaim.store.takeAgentEvents(100).map((e) => e.event.type)).not.toContain("tasks_returned");
+    worker(c).freeMemoryMb = 6000;
+    await c.tick();
+    expect(tasksOf(c, id)).toMatchObject([{ state: "running", attempt: 1 }]);
+    expect(given(c, "3-1", id)).toEqual({ a: "content" });
+    expect(worker(c).transfers).toBe(1);
+  });
+
+  it.each<[string, (c: TestCluster) => unknown]>([
+    ["an attempt there is yet to be killed", (c) => c.slaim.store.addKill("m1", "of/another/task")],
+    ["less memory is free than is booked for it, though the machine is not short of it", (c) => {
+      worker(c).freeMemoryMb = 2500; // of which 1638 are the reserve
+      return c.slaim.monitor.requestTick();
+    }],
+  ])("the start is held back while %s", async (_, change) => {
+    const c = testCluster();
+    await c.addMachine("m1");
+    const id = await submit(c, job(1, { inputs: { a: "a" } }), { a: "content" });
+    const { release, begun } = holdTransfers(c);
+    c.enqueue(id, "m1");
+    await begun();
+    await change(c);
     release();
     await c.slaim.dispatcher.settled();
+    expect(statesOf(c, id)).toEqual(["pending"]);
+    worker(c).freeMemoryMb = 16384;
+    await c.tick(); // measures, and delivers the kill
+    expect(statesOf(c, id)).toEqual(["running"]);
   });
 
   it("the head can stop: the transfer is broken off, and the next head starts the task from its place in the queue", async () => {

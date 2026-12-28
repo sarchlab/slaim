@@ -9,8 +9,9 @@ import type { CachedFile, Executor, Target, TaskInput } from "./executor/types.t
 /** Where the head keeps the files uploaded for a job. */
 export const inputDir = (dataDir: string, job: Pick<Job, "id" | "user">): string => join(dataDir, jobDir(job), "inputs");
 
-/** Below a directory, whatever that is, and in the form that names each file in one way. */
-export const isRelativePath = (path: string): boolean => path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path);
+/** Below a directory, whatever that is, and in the form that names each file in one way: any lone surrogate would be written as the same character. */
+export const isRelativePath = (path: string): boolean =>
+  path.split("/").every((s) => s !== "" && s !== "." && s !== "..") && !/[\0\n]/.test(path) && path.isWellFormed();
 
 /** The job has no uploaded file at this path: no start of the task can succeed. */
 export class InputMissing extends Error {

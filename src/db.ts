@@ -35,7 +35,7 @@ export const TASK_EVENT_REASONS = [
   /** Back in the global queue from a machine's: the machine was removed, or can no longer hold what is booked for the task. */
   "machine_removed", "too_large",
   "started",
-  /** Back at its place in the machine's queue: the machine stopped taking tasks before the start was sent. */
+  /** Back at its place in the machine's queue: the machine could no longer take it when the start was to be sent. */
   "start_not_sent",
   /** Back in the global queue after an attempt: it could not be started, it was stopped as the machine ran short of memory, its machine stopped answering, or its process vanished. */
   "start_failed", "low_memory", "machine_lost", "process_gone",

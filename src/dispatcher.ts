@@ -193,6 +193,14 @@ export class Dispatcher {
       return now?.id === machine.id && now.status === "ready" && !now.draining;
     };
     /**
+     * What the scheduler went by can be different as well once input files are there: too little memory may be
+     * free for the task now, or an attempt may have to be killed first. The scheduler would not start it then.
+     */
+    const hasRoom = () => {
+      const now = this.store.getMachine(machine.name)!;
+      return now.freeMemoryMb! - reservedMemoryMb(now, this.store.getParams()) >= task.bookedMemoryMb! && this.store.pendingKills(now.name).length === 0;
+    };
+    /**
      * Nothing ran. If the task is still on this attempt, it waits at its place in the machine's queue again.
      * If that is because the machine takes no tasks now, the agent is told: it saw the task running, and
      * may have taken back what it saw pending there.
@@ -208,8 +216,8 @@ export class Dispatcher {
       sending = true;
       // A start can wait for a connection to its worker. If the task was
       // cancelled by the time its turn comes, the machine no longer takes
-      // tasks, or the head is shutting down (the task could not fetch
-      // anything from it), nothing is sent.
+      // tasks or has no room for this one, or the head is shutting down (the
+      // task could not fetch anything from it), nothing is sent.
       const sent = await this.executor.startTask(
         target,
         {
@@ -227,7 +235,7 @@ export class Dispatcher {
           },
           inputs,
         },
-        () => !this.paused && current() && takes(),
+        () => !this.paused && current() && takes() && hasRoom(),
       );
       if (!sent) return putBack();
     } catch (e) {
