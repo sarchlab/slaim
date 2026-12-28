@@ -713,6 +713,18 @@ until [ $(wc -l < ${log}) -ge 8 ] || [ $tries = 400 ]; do sleep 0.05; tries=$((t
         expect([...third.tasks.values()]).toMatchObject(Array(4).fill({ state: "gone" }));
       });
 
+      it("tells of all that Slurm ended for their memory, as it forgets them soon, whatever exit code there is", { timeout: 40_000 }, async () => {
+        const c = cluster();
+        const dirs = many(20);
+        for (const dir of dirs) leave(c, dir, { ".slaim/exit_code": "0\n", ".slaim/node": "node7\n" });
+        const killed = [dirs[3]!, dirs[10]!, dirs[19]!];
+        c.queue(...dirs.map((dir): [string, string, string] => [dir, killed.includes(dir) ? "OUT_OF_MEMORY" : "COMPLETED", "0:07"]));
+        timeIsUpAfter(c, "cat", "*/node", 'exec /bin/cat "$@"');
+        const { tasks, unreached } = await c.poll(dirs);
+        expect([tasks.size, unreached]).toEqual([10, dirs.slice(8).filter((dir) => !killed.includes(dir))]);
+        for (const dir of killed) expect(tasks.get(dir)).toMatchObject({ state: "gone", why: "memory_limit", ranMs: 7000, node: dir === dirs[3] ? "node7" : null });
+      });
+
       it("has done the kills of jobs that wait or run before most others, keeps the rest, and answers about tasks all the same", { timeout: 40_000 }, async () => {
         const c = cluster();
         const [kills, watched] = [many(20), many(20, 6)];

@@ -204,10 +204,10 @@ const inParts = (what: string, first: "live" | "over", tasks: string[]): string 
  * it for its memory: then no exit code counts.
  *
  * It may also be slow, and an answer that comes too late says nothing at all. So
- * after `seconds` the script looks at no further task, and ends as usual. It
- * prints, for each task that it got to, what `statusOf` goes by: also when Slurm
- * started it or expects to, and why one waits, on a line of its own; and which
- * kills are done. `parsePoll` finds out which are missing.
+ * after `seconds` the script looks at the files of no further task, and ends as
+ * usual. It prints, for each task that it got to, what `statusOf` goes by: also
+ * when Slurm started it or expects to, and why one waits, on a line of its own;
+ * and which kills are done. `parsePoll` finds out which are missing.
  *
  * An attempt that Slurm does not know may be on its way there. It gets its mark
  * when a poll has found that, and counts as lost, or as killed, only if a later
@@ -264,9 +264,16 @@ rows() {
 # last poll did not get to, each has its turn after some polls, however slow all is.
 each() {
   mine=$(rows "$2" "$3" "$4") || exit 1
+  past=
   [ -z "$mine" ] || printf '%s\\n' "$mine" | while IFS='|' read -r t kind state ran starts why; do
-    "$1"
-    [ "$(date +%s)" -lt "$deadline" ] || break
+    if [ -z "$past" ]; then
+      "$1"
+      [ "$(date +%s)" -lt "$deadline" ] || past=yes
+    elif [ "$1 $state" = "tell OUT_OF_MEMORY" ]; then
+      # No file can say otherwise, and Slurm forgets the job soon: then an exit code of 0 would pass for a success.
+      code= node= pk= lost=
+      say
+    fi
   done
 }
 # Runs a function at the same time as the others in the same pipeline do, but prints what it says, or an empty line, only
@@ -281,6 +288,10 @@ cancel() {
     return
   fi
   echo "killed $t"
+}
+say() {
+  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
+  printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
 }
 tell() {
   s="$t/.slaim" code= node= pk= lost= was= took=
@@ -308,8 +319,7 @@ tell() {
     if [ -f "$s/node" ]; then node=$(cat "$s/node"); fi
     pk=$(peak "$t")
   fi
-  echo "task $t $state $ran \${code:--} \${node:--} \${pk:--} \${lost:--}"
-  printf 'starts %s %s %s\\n' "$t" "$starts" "$why"
+  say
   if [ -n "$code" ]; then stderr "$t"; fi
 }
 ${inParts("cancel", "live", kill)}

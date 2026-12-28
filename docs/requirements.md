@@ -606,7 +606,8 @@ accounts there are personal.
   storage is slow. So an answer may leave tasks out for lack of time: what is known
   of them stays, and the next one begins with a few of those that have waited
   longest, so that each has its turn. Then come those whose jobs are over, before the
-  others, as they make room for new ones.
+  others, as they make room for new ones. That Slurm ended a task for its memory is
+  never left out: no file is needed for it.
 - While the login node cannot be reached, tasks handed to Slurm **count as
   running** and are not run again. A user about whose tasks slaim gets no answer
   has an account that does not work, so their pending tasks go back to the global
