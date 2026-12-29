@@ -4,7 +4,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: "server", include: ["test/*.test.ts"] } },
+      // `testTimeout`: tests run shell scripts, and wait for the monitor's rest, 9 times as long as a pass took: seconds on a slow machine.
+      { test: { name: "server", include: ["test/*.test.ts"], testTimeout: 30_000 } },
       {
         plugins: [react()],
         // `css`: the theme test reads the stylesheet to check the colors it assigns.
