@@ -18,7 +18,7 @@ const HOUR = 60 * MINUTE;
 
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 const PROGRAM = "echo hello > result.json\n";
-const program = { url: `data:,${encodeURIComponent(PROGRAM)}`, sha256: sha256(PROGRAM) };
+const program = sha256(PROGRAM);
 /** A piece of work, as a source describes it. */
 const work = (over: object = {}) => ({
   command: "sh work.sh 1", resources: { cores: 1, memoryMb: 1000 }, inputs: { "work.sh": "work.sh" }, results: ["result.json"], ...over,
@@ -44,10 +44,13 @@ async function serve(handle: (req: IncomingMessage, res: ServerResponse) => unkn
 }
 
 /** The example service. `calls` is what it was asked; `instead` may answer in its place, by returning true. */
-async function startSource(jobs: Record<string, object> = { sim: { name: "Simulations", intent: "Not urgent.", files: { "work.sh": program } } }) {
+async function startSource(
+  jobs: Record<string, object> = { sim: { name: "Simulations", intent: "Not urgent.", files: { "work.sh": program } } },
+  artifacts: Record<string, string> = { [program]: PROGRAM },
+) {
   vi.spyOn(console, "log").mockImplementation(() => {});
-  const service = taskSource(TOKEN, ":memory:", jobs);
-  const calls: { call: string; body: any; authorization: string | undefined }[] = [];
+  const service = taskSource(TOKEN, ":memory:", jobs, artifacts);
+  const calls: { method: string | undefined; call: string; body: any; authorization: string | undefined }[] = [];
   const pool = {
     ...service,
     calls,
@@ -55,6 +58,8 @@ async function startSource(jobs: Record<string, object> = { sim: { name: "Simula
     url: "",
     /** The bodies of the calls of one kind so far, without those that renew nothing: they only see whether the source answers. */
     asked: (call: string) => calls.filter((c) => c.call === call && c.body.runs?.length !== 0).map((c) => c.body),
+    /** Every request for a file so far. */
+    askedForFiles: () => calls.filter((c) => c.call.startsWith("artifacts")),
     tasks: () => service.db.prepare("SELECT state, result FROM task ORDER BY id").all() as { state: string; result: string | null }[],
     runs: () => service.db.prepare("SELECT id, task, state, error, url FROM run ORDER BY rowid").all() as { id: string; task: number; state: string; error: string | null; url: string | null }[],
   };
@@ -64,7 +69,7 @@ async function startSource(jobs: Record<string, object> = { sim: { name: "Simula
     const text = Buffer.concat(chunks).toString();
     const call = req.url!.slice(1);
     const body = text ? JSON.parse(text) : undefined;
-    calls.push({ call, body, authorization: req.headers.authorization });
+    calls.push({ method: req.method, call, body, authorization: req.headers.authorization });
     if (pool.instead?.(call, res, body)) return;
     service.server.emit("request", Object.assign(Readable.from([Buffer.from(text)]), { url: req.url, method: req.method, headers: req.headers }), res);
   });
@@ -122,6 +127,7 @@ describe("a run's life", () => {
     pool.add("sim", work({ env: { SEED: "7" }, estimateMinutes: 5 }));
     await look(c);
     expect(pool.asked("claim").at(-1)).toEqual({ max: 10, leaseSeconds: 2700 });
+    expect(pool.askedForFiles()).toEqual([{ method: "GET", call: `artifacts/${program}`, body: undefined, authorization: `Bearer ${TOKEN}` }]);
     expect(await jobs(c)).toMatchObject([{ id: 1, user: "alice", name: "Simulations", intent: "Not urgent.", source: "Pool", acceptsTasks: true, taskCounts: { queued: 1 } }]);
     expect(await task(c, 1)).toMatchObject({ command: "sh work.sh 1", env: { SEED: "7" }, cores: 1, memoryMb: 1000, estimateMinutes: 5, inputs: { "work.sh": "work.sh" } });
     expect(emit.mock.calls).toEqual([[expect.objectContaining({ type: "job_submitted", jobId: 1, intent: "Not urgent." })]]);
@@ -154,9 +160,7 @@ describe("a run's life", () => {
   });
 
   it("joins the job that has its key, whose files are fetched once, until that was left without runs for a day", async () => {
-    let fetched = 0;
-    const files = await serve((_, res) => (fetched++, res.end(PROGRAM)));
-    const pool = await startSource({ sim: { name: "Simulations", files: { "work.sh": { url: files, sha256: program.sha256 } } } });
+    const pool = await startSource();
     pool.add("sim", work());
     const c = head();
     await c.addMachine("m1");
@@ -166,7 +170,7 @@ describe("a run's life", () => {
     pool.add("sim", work({ command: "sh work.sh 2" }));
     later(MINUTE);
     await look(c);
-    expect(fetched).toBe(1);
+    expect(pool.askedForFiles()).toHaveLength(1);
     expect(await jobs(c)).toMatchObject([{ id: 1, taskCounts: { queued: 2 } }]);
     expect(emit.mock.calls).toEqual([[{ type: "tasks_queued", jobId: 1, tasks: 1 }]]);
 
@@ -193,7 +197,7 @@ describe("a run's life", () => {
     later(5 * MINUTE);
     await look(c);
     expect(await jobs(c)).toMatchObject([{ id: 2, name: "Simulations", source: "Pool", taskCounts: { queued: 1 } }, { id: 1 }]);
-    expect(fetched).toBe(2);
+    expect(pool.askedForFiles()).toHaveLength(2);
   });
 
   it("goes back as failed, with what it wrote; another try is another run", async () => {
@@ -627,8 +631,8 @@ describe("the files of a report", () => {
 
 describe("what slaim does not take", () => {
   /** What the source is told of its first run. */
-  const refusalOf = async (jobs: Record<string, object>, offered: object, jobKey = "sim") => {
-    const pool = await startSource(jobs);
+  const refusalOf = async (jobs: Record<string, object>, offered: object, jobKey = "sim") => refusalFrom(await startSource(jobs), offered, jobKey);
+  const refusalFrom = async (pool: Awaited<ReturnType<typeof startSource>>, offered: object, jobKey = "sim") => {
     pool.add(jobKey, offered as ReturnType<typeof work>);
     const c = head();
     await add(c, pool.url);
@@ -643,15 +647,24 @@ describe("what slaim does not take", () => {
   };
   const jobsOf = async (c: TestCluster) => (await jobs(c)).map((j: { id: number }) => j.id);
 
-  it("refuses a run whose file has another checksum, or cannot be had, or is behind an address that is none", async () => {
+  it("refuses a run whose file has another checksum, or cannot be had, or is redirected to an address that is none", async () => {
     const other = sha256("something else");
-    expect(await refusalOf({ sim: { files: { "work.sh": { ...program, sha256: other } } } }, work())).toBe(`the file work.sh has the SHA-256 ${program.sha256}, not ${other}`);
-    let asked = 0;
-    const none = await serve((_, res) => (asked++, res.writeHead(404).end()));
-    expect(await refusalOf({ sim: { files: { "work.sh": { ...program, url: none } } } }, work())).toBe("the file work.sh could not be fetched: the answer was 404");
-    expect(asked).toBe(3);
-    expect(await refusalOf({ sim: { files: { "work.sh": { ...program, url: "ftp://example.com/x" } } } }, work())).toBe("the file work.sh could not be fetched: the address must begin with https://");
-    expect(await refusalOf({ sim: { files: { "work.sh": { ...program, url: "data:nothing" } } } }, work())).toBe("the file work.sh could not be fetched: not a valid data: address");
+    const needsOther = { sim: { files: { "work.sh": other } } };
+    const wrong = await startSource(needsOther, { [other]: PROGRAM });
+    expect(await refusalFrom(wrong, work())).toBe(`the file work.sh has the SHA-256 ${program}, not ${other}`);
+    expect(wrong.askedForFiles()).toHaveLength(1);
+    const without = await startSource(needsOther);
+    expect(await refusalFrom(without, work())).toBe("the file work.sh could not be fetched: the answer was 404");
+    expect(without.askedForFiles()).toHaveLength(3);
+    const astray = await startSource();
+    astray.instead = (call, res) => call.startsWith("artifacts") && !!res.writeHead(302, { location: "ftp://example.com/x" }).end();
+    expect(await refusalFrom(astray, work())).toBe("the file work.sh could not be fetched: the address must begin with https://");
+  });
+
+  it("refuses a job that says where a file is, in place of its checksum alone", async () => {
+    const pool = await startSource({ sim: { files: { "work.sh": { url: "https://example.com/work.sh", sha256: program } } } });
+    expect(await refusalFrom(pool, work())).toMatch(/^the run's job: .*expected string, received object.*→ at files\["work\.sh"\]$/);
+    expect(pool.askedForFiles()).toEqual([]);
   });
 
   it("refuses a run or a job that is not as it should be, by the rules of the API", async () => {
@@ -678,7 +691,7 @@ describe("what slaim does not take", () => {
     // To macOS, they are one file: é as one character, and as an e with an accent.
     expect(await refusalOf({ sim: { files: { "\u00e9/a": program, "e\u0301/a": program } } }, work())).toContain("on macOS they are the same file");
     for (const [about, where] of [
-      [{ name: "a".repeat(201) }, "name"], [{ intent: "a".repeat(4001) }, "intent"], [{ files: { a: { ...program, sha256: program.sha256.toUpperCase() } } }, "files.a.sha256"],
+      [{ name: "a".repeat(201) }, "name"], [{ intent: "a".repeat(4001) }, "intent"], [{ files: { a: program.toUpperCase() } }, "files.a"],
     ] as const) expect(await refusalOf({ sim: about }, work()), where).toMatch(new RegExp(`^the run's job: .*→ at ${where}`));
     expect(await refusalOf({ sim: { files: { "../x": program } } }, work())).toContain("not a plain relative path");
     expect(await refusalOf({ sim: { files: { bin: program, "bin/x": program } } }, work())).toBe("the job has the files bin and bin/x: bin cannot be a file and a directory");
@@ -699,12 +712,15 @@ describe("what slaim does not take", () => {
     await add(c, pool.url);
     await look(c);
     expect(await jobs(c)).toMatchObject([{ name: about.name, taskCounts: { queued: 1 } }]);
+    expect(pool.askedForFiles()).toHaveLength(2);
 
     // Nor does anything of a job need to be said, or more of a run than this.
     pool.instead = (call, res) => call === "claim" && !!res.end(JSON.stringify({ jobs: { bare: {} }, runs: [{ id: "2", job: "bare", command: ":", resources: { cores: 1, memoryMb: 1 } }] }));
     later(MINUTE);
     await look(c);
     expect(await jobs(c)).toMatchObject([{ id: 2, name: "", taskCounts: { queued: 1 } }, { id: 1 }]);
+    // A source whose jobs have no files is not asked for any.
+    expect(pool.askedForFiles()).toHaveLength(2);
   });
 
   it("takes nothing of an answer that is wrong as a whole", async () => {
@@ -737,13 +753,13 @@ describe("what slaim does not take", () => {
   });
 
   it("refuses runs that need a changed file, and takes others of the job and of the same answer", async () => {
-    const described = { files: { "work.sh": program } as Record<string, object> };
-    const pool = await startSource({ sim: described });
+    const described = { files: { "work.sh": program } as Record<string, string> };
+    const pool = await startSource({ sim: described }, { [program]: PROGRAM, [sha256("more")]: "more" });
     pool.add("sim", work());
     const c = head();
     await add(c, pool.url);
     await look(c);
-    described.files = { "work.sh": { url: "data:,new", sha256: sha256("new") } };
+    described.files = { "work.sh": sha256("new") };
     pool.add("sim", work({ command: "" })); // which is wrong by itself, too
     pool.add("sim", work());
     later(MINUTE);
@@ -754,7 +770,7 @@ describe("what slaim does not take", () => {
       { outcome: "refused", error: expect.stringContaining("command") }, { outcome: "refused", error: expect.stringContaining("the file work.sh had another SHA-256 before") },
     ]);
 
-    described.files = { "work.sh": program, "more.txt": { url: "data:,more", sha256: sha256("more") } };
+    described.files = { "work.sh": program, "more.txt": sha256("more") };
     pool.add("sim", work({ command: "" }));
     pool.add("sim", work({ inputs: { m: "more.txt" } }));
     later(MINUTE);
@@ -1022,8 +1038,8 @@ describe("a user's sources", () => {
   it("have files fetched only while the head runs and the run is wanted: otherwise nothing is added, and nothing refused", async () => {
     for (const end of ["stop", "gone", "remove"] as const) {
       let hold: ServerResponse | undefined;
-      const files = await serve((_, res) => void (hold = res));
-      const pool = await startSource({ sim: { files: { "work.sh": { url: files, sha256: program.sha256 } } } });
+      const pool = await startSource();
+      pool.instead = (call, res) => call.startsWith("artifacts") && !!(hold = res);
       pool.add("sim", work());
       const c = head();
       await add(c, pool.url);
@@ -1058,24 +1074,28 @@ describe("a source's token", () => {
     const seen: Record<string, string | undefined> = {};
     const elsewhere = await serve((req, res) => {
       seen[`elsewhere${req.url}`] = req.headers.authorization;
-      res.end(PROGRAM);
+      res.end(req.url!.at(-1));
     });
+    /** Where the files are, by their content, which is also the last letter of the address. */
+    const places = { a: `${elsewhere}/a`, b: "/other/b", c: "/pool/../poolside/c", d: "../store/d" };
+    const files = Object.fromEntries(Object.keys(places).map((content) => [content, sha256(content)]));
     const service = await serve((req, res) => {
       seen[req.url!] = req.headers.authorization;
-      if (req.url === "/pool/claim") {
-        const { sha256 } = program;
-        const files = { a: { url: `${service}/pool/a`, sha256 }, b: { url: `${service}/other/b`, sha256 }, c: { url: `${elsewhere}/c`, sha256 }, d: { url: `${service}/pool/../poolside/d`, sha256 } };
-        res.end(JSON.stringify({ jobs: { sim: { files } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
-      } else if (req.url === "/pool/renew") res.end('{"gone":[]}');
-      else if (req.url === "/pool/a") res.writeHead(302, { location: `${elsewhere}/a` }).end();
-      else res.end(PROGRAM);
+      const redirected = Object.entries(places).find(([content]) => req.url === `/pool/artifacts/${files[content]}`);
+      if (req.url === "/pool/claim") res.end(JSON.stringify({ jobs: { sim: { files } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
+      else if (req.url === "/pool/renew") res.end('{"gone":[]}');
+      else if (redirected) res.writeHead(302, { location: redirected[1] }).end();
+      else res.end(req.url!.at(-1));
     });
     const c = head();
     await add(c, `${service}/pool`);
     await look(c);
     expect(await jobs(c)).toHaveLength(1);
     const bearer = `Bearer ${TOKEN}`;
-    expect(seen).toEqual({ "/pool/renew": bearer, "/pool/claim": bearer, "/pool/a": bearer, "elsewhere/a": undefined, "/other/b": undefined, "elsewhere/c": undefined, "/poolside/d": undefined });
+    expect(seen).toEqual({
+      "/pool/renew": bearer, "/pool/claim": bearer, ...Object.fromEntries(Object.values(files).map((hash) => [`/pool/artifacts/${hash}`, bearer])),
+      "elsewhere/a": undefined, "/other/b": undefined, "/poolside/c": undefined, "/pool/store/d": bearer,
+    });
   });
 
   it("is not sent after a redirect of a file that comes once the source was removed", async () => {
@@ -1083,8 +1103,8 @@ describe("a source's token", () => {
     const asked: string[] = [];
     const service = await serve((req, res) => {
       asked.push(req.url!);
-      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: { ...program, url: `${service}/a` } } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
-      else if (req.url === "/a") hold = res;
+      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: program } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
+      else if (req.url === `/artifacts/${program}`) hold = res;
       else res.end('{"gone":[]}');
     });
     const c = head();
@@ -1094,13 +1114,13 @@ describe("a source's token", () => {
     await c.api("alice", "DELETE", "/api/sources/1");
     hold!.writeHead(302, { location: "/b" }).end();
     await c.slaim.sources.settled();
-    expect(asked).toEqual(["/renew", "/claim", "/a"]);
+    expect(asked).toEqual(["/renew", "/claim", `/artifacts/${program}`]);
   });
 
   it("is the one of the moment when a file is asked for again, if it was changed since the claim", async () => {
     let hold: ServerResponse | undefined;
     const service = await serve((req, res) => {
-      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: { ...program, url: `${service}/a` } } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
+      if (req.url === "/claim") res.end(JSON.stringify({ jobs: { sim: { files: { a: program } } }, runs: [{ id: "1", job: "sim", ...work({ inputs: {} }) }] }));
       else if (req.url === "/renew") res.end('{"gone":[]}');
       else if (req.headers.authorization === "Bearer another-token") res.end(PROGRAM);
       else hold = res;
@@ -1165,6 +1185,19 @@ describe("a source's token", () => {
   });
 });
 
+describe("examples/task-source.ts", () => {
+  it("gives a file by its checksum, to those who have the token", async () => {
+    const pool = await startSource();
+    const get = async (hash: string, token = TOKEN) => {
+      const answer = await fetch(`${pool.url}/artifacts/${hash}`, { headers: { authorization: `Bearer ${token}` } });
+      return [answer.status, await answer.text()];
+    };
+    expect(await get(program)).toEqual([200, PROGRAM]);
+    expect(await get(program, "another-token")).toEqual([401, '{"error":"wrong token"}']);
+    expect(await get(sha256("something else"))).toEqual([404, '{"error":"no such file"}']);
+  });
+});
+
 describe("docs/task-sources.md", () => {
   const text = readFileSync(new URL("../docs/task-sources.md", import.meta.url), "utf8");
 
@@ -1177,12 +1210,16 @@ describe("docs/task-sources.md", () => {
   it("shows what slaim really sends, and an answer that slaim takes", async () => {
     const [claim, offer, renew, renewed, report, ...others] = [...text.matchAll(/^```json\n(.*?)^```/gms)].map((m) => JSON.parse(m[1]!));
     expect(others).toEqual([]);
-    // The addresses in it lead nowhere.
-    for (const file of Object.values<{ url: string; sha256: string }>(offer.jobs["primes-v1"].files)) Object.assign(file, program);
-    const pool = await startSource();
+    const { files } = offer.jobs["primes-v1"];
+    const [, hash] = /^ {4}GET \/slaim\/artifacts\/(\w+) HTTP/m.exec(text)!;
+    expect(Object.values(files)).toContain(hash);
+    // They are the checksums of no programs. Each file here has a content of its own.
+    const programs = Object.keys(files).map((path) => `echo ${path}\n`);
+    Object.keys(files).forEach((path, i) => (files[path] = sha256(programs[i]!)));
+    const pool = await startSource({}, Object.fromEntries(programs.map((content) => [sha256(content), content])));
     const c = head();
     await c.addMachine("m1");
-    pool.instead = (call, res) => !!res.end(JSON.stringify({ claim: offer, renew: renewed, report: "" }[call]));
+    pool.instead = (call, res) => !call.startsWith("artifacts") && !!res.end(JSON.stringify({ claim: offer, renew: renewed, report: "" }[call]));
     await add(c, pool.url);
     await look(c);
     expect(pool.asked("claim").at(-1)).toEqual(claim);
@@ -1190,7 +1227,7 @@ describe("docs/task-sources.md", () => {
 
     c.enqueue(1, "m1");
     await c.tick();
-    expect(c.executor.workers.get("m1")!.tasks.get(dir("1-0"))!.files.get("primes")!.toString()).toBe(PROGRAM);
+    expect(c.executor.workers.get("m1")!.tasks.get(dir("1-0"))!.files.get("primes")!.toString()).toBe("echo bin/primes-linux-x86_64\n");
     later(15 * MINUTE);
     await look(c);
     expect(pool.asked("renew").at(-1)).toEqual(renew);

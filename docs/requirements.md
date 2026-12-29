@@ -633,7 +633,7 @@ accounts there are personal.
 ## Task sources
 
 A service with work of its own cannot know how much of it slaim can use, so slaim
-fetches it. The service implements three calls, which
+fetches it. The service implements four calls, which
 [task-sources.md](task-sources.md) describes for those who write one.
 
 - **slaim always asks**: it claims runs, renews their leases while it has them, and
@@ -654,9 +654,11 @@ fetches it. The service implements three calls, which
   of them. Sources that are asked at the same moment are each asked for that much, and
   what is too much then waits. It asks for none while the source is paused, or the agent
   is off or fails.
-- The job's **files** are fetched by the head, checked by their SHA-256 and put among
-  the job's uploads. They cannot change within a job, nor can anybody upload to it. A run that is not as it should
-  be, or whose files cannot be had, is refused, and the source is told why.
+- A job names its **files** by their SHA-256. The head asks the source for each by that,
+  checks it and puts it among the job's uploads. Where the source has its files is its
+  own matter: it may answer with a redirect. They cannot change within a job, nor can
+  anybody upload to it. A run that is not as it should be, or whose files cannot be had,
+  is refused, and the source is told why.
 - The report has the content of the **result files** that the run names, 4 MB at most:
   the service cannot get at them otherwise. If the machine that has them is away, the report
   waits for up to an hour.
@@ -668,8 +670,8 @@ fetches it. The service implements three calls, which
   most sources look for lost runs when they are asked for work.
 - **Safety**: only `https`, and no address in the head's own network, for the source
   as for files, nor by a redirect: the address that is really connected to counts. The
-  token goes only to addresses below the base address, and calls follow no
-  redirects. It is in no log, error or answer. The policy agent can see the name of a
+  token goes only to addresses below the base address, and of the calls only the one
+  for a file follows redirects. It is in no log, error or answer. The policy agent can see the name of a
   source with a job that came from it, and nothing else about sources. Dev mode allows
   `http` and all addresses.
 

@@ -124,7 +124,7 @@ export function TaskSources() {
       {adding ? (
         <>
           <Text size="sm">
-            The service must answer three calls: <a href="/task-sources.md" target="_blank" rel="noreferrer">how to write one</a>. Whoever can put work into it runs programs as you, on every machine that you can use.
+            The service must answer four calls: <a href="/task-sources.md" target="_blank" rel="noreferrer">how to write one</a>. Whoever can put work into it runs programs as you, on every machine that you can use.
           </Text>
           <SourceForm onClose={() => setAdding(false)} />
         </>
