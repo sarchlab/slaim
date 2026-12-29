@@ -6,7 +6,7 @@ import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/eve
 import { nextDue, type Repeat } from "./recurrence.ts";
 import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
 
-/** The oldest version of the database that slaim still converts. The first release, v0.1.0, has version 15. */
+/** The oldest version of the database that slaim still converts. The first release, v0.1.0, has version 16. */
 export const OLDEST_SCHEMA_VERSION = 14;
 
 /**
@@ -24,11 +24,18 @@ export const OLDEST_SCHEMA_VERSION = 14;
  * database may lack one that came that way. A step that alters such a table must
  * therefore first make it if it is missing, as it was before the step; one that
  * drops such an index must not fail if there is none.
+ *
+ * But if the slaim from before would do something wrong because it does not know
+ * a new table, the table needs a step too. That step is empty: it only raises
+ * SCHEMA_VERSION, so that the slaim from before refuses the database.
  */
 const STEPS = [
   // To 15: how long Slurm is asked to let a task run is now also the policy
   // agent's to decide. It has decided it for none of the tasks that are there.
   "ALTER TABLE tasks ADD COLUMN askMinutes INTEGER;",
+  // To 16: an input of a task can be an artifact, which only artifact_inputs tells.
+  // The slaim from before would look for it among the job's uploads, and fail the task for good.
+  "",
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */

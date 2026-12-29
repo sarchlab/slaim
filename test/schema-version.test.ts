@@ -86,6 +86,27 @@ describe("the database's schema version", () => {
     expect(versionOf(path)).toBe(version);
   });
 
+  /** The versions that are still converted, each with a commit that wrote it. */
+  it.each([[14, "101a2c6"], [15, "4d398d6"]])("makes of a database of version %i one with the same tables, columns and indexes as a new one", (version, commit) => {
+    const path = join(tempDir(), "slaim.db");
+    const old = new DatabaseSync(path);
+    old.exec(schemaOf(commit));
+    old.exec(`PRAGMA user_version = ${version}`);
+    old.close();
+    const fresh = join(tempDir(), "slaim.db");
+    for (const p of [path, fresh]) new Store(p).close();
+    const shape = (p: string) => {
+      const db = new DatabaseSync(p, { readOnly: true });
+      const columns = db.prepare(`SELECT m.name AS tableName, c.name, c.type, c."notnull", c.dflt_value, c.pk
+        FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' ORDER BY 1, 2`).all();
+      const indexes = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name").all();
+      db.close();
+      return { columns, indexes };
+    };
+    expect(shape(path)).toEqual(shape(fresh));
+    expect(versionOf(path)).toBe(SCHEMA_VERSION);
+  });
+
   describe("of version 14", () => {
     const batch = {
       partition: "batch", jumpHost: null, setup: "module load slurm", sbatchArgs: null,
@@ -197,22 +218,6 @@ describe("the database's schema version", () => {
       store.close();
       expect(versionOf(path)).toBe(SCHEMA_VERSION);
       new Store(path).close(); // and is not converted again
-    });
-
-    it("has the same tables, columns and indexes afterwards as a new one", () => {
-      const { path, db } = version14();
-      db.close();
-      const fresh = join(tempDir(), "slaim.db");
-      for (const p of [path, fresh]) new Store(p).close();
-      const shape = (p: string) => {
-        const db = new DatabaseSync(p, { readOnly: true });
-        const columns = db.prepare(`SELECT m.name AS tableName, c.name, c.type, c."notnull", c.dflt_value, c.pk
-          FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' ORDER BY 1, 2`).all();
-        const indexes = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name").all();
-        db.close();
-        return { columns, indexes };
-      };
-      expect(shape(path)).toEqual(shape(fresh));
     });
 
     it("is converted whole or not at all", () => {
