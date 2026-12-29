@@ -1066,7 +1066,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.put("/api/admin/settings/:section", async (c) => {
     const section = c.req.param("section");
     if (!isSection(section)) throw new HTTPException(404, { message: "no such settings section" });
-    settings.update(section, parse(z.record(z.string(), z.unknown()), await json(c)), c.get("user").login);
+    const changes = parse(z.record(z.string(), z.unknown()), await json(c));
+    settings.update(section, changes, actingAdmin(c).login);
     if (section === "agent") policy.settingsChanged();
     if (section === "monitor") monitor.rearm();
     return c.json(adminSettings(c));
@@ -1111,6 +1112,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (existing?.login === me.login && body.isAdmin === false) {
       throw new HTTPException(409, { message: "you cannot give up your own admin role; another admin can take it from you" });
     }
+    // A quota alone is for a user there is: another admin may have removed them, and this must not let them back in.
+    if (!existing && body.isAdmin === undefined && body.artifactQuotaBytes !== undefined) throw new HTTPException(404, { message: "no such user" });
     // Without a role, an existing user keeps theirs: adding a user again changes nothing.
     store.transaction(() => {
       store.upsertUser(existing?.login ?? login, body.isAdmin ?? existing?.isAdmin ?? false);

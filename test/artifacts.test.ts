@@ -75,6 +75,14 @@ describe("reusable task source inputs", () => {
     expect((await put("alice", "z")).status).toBe(413);
   });
 
+  it("does not let a user who was removed back in when their quota is changed", async () => {
+    expect((await c.api("admin", "DELETE", "/api/admin/users/alice")).status).toBe(200);
+    expect((await c.api("admin", "PUT", "/api/admin/users/alice", { artifactQuotaBytes: 4 })).status).toBe(404);
+    expect(c.slaim.store.getUser("alice")).toBeUndefined();
+    expect((await c.api("admin", "PUT", "/api/admin/users/alice", {})).status).toBe(200); // to add them is another thing
+    expect(c.slaim.store.artifactUsage("alice").artifactQuotaBytes).toBe(50 * 1024 ** 3);
+  });
+
   it("allows a new upload that exactly fits while a duplicate upload is still streaming", async () => {
     await c.api("admin", "PUT", "/api/admin/users/alice", { artifactQuotaBytes: 6 });
     await put("alice", "abc");
