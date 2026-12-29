@@ -5,19 +5,22 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { HTTPException } from "hono/http-exception";
 import type { Store } from "./db.ts";
+import type { SettingsMap } from "./settings.ts";
 
 export const SHA256 = /^[0-9a-f]{64}$/;
-const WEEK = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
 
 /** Immutable job inputs. Only the head opens a blob, after checking ownership or a job binding. */
 export class Artifacts {
   private dir: string;
   private store: Store;
+  private options: () => SettingsMap["artifacts"];
   /** Quota reservations for new bytes only. A retry of a digest waits for the original. */
   private pending = new Map<string, { user: string; reserved: number; staged: string; done: Promise<void> }>();
 
-  constructor(store: Store, dataDir: string) {
+  constructor(store: Store, dataDir: string, options: () => SettingsMap["artifacts"]) {
     this.store = store;
+    this.options = options;
     this.dir = join(dataDir, "artifacts");
     mkdirSync(this.dir, { mode: 0o700, recursive: true });
   }
@@ -42,7 +45,7 @@ export class Artifacts {
 
   /** On startup and periodically. A crash can leave an unfinished upload or a complete, unowned blob. */
   clean(): void {
-    const keep = this.store.pruneArtifacts(Date.now() - WEEK);
+    const keep = this.store.pruneArtifacts(Date.now() - this.options().retentionDays * DAY);
     for (const { staged } of this.pending.values()) keep.add(staged);
     for (const name of readdirSync(this.dir)) {
       if (!keep.has(name) && (SHA256.test(name) || /^[a-f0-9]{32}\.part$/.test(name))) rmSync(join(this.dir, name), { force: true });

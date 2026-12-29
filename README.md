@@ -78,15 +78,14 @@ for the upload and distribution API. In **Admin → Users**, set each
 user's quota in GiB (default 50). The API uses bytes in `artifactQuotaBytes`
 on `PUT /api/admin/users/<login>` and returns usage as `artifactBytes`.
 Lowering the limit blocks new storage over quota, leaving existing files
-and tasks intact. Unused artifacts expire after seven days. If a server or
-proxy times out during upload, check with `HEAD` and retry the whole file
-if missing.
+and tasks intact. An artifact that no job needs is deleted 30 days after its
+last use; admins change the days on the same page. If a server or proxy times
+out during upload, check with `HEAD` and retry the whole file if missing.
 
-The owner and admins can append batches to ordinary open jobs. Only the
-source owner may append to a task source job, because a queued command
-could read artifacts the source adds later. For jobs with artifact inputs,
-only the owner can list and download task outputs and archives through the
-API. The `stderr` preview remains visible to everyone on the cluster.
+The owner and admins can append batches to ordinary open jobs, only the
+source owner to a task source job. A task's directory holds copies of the
+artifacts it uses, and all users of slaim can read them there, as they can any
+task's files.
 
 ### 1. Head
 
@@ -365,10 +364,9 @@ must be reached in the same way.
   submission got no answer, until slaim can ask Slurm whether it has it. If the
   cluster is gone for good, cancel its tasks, then remove the partition and
   confirm that slaim gives up on ending them.
-- All users of slaim can read ordinary tasks' files through the API, including
-  what the task links to. A symbolic link to a directory elsewhere in the
-  account opens that directory to them. Jobs with artifact inputs have
-  [owner-only file and archive access](#reusable-files-for-task-sources).
+- As on any machine, all users of slaim can read the files in a task's directory.
+  That includes what the task links to: a symbolic link to a directory elsewhere
+  in the account opens that directory to them.
 - That the compute nodes do not see the work directory shows with the first task,
   and is then said on the Account page. No more of the user's tasks start there
   until they press "Check again", as slaim cannot find out by itself whether it is mended.
@@ -665,12 +663,12 @@ The Admin page, for admins only:
 
 | Tab | Settings |
 | --- | --- |
-| Users | Who may log in, who is an admin, and artifact usage and quotas. Nobody can remove or demote themselves; another admin can. |
+| Users | Who may log in, who is an admin, artifact usage and quotas, and how many days an unused artifact is kept (30). Nobody can remove or demote themselves; another admin can. |
 | Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s) and the one for Slurm clusters (60 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state, of partitions and of accounts that do not work (5), minutes a job waits before the agent is told (60). |
 | SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` login but those to users' own accounts. |
-| Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
+| Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, how long artifacts are kept, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
 
 The policy agent cannot change these settings, apart from the global note on
 an admin's word.

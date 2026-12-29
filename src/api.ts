@@ -523,7 +523,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.post("/api/jobs/:id/tasks", async (c) => {
     const job = ownJob(c);
     const { batchId, tasks } = parse(batchSchema, await bodyWithTasks(c));
-    // A queued command could read an artifact that the source adds later.
+    // Its tasks come from the source, on behalf of its owner.
     if (store.isSourceJob(job.id) && userKey(job.user) !== userKey(c.get("user").login)) {
       throw new HTTPException(403, { message: "only the source owner may add commands to this job" });
     }
@@ -620,10 +620,6 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const task = store.getTask(id(c));
     if (!task) throw new HTTPException(404, { message: "no such task" });
     const job = store.getJob(task.jobId)!;
-    // A worker's output directory (and its archive) includes copies of task inputs.
-    if (store.hasArtifactInputs(job.id) && userKey(job.user) !== userKey(c.get("user").login)) {
-      throw new HTTPException(403, { message: "only the owner may read files of a job with artifacts" });
-    }
     const machine = filesOn(store, task, job);
     if (typeof machine === "string") throw new HTTPException(404, { message: machine });
     // What goes wrong with a user's own account on a cluster is for them and the admins to know.
@@ -1066,7 +1062,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json(result);
   });
 
-  /** Changes the given fields of one section (`ssh`, `monitor` or `agent`); null unsets a field. */
+  /** Changes the given fields of one section (`ssh`, `monitor`, `agent` or `artifacts`); null unsets a field. */
   app.put("/api/admin/settings/:section", async (c) => {
     const section = c.req.param("section");
     if (!isSection(section)) throw new HTTPException(404, { message: "no such settings section" });

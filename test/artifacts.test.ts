@@ -100,7 +100,7 @@ describe("reusable task source inputs", () => {
     await put("bob", "abc");
     writeFileSync(join(blobs(), digest("x")), "x");
     writeFileSync(join(blobs(), "0".repeat(32) + ".part"), "");
-    vi.setSystemTime(Date.now() + 6 * DAY);
+    vi.setSystemTime(Date.now() + 29 * DAY);
     await head("alice", "abc");
     await c.slaim.stop();
     c = testCluster({ dataDir: c.dataDir });
@@ -109,8 +109,25 @@ describe("reusable task source inputs", () => {
     expect((await head("bob", "abc")).status).toBe(404);
     expect((await head("alice", "abc")).status).toBe(200);
     expect(readdirSync(blobs())).toEqual([digest("abc")]);
-    vi.setSystemTime(Date.now() + 7 * DAY);
+    vi.setSystemTime(Date.now() + 30 * DAY);
     c.slaim.sources.look();
     expect(readdirSync(blobs())).toEqual([]);
+  });
+
+  it("keeps unused files for as many days as an admin says, also those that are there already", async () => {
+    const url = "/api/admin/settings/artifacts";
+    expect((await c.api("alice", "PUT", url, { retentionDays: 90 })).status).toBe(403);
+    for (const retentionDays of [0, -1, "90"]) expect((await c.api("admin", "PUT", url, { retentionDays })).status).toBe(400);
+    await put("alice", "abc");
+    expect((await c.api("admin", "PUT", url, { retentionDays: 90 })).body.artifacts).toEqual({ retentionDays: 90 });
+    vi.setSystemTime(Date.now() + 80 * DAY);
+    c.slaim.sources.look();
+    expect(readdirSync(blobs())).toEqual([digest("abc")]);
+    await put("alice", "def");
+    await c.api("admin", "PUT", url, { retentionDays: 7 });
+    vi.setSystemTime(Date.now() + 6 * DAY);
+    c.slaim.sources.look();
+    expect(readdirSync(blobs())).toEqual([digest("def")]);
+    expect((await c.api("admin", "GET", "/api/admin/audit")).body[0]).toMatchObject({ user: "admin", key: "artifacts.retentionDays", oldValue: "90", newValue: "7" });
   });
 });

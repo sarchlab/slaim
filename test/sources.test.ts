@@ -1284,7 +1284,7 @@ describe("owner's uploaded artifacts in a task source", () => {
   });
 
   const platforms = ["linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64"];
-  it.each(platforms)("delivers the right binary with ordinary files on %s and keeps the worker copies private", async (platform) => {
+  it.each(platforms)("delivers the right binary with ordinary files on %s, where every user can read it like a task's other files", async (platform) => {
     const c = head();
     const files = Object.fromEntries(platforms.map((p, i) => [p, {
       sha256: sha256(p), ...(i % 2 ? { url: "http://head.test/api/artifacts/" + sha256(p) } : {}),
@@ -1302,10 +1302,10 @@ describe("owner's uploaded artifacts in a task source", () => {
     expect(delivered.get("bin")?.toString()).toBe(platform);
     expect(delivered.get("script")?.toString()).toBe(PROGRAM);
     expect((await c.api("bob", "GET", "/api/jobs/1/inputs/" + platform)).status).toBe(404);
-    for (const route of ["files", "files/bin", "archive"]) {
-      for (const user of ["bob", "admin"]) expect((await c.api(user, "GET", "/api/tasks/1/" + route)).status).toBe(403);
+    for (const user of ["alice", "bob", "admin"]) {
+      for (const route of ["files", "archive"]) expect((await c.api(user, "GET", "/api/tasks/1/" + route)).status).toBe(200);
+      expect((await c.api(user, "GET", "/api/tasks/1/files/bin")).body).toBe(platform);
     }
-    expect((await c.api("alice", "GET", "/api/tasks/1/files/bin")).body).toBe(platform);
   });
 
   it.each([true, false])("refuses a digest held only by another owner, including with a local URL (%s)", async (url) => {
@@ -1322,7 +1322,7 @@ describe("owner's uploaded artifacts in a task source", () => {
     expect(pool.asked("report")[0]).toMatchObject({ outcome: "refused", error: expect.stringContaining("no uploaded artifact") });
   });
 
-  it("pins across restart and closed intake while queued and running, then retains for seven days", async () => {
+  it("pins across restart and closed intake while queued and running, then retains for 30 days", async () => {
     const pool = await startSource({ sim: { files: { "work.sh": { sha256: program.sha256 } } } });
     const first = head();
     await upload(first, "alice", PROGRAM);
@@ -1337,25 +1337,25 @@ describe("owner's uploaded artifacts in a task source", () => {
     const c = head({ dataDir: first.dataDir });
     await c.addMachine("m1");
     const file = join(c.dataDir, "artifacts", program.sha256);
-    later(8 * 24 * HOUR);
+    later(31 * 24 * HOUR);
     await look(c);
     expect(existsSync(file)).toBe(true);
     c.enqueue(1, "m1");
     await c.tick();
     expect((await task(c, 1)).state).toBe("running");
-    later(8 * 24 * HOUR);
+    later(31 * 24 * HOUR);
     await look(c);
     expect(existsSync(file)).toBe(true);
     c.executor.finish(dir("1-0"), 0);
     await c.tick();
     later(11 * MINUTE);
     await look(c);
-    later(6 * 24 * HOUR);
+    later(29 * 24 * HOUR);
     await look(c);
     expect(existsSync(file)).toBe(true);
     later(24 * HOUR);
     await look(c);
     expect(existsSync(file)).toBe(false);
-    expect((await c.api("bob", "GET", "/api/tasks/1/archive")).status).toBe(403);
+    expect((await c.api("bob", "GET", "/api/tasks/1/archive")).status).toBe(200);
   });
 });

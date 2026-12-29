@@ -372,14 +372,13 @@ CREATE TABLE IF NOT EXISTS source_jobs ( -- the jobs in which slaim runs what so
   givenAt INTEGER NOT NULL         -- when the source last gave a run for it
 );
 CREATE INDEX IF NOT EXISTS source_jobs_key ON source_jobs(sourceId, key);
-CREATE TABLE IF NOT EXISTS artifact_inputs ( -- keep the privacy marker even after the source and its files are gone
+CREATE TABLE IF NOT EXISTS artifact_inputs ( -- of jobs that still take tasks or have unfinished ones: their files are kept
   jobId INTEGER NOT NULL REFERENCES jobs(id),
   path TEXT NOT NULL,
   sha256 TEXT NOT NULL,
-  pinned INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (jobId, path)
 );
-CREATE INDEX IF NOT EXISTS artifact_pins ON artifact_inputs(sha256, jobId) WHERE pinned = 1;
+CREATE INDEX IF NOT EXISTS artifact_inputs_sha256 ON artifact_inputs(sha256, jobId);
 CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so that nothing is taken twice
   id INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: an answer about a run may come after its source was removed
   sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -1487,20 +1486,16 @@ export class Store {
     this.run("INSERT INTO artifact_inputs(jobId, path, sha256) VALUES (?, ?, ?)", jobId, path, sha256);
   }
 
-  hasArtifactInputs(jobId: number): boolean {
-    return !!this.get("SELECT 1 FROM artifact_inputs WHERE jobId = ?", jobId);
-  }
-
   artifactInput(jobId: number, path: string): string | undefined {
-    return this.get<{ sha256: string }>("SELECT sha256 FROM artifact_inputs WHERE jobId = ? AND path = ? AND pinned = 1", jobId, path)?.sha256;
+    return this.get<{ sha256: string }>("SELECT sha256 FROM artifact_inputs WHERE jobId = ? AND path = ?", jobId, path)?.sha256;
   }
 
   /** Start the retention period when a job releases its inputs. Return all hashes still in use on the head. */
   pruneArtifacts(before: number): Set<string> {
     return this.transaction(() => {
       const released = this.all<{ jobId: number; sha256: string }>(
-        `UPDATE artifact_inputs SET pinned = 0 WHERE pinned = 1
-           AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = artifact_inputs.jobId AND j.acceptsTasks = 0)
+        `DELETE FROM artifact_inputs
+           WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.id = artifact_inputs.jobId AND j.acceptsTasks = 0)
            AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.jobId = artifact_inputs.jobId AND t.state IN ('queued', 'pending', 'running'))
          RETURNING jobId, sha256`,
       );
@@ -1510,9 +1505,9 @@ export class Store {
       this.run(
         `DELETE FROM artifacts WHERE usedAt <= ? AND NOT EXISTS (
           SELECT 1 FROM artifact_inputs i JOIN jobs j ON j.id = i.jobId
-          WHERE i.pinned = 1 AND i.sha256 = artifacts.sha256 AND artifacts.user = j.user)`, before,
+          WHERE i.sha256 = artifacts.sha256 AND artifacts.user = j.user)`, before,
       );
-      return new Set(this.all<{ sha256: string }>("SELECT sha256 FROM artifacts UNION SELECT sha256 FROM artifact_inputs WHERE pinned = 1").map((r) => r.sha256));
+      return new Set(this.all<{ sha256: string }>("SELECT sha256 FROM artifacts UNION SELECT sha256 FROM artifact_inputs").map((r) => r.sha256));
     });
   }
 

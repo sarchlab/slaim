@@ -232,12 +232,14 @@ Send `Authorization: Bearer <token>` to the head for both requests below.
   check with `HEAD` and retry the entire file if missing. Partial uploads
   cannot be resumed.
 
-Each owner pays once per digest. The head keeps one copy on disk. New uploads
-have seven days of retention, renewed on successful checks and uploads.
-An open job or one with queued, pending or running tasks keeps all its
-artifact inputs. The head starts a fresh seven days when it detects the
-last release. Cleanup runs at startup and every ten minutes. Worker caches
-and task directories follow the usual worker lifecycle.
+Each owner pays once per digest. The head keeps one copy on disk. It deletes an
+upload after 30 days without use, or the number of days that the admins set
+under **Admin → Users**. Each successful check or upload starts the days anew. An
+open job or one with queued, pending or running tasks keeps all its artifact
+inputs, and the days start when the head detects the last release. So upload
+or check again if a run may be handed out later than that. Cleanup runs at
+startup and every ten minutes. Worker caches and task directories follow the
+usual worker lifecycle.
 
 A run:
 
@@ -464,13 +466,11 @@ succeeded and no result is `missing`, `cancelled` if it was cancelled, and other
   runs nothing that has another SHA-256 than you said. So take care that nobody but
   you can change the checksums.
 - Only the source owner can append batches via the API to a source job.
-  This includes jobs without artifacts yet, because a queued command could
-  read one the source adds later. Admins can still append to ordinary jobs.
+  Admins can still append to ordinary jobs.
 - **Keep secrets out of jobs.** All users see job descriptions, commands,
-  environments, ordinary uploaded files and the saved `stderr` preview.
-  All users may read task files and archives for ordinary jobs. For jobs
-  with artifacts only the owner can use those APIs, since a task directory
-  can include artifact copies. A source acts on behalf of its owner and
+  environments, ordinary uploaded files and the saved `stderr` preview. They
+  can also read all files in a task's directory, with the copies of the
+  artifacts that it uses. A source acts on behalf of its owner and
   can request files as results. Tasks under the same worker account share
   filesystem access. Use only trusted sources and workers.
 - slaim does not go to addresses that are not public, neither for your service nor for

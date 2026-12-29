@@ -12,6 +12,7 @@ const defaults = (): Settings => ({
   ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
   monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
   agent: { maxSteps: 20, wakeMinutes: 10 },
+  artifacts: { retentionDays: 30 },
   agentModels: [],
   chatgpt: { accounts: [], signIn: null },
 });
@@ -513,4 +514,14 @@ test("an admin can adjust artifact storage independently of the role", async () 
   await userEvent.clear(field);
   await userEvent.type(field, "1.5{Enter}");
   await waitFor(() => expect(writes).toContainEqual({ path: "PUT /api/admin/users/admin", body: { artifactQuotaBytes: 1.5 * 1024 ** 3 } }));
+});
+
+test("an admin can change how long unused artifacts are kept", async () => {
+  const writes = serve();
+  renderApp(<Admin />, "/admin");
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Days an artifact is kept/);
+  expect(field.value).toBe("30");
+  await userEvent.clear(field);
+  await userEvent.type(field, "60{Enter}");
+  await waitFor(() => expect(writes).toContainEqual({ path: "PUT /api/admin/settings/artifacts", body: { retentionDays: 60 } }));
 });
