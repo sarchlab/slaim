@@ -16,7 +16,6 @@ import { addAbortSignal, type Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { filesOn } from "./accounts.ts";
-import { SHA256, type Artifacts } from "./artifacts.ts";
 import { newSecret } from "./auth.ts";
 import { runDir, type Machine, type NewTask, type Source, type SourceCall, type SourceRun, type Store } from "./db.ts";
 import { usageInput } from "./dispatcher.ts";
@@ -78,7 +77,7 @@ const filePath = z.string().refine(isRelativePath, "not a plain relative path");
 const isJobFile = (path: string): boolean => isRelativePath(path) && path.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(path) <= 800;
 export const offeredJobSchema = z.strictObject({
   ...aboutJobSchema.shape,
-  files: z.record(z.string(), z.strictObject({ url: z.string().optional(), sha256: z.string().regex(SHA256, "not 64 hexadecimal digits in lower case") }))
+  files: z.record(z.string(), z.strictObject({ url: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/, "not 64 hexadecimal digits in lower case") }))
     .refine((files) => Object.keys(files).every(isJobFile), "a file's path is not a plain relative path of at most 255 bytes between slashes and 800 in all").default({}),
 });
 export const offeredRunSchema = z.strictObject({
@@ -154,7 +153,6 @@ async function readAll(stream: Readable, most: number): Promise<Buffer | null> {
 }
 
 export interface SourcesContext {
-  artifacts: Artifacts;
   dataDir: string;
   store: Store;
   executor: Executor;
@@ -279,7 +277,6 @@ export class Sources {
     if (this.pauses.isOver("close")) {
       this.pauses.set("close", 10 * MINUTE);
       for (const jobId of this.ctx.store.idleSourceJobs(Date.now() - JOB_OPEN_MS)) this.ctx.store.closeJob(jobId);
-      this.ctx.artifacts.clean();
     }
   }
 
@@ -441,15 +438,6 @@ export class Sources {
     try {
       if (offered === undefined) throw new Refusal(`the answer has nothing about the run's job under "jobs"`);
       const job = parseOffer(offeredJobSchema, offered, "the run's job: ");
-      // A service may need a URL field even for a head-local upload. Never fetch it over HTTP.
-      const local = new Map<string, string>();
-      const remote = new Map<string, { url: string; sha256: string }>();
-      const prefix = this.ctx.publicUrl.replace(/\/+$/, "") + "/api/artifacts/";
-      for (const [path, { url, sha256 }] of Object.entries(job.files)) {
-        if (url === undefined || url === prefix + sha256) local.set(path, sha256);
-        else if (url.startsWith(prefix)) throw new Refusal(`the artifact URL of ${path} does not match its SHA-256`);
-        else remote.set(path, { url, sha256 });
-      }
       const tasks = new Map<OfferedRun, { runId: string; results: string[]; task: NewTask }>();
       for (const run of runs) {
         try {
@@ -469,15 +457,8 @@ export class Sources {
         // To macOS, one name written in two ways of Unicode is one name.
         const clashing = clash([...new Set([...Object.keys(has), ...Object.keys(job.files)])].map((path) => path.normalize("NFC")));
         if (clashing) throw new Refusal(`the job has the files ${clashing}`);
-        const missing = [...remote].find(([path]) => !Object.hasOwn(has, path) && !staged.has(path));
-        if (!missing) {
-          // After the last await and before publishing the tasks, so collection cannot intervene.
-          for (const [path, hash] of local) {
-            if (this.ctx.artifacts.size(source.user, hash) === undefined) throw new Refusal(`no uploaded artifact for ${path}: upload its bytes as the owner of this source`);
-            if (Object.hasOwn(has, path)) local.delete(path);
-          }
-          return this.add(source, name, job, staged, local, wanted.map((r) => tasks.get(r)!));
-        }
+        const missing = Object.entries(job.files).find(([path]) => !Object.hasOwn(has, path) && !staged.has(path));
+        if (!missing) return this.add(source, name, job, staged, wanted.map((r) => tasks.get(r)!));
         staged.set(missing[0], await this.fetchFile(source, missing[0], missing[1], () => this.stillMine(source, wanted).length > 0));
       }
     } catch (e) {
@@ -493,7 +474,7 @@ export class Sources {
   }
 
   /** Puts the fetched files among the job's uploads, and adds the tasks to it; if there is no such job yet, or it takes no more tasks, to a new one. */
-  private add(source: Source, name: string, job: z.infer<typeof offeredJobSchema>, staged: Map<string, string>, local: Map<string, string>, runs: { runId: string; results: string[]; task: NewTask }[]): void {
+  private add(source: Source, name: string, job: z.infer<typeof offeredJobSchema>, staged: Map<string, string>, runs: { runId: string; results: string[]; task: NewTask }[]): void {
     const { store, policy, dataDir } = this.ctx;
     const known = store.sourceJob(source.id, name)?.jobId;
     const jobId = known ?? store.transaction(() => {
@@ -511,8 +492,7 @@ export class Sources {
       renameSync(file, to);
     }
     store.transaction(() => {
-      for (const [path, hash] of local) store.pinArtifact(jobId, path, hash);
-      store.addSourceFiles(jobId, Object.fromEntries([...staged.keys(), ...local.keys()].map((path) => [path, job.files[path]!.sha256])));
+      store.addSourceFiles(jobId, Object.fromEntries([...staged.keys()].map((path) => [path, job.files[path]!.sha256])));
       store.addSourceRuns(source.id, jobId, runs);
       policy.emit(known === undefined ? store.jobSubmitted(store.getJob(jobId)!) : { type: "tasks_queued", jobId, tasks: runs.length });
     });

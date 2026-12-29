@@ -42,12 +42,6 @@ the code at the URL, and call \`POST /api/auth/device/poll\` with
 "ok" (the response then carries \`token\`), "failed" or "not_allowed".
 Then create a long-lived token: \`POST /api/tokens\` with \`{"name": "my agent"}\`.
 
-For an uploader used by a task source, choose \`{"name":"CI","kind":"upload"}\`
-instead. This token can only check (\`HEAD\`) and upload (\`PUT\`) files at
-\`/api/artifacts/<lowercase-sha256>\`. Send raw bytes with Content-Length
-on PUT. Each user uploads their own copy. See ${url}/task-sources.md for
-retention and how to name a file in a run. Keep tokens out of tasks.
-
 ## 2. Submit a job
 
 A job lists every task explicitly. There is no templating: to run 1000

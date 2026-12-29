@@ -92,11 +92,6 @@ const schemas = {
     /** For what happens all the time, tasks that finish above all, a run begins no sooner than this after the last one began. */
     wakeMinutes: z.number().min(1).max(24 * 60).default(10),
   }),
-  /** The files that users upload for their task sources. */
-  artifacts: z.strictObject({
-    /** One that no job needs is deleted this long after its last use. */
-    retentionDays: z.number().min(1).default(30),
-  }),
 };
 
 export type Section = keyof typeof schemas;
@@ -162,7 +157,7 @@ export class Settings {
   }
 
   view(): SettingsView {
-    return { ssh: this.get("ssh"), monitor: this.get("monitor"), agent: this.get("agent"), artifacts: this.get("artifacts"), agentModels: this.agentModels().map(modelView) };
+    return { ssh: this.get("ssh"), monitor: this.get("monitor"), agent: this.get("agent"), agentModels: this.agentModels().map(modelView) };
   }
 
   /**
