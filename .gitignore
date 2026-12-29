@@ -11,3 +11,6 @@ slaim.config.json
 /users/
 /staging/
 *.log
+
+# The website of the documentation.
+/docs/.vitepress/cache/

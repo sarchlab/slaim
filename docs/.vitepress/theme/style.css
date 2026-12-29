@@ -1,0 +1,100 @@
+/*
+ * The HUSCARL brand on VitePress's default theme, with the values that the app
+ * has (web/src/theme.ts and web/src/app.css): Deep Space Blue, Blue Green, Sky
+ * Blue, Amber Flame, ink and white, and tints and mixes of those.
+ */
+
+:root {
+  --vp-font-family-base: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --vp-font-family-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f3f7f9;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f3f7f9;
+  --vp-c-text-1: #023047;
+  --vp-c-text-2: #5b7180;
+  --vp-c-text-3: #5b7180;
+  --vp-c-border: #bbcad3;
+  --vp-c-divider: #dbe4ea;
+  --vp-c-gutter: #dbe4ea;
+  --vp-c-brand-1: #023047;
+  --vp-c-brand-2: #0e5c76;
+  --vp-c-brand-3: #023047;
+  --vp-c-brand-soft: rgb(33 158 188 / 14%);
+  --vp-c-default-1: #dbe4ea;
+  --vp-c-default-2: #e7eef2;
+  --vp-c-default-3: #f3f7f9;
+  --vp-c-default-soft: #f3f7f9;
+  --vp-code-color: #023047;
+  --vp-code-block-bg: #f3f7f9;
+  --vp-code-line-highlight-color: rgb(33 158 188 / 14%);
+
+  --brand-mark: #219ebc;
+  --brand-accent: #ffb703;
+  --vp-local-search-highlight-bg: #ffb703;
+  --vp-local-search-highlight-text: #023047;
+}
+
+.dark {
+  --vp-c-bg: #100e1b;
+  --vp-c-bg-alt: #0c0b14;
+  --vp-c-bg-elv: #23212d;
+  --vp-c-bg-soft: #23212d;
+  --vp-c-text-1: #e2e2e4;
+  --vp-c-text-2: #a4a3aa;
+  --vp-c-text-3: #a4a3aa;
+  --vp-c-border: #494852;
+  --vp-c-divider: #36353f;
+  --vp-c-gutter: #36353f;
+  --vp-c-brand-1: #8ecae6;
+  --vp-c-brand-2: #bbdff0;
+  --vp-c-brand-3: #8ecae6;
+  --vp-c-brand-soft: rgb(142 202 230 / 16%);
+  --vp-c-default-1: #494852;
+  --vp-c-default-2: #36353f;
+  --vp-c-default-3: #23212d;
+  --vp-c-default-soft: #23212d;
+  --vp-code-color: #e2e2e4;
+  --vp-code-block-bg: #23212d;
+  --vp-code-line-highlight-color: rgb(142 202 230 / 16%);
+}
+
+/* The id: the theme has rings of its own for some buttons. The search box is outside of #app. */
+:focus-visible, button:focus-visible, #app :focus-visible {
+  outline: 2px solid var(--brand-mark);
+  outline-offset: 2px;
+}
+
+.VPNavBarTitle .title {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.vp-doc h1 {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.vp-doc h2 { font-weight: 700; letter-spacing: -0.015em; }
+
+/* Code blocks that are indented, not fenced, have none of VitePress's frame. */
+.vp-doc pre:not(.vp-code) {
+  overflow-x: auto;
+  margin: 16px 0;
+  padding: 16px 24px;
+  border-radius: 8px;
+  background: var(--vp-code-block-bg);
+}
+.vp-doc pre:not(.vp-code) code {
+  padding: 0;
+  background: none;
+  font-size: var(--vp-code-font-size);
+  line-height: var(--vp-code-line-height);
+}
+
+/* VitePress stops all else that moves, but not its light and dark switch. */
+@media (prefers-reduced-motion: reduce) {
+  #app .VPSwitch, #app .VPSwitch * { transition: none !important; }
+}
