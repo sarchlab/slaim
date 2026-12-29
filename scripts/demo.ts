@@ -164,7 +164,7 @@ const churn = setInterval(() => {
 }, 3000);
 
 const server = serve({ fetch: slaim.app.fetch, hostname: "127.0.0.1", port }, (info) => {
-  console.log(`Demo at http://${info.address}:${info.port}: log in as "admin" (or any user, e.g. "syifan"). Data in ${dataDir}.`);
+  console.log(`Demo at http://${info.address}:${info.port}: log in as "admin" (or any user, e.g. "mtorres"). Data in ${dataDir}.`);
   console.log(`The job with ${(100_000).toLocaleString()} tasks is #${seeded.bigJobId}.`);
 });
 slaim.start();

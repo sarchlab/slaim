@@ -48,7 +48,7 @@ t = performance.now();
 const mixedJobId = slaim.store.transaction(() => {
   const commands = Array.from({ length: 2 * MIXED }, (_, i) => `./configs/c${i % MIXED}/run.sh --fast`);
   const jobId = slaim.store.createJob({
-    user: "syifan", name: "mixed-commands", intent: "One script per configuration",
+    user: "mtorres", name: "mixed-commands", intent: "One script per configuration",
     os: "linux", arch: null, labels: [], token: "slaim_job_perf_mixed", held: false,
     tasks: commands.map((command) => ({ command, env: {}, fingerprint: fingerprint(command), cores: 1, memoryMb: 1024, gpus: 0, diskMb: 0 })),
   });
@@ -66,7 +66,7 @@ const mixedJobId = slaim.store.transaction(() => {
 });
 console.log(`Added job #${mixedJobId}: ${MIXED.toLocaleString()} commands, each finished once and pending once in a machine's queue, in ${((performance.now() - t) / 1000).toFixed(1)} s.\n`);
 
-const login = await slaim.app.request("/api/auth/dev-login", { method: "POST", body: JSON.stringify({ login: "syifan" }) });
+const login = await slaim.app.request("/api/auth/dev-login", { method: "POST", body: JSON.stringify({ login: "mtorres" }) });
 const { token } = (await login.json()) as { token: string };
 
 const big = seeded.bigJobId;
@@ -147,7 +147,7 @@ console.log(`The state that the policy agent is given, once per run: ${snapshotM
 
 // Submitting as many tasks as the big job has, with the first entry of each one's history.
 const bigTasks = Array.from({ length: BIG_TASKS }, (_, i) => ({ command: `./sim --seed ${i}`, env: {}, fingerprint: "./sim --seed _", cores: 1, memoryMb: 2000, gpus: 0, diskMb: 0 }));
-const [, submitMs] = time(() => slaim.store.createJob({ user: "syifan", name: "submitted", intent: "", os: null, arch: null, labels: [], token: "slaim_job_perf_submit", held: true, tasks: bigTasks }));
+const [, submitMs] = time(() => slaim.store.createJob({ user: "mtorres", name: "submitted", intent: "", os: null, arch: null, labels: [], token: "slaim_job_perf_submit", held: true, tasks: bigTasks }));
 console.log(`Submitting a job of ${BIG_TASKS.toLocaleString()} tasks, in the database only: ${submitMs.toFixed(0)} ms.`);
 
 // The policy agent's queue operations, each one statement or transaction, on the big job.

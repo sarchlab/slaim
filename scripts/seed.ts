@@ -54,7 +54,7 @@ export interface MachineSpec {
 }
 
 export const USERS = [
-  "syifan", "jlee", "rpatel", "kzhou", "agarcia", "mchen", "tnguyen", "lmartin", "oadeyemi", "hsato",
+  "mtorres", "jlee", "rpatel", "kzhou", "agarcia", "mchen", "tnguyen", "lmartin", "oadeyemi", "hsato",
   "pli", "dkowalski", "fzhang", "nkim", "sgupta", "bwalker", "erossi", "qhuang", "vpetrov", "wliu",
   "cdiaz", "gnovak", "iyer-r", "jwong", "kpatel", "mrossi", "ubrown", "xwang", "ytanaka", "zali",
   "amoreau", "bsingh", "cjohansson", "dmurphy", "eokafor", "fschmidt", "gsilva", "hberg", "ilarsen", "jortiz",
@@ -221,7 +221,7 @@ const PARTITIONS: { name: string; partition: string; capCores: number; size: Par
 ];
 /** Who has connected an account there, and what is wrong with it, on one partition or on all. */
 const ACCOUNTS: { user: (typeof USERS)[number]; error?: string; on?: string }[] = [
-  { user: "syifan" },
+  { user: "mtorres" },
   { user: "jlee", error: "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified", on: "slurm-bigmem" },
   { user: "kzhou", error: `hpc_kzhou@${LOGIN_NODE}: Permission denied (publickey).` },
 ];
@@ -300,7 +300,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
     return store.transaction(() => {
       // ---- users and machines
       at(now - 60 * DAY, () => {
-        for (const u of USERS) store.upsertUser(u, u === "syifan");
+        for (const u of USERS) store.upsertUser(u, u === "mtorres");
       });
       const machines = machineSpecs(now);
       for (const m of machines) {
@@ -355,7 +355,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
       }
       // The big sweep holds a share of the cluster (see the agent's actions below).
       plans.push({
-        project: BIG, user: "syifan", createdAt: now - 15 * HOUR - 20 * MINUTE, tasks: BIG_TASKS, doneAt: now + 26 * HOUR,
+        project: BIG, user: "mtorres", createdAt: now - 15 * HOUR - 20 * MINUTE, tasks: BIG_TASKS, doneAt: now + 26 * HOUR,
         urgent: false, held: false, cancelled: false, failRate: 0.008, width: BIG_SHARE - 400,
       });
       plans.sort((a, b) => a.createdAt - b.createdAt);
@@ -451,7 +451,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const createdAt = now - hoursAgo * HOUR;
         const jobId = at(createdAt, () =>
           store.createJob({
-            user: "syifan", name, intent: "Search the cache design space, each round around the best of the last one",
+            user: "mtorres", name, intent: "Search the cache design space, each round around the best of the last one",
             os: "linux", arch: null, labels: [], token: `slaim_job_demo_${name}`, held: false, acceptsTasks: true, tasks: [],
           }),
         );
@@ -602,7 +602,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         at(now - hoursAgo * HOUR + waited, () => store.recordSlurmStart(t.id, Date.now()));
         store.recordTaskPeak(t.id, t.memoryMb * r.log(0.3, 0.9));
       };
-      const mesh = slurmJob("syifan", "mesh-study", (i) => `./solve --mesh meshes/m${i}.msh --order 3`, 90, { cores: 4, memoryMb: 16_000, gpus: 0, diskMb: 0 }, 9);
+      const mesh = slurmJob("mtorres", "mesh-study", (i) => `./solve --mesh meshes/m${i}.msh --order 3`, 90, { cores: 4, memoryMb: 16_000, gpus: 0, diskMb: 0 }, 9);
       mesh.forEach((t, i) => {
         const node = `node${String(1 + (i % 40)).padStart(3, "0")}`;
         if (i < 28) {
@@ -611,7 +611,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         } else if (i < 78) submit(t, "slurm-compute", 1 + ((i * 7) % 10) / 10, i < 68 ? node : null);
         else if (i < 86) at(now - 20 * MINUTE, () => enqueue(t.jobId, t, "slurm-compute"));
       });
-      const assembly = slurmJob("syifan", "assemble-genomes", (i) => `./assemble --sample s${i} --threads 32`, 6, { cores: 32, memoryMb: 400_000, gpus: 0, diskMb: 0 }, 30);
+      const assembly = slurmJob("mtorres", "assemble-genomes", (i) => `./assemble --sample s${i} --threads 32`, 6, { cores: 32, memoryMb: 400_000, gpus: 0, diskMb: 0 }, 30);
       assembly.forEach((t, i) => {
         // The first one needed more than was booked, and waits to be placed anew.
         submit(t, "slurm-bigmem", 28 - i, i < 3 ? `big${1 + i}` : null);
@@ -655,8 +655,8 @@ export function seed(store: Store, now = Date.now()): Seeded {
         // Busier in the afternoon, and the big sweep started 15 hours ago.
         const daily = 0.82 + 0.12 * Math.sin(((t / HOUR) % 24 - 9) / 24 * 2 * Math.PI);
         const samples = current.map((u, k) => {
-          const share = u.user === "syifan" ? (ago > 15.3 ? 0.15 : Math.min(1, (15.3 - ago) / 1.5)) : daily * (0.75 + 0.5 * r.next() ** 2);
-          const waitingShare = u.user === "syifan" ? (ago > 15.3 ? 0 : 1) : Math.max(0, 0.5 + 0.5 * Math.sin(t / (5 * HOUR) + k));
+          const share = u.user === "mtorres" ? (ago > 15.3 ? 0.15 : Math.min(1, (15.3 - ago) / 1.5)) : daily * (0.75 + 0.5 * r.next() ** 2);
+          const waitingShare = u.user === "mtorres" ? (ago > 15.3 ? 0 : 1) : Math.max(0, 0.5 + 0.5 * Math.sin(t / (5 * HOUR) + k));
           return { user: u.user, cores: Math.round(u.cores * share), running: Math.round(u.running * share), waiting: Math.round(u.waiting * waitingShare) };
         });
         store.addUsageSample(t, samples.filter((s) => s.cores > 0 || s.waiting > 0), [...machines.map((m, k) => machineUse(m, k, t, ago)), ...PARTITIONS.map((p) => partitionUse(p, ago))]);
