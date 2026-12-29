@@ -8,7 +8,7 @@ import { NumberField, Page, QueryError, Section } from "../components/bits.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
-import { bytes, when } from "../format.ts";
+import { when } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const NOTE = "/api/note";
@@ -22,7 +22,7 @@ const SETTINGS_CHANGED = [SETTINGS, AUDIT, "/api/info"];
 const useSettings = () => useApiQuery<Settings>(SETTINGS, { poll: POLL.slow });
 
 /** Saves fields of one section of the settings; null unsets a field. */
-const useSaveSettings = (section: "ssh" | "monitor" | "agent" | "artifacts", success: string) =>
+const useSaveSettings = (section: "ssh" | "monitor" | "agent", success: string) =>
   useAction({
     run: (changes: Record<string, unknown>) => api<Settings>("PUT", `${SETTINGS}/${section}`, changes),
     success,
@@ -56,12 +56,12 @@ function GlobalNote() {
 }
 
 function Users() {
-  const users = useApiQuery<(User & { artifactBytes: number; artifactQuotaBytes: number })[]>(USERS, { poll: POLL.slow });
+  const users = useApiQuery<User[]>(USERS, { poll: POLL.slow });
   const me = useApiQuery<User>("/api/me", { poll: POLL.never });
   const [login, setLogin] = useState("");
   // Without a role, an existing user keeps theirs.
   const put = useAction({
-    run: ({ user, isAdmin, artifactQuotaBytes }: { user: string; isAdmin?: boolean; artifactQuotaBytes?: number; done: string }) => api<User>("PUT", `${USERS}/${user}`, { isAdmin, artifactQuotaBytes }),
+    run: ({ user, isAdmin }: { user: string; isAdmin?: boolean; done: string }) => api<User>("PUT", `${USERS}/${user}`, { isAdmin }),
     success: (_, { done }) => done,
     invalidates: [USERS],
   });
@@ -73,7 +73,7 @@ function Users() {
   });
 
   return (
-    <Section title="Users" hint="GitHub users who may log in. Artifact storage defaults to 50 GiB per user. Lowering the quota limits new uploads and leaves existing jobs intact.">
+    <Section title="Users" hint="GitHub users who may log in. How much of the cluster each gets is the policy agent's to decide, by what the global note and the users' sessions say.">
       <DataTable
         rows={users.data}
         error={users.error} updatedAt={users.dataUpdatedAt}
@@ -82,16 +82,6 @@ function Users() {
         columns={[
           { header: "GitHub user", title: true, cell: (u) => u.login },
           { header: "Role", cell: (u) => (u.isAdmin ? "Admin" : "User") + (u.login === me.data?.login ? " (you)" : "") },
-          { header: "Artifacts", cell: (u) => bytes(u.artifactBytes) },
-          {
-            header: "Quota (GiB)",
-            cell: (u) => (
-              <NumberField
-                size="xs" label={`Artifact quota (GiB) for ${u.login}`} value={u.artifactQuotaBytes / 1024 ** 3}
-                onCommit={(n) => put.mutate({ user: u.login, artifactQuotaBytes: Math.round(n * 1024 ** 3), done: `Quota updated for ${u.login}` })}
-              />
-            ),
-          },
           {
             header: "",
             // Only another admin can remove or demote an admin.
@@ -179,12 +169,8 @@ const MONITOR_LABELS: Record<keyof Settings["monitor"], string> = {
   longWaitMinutes: "Minutes a job may wait without starting a task before the policy agent is told",
 };
 
-const ARTIFACT_LABELS: Record<keyof Settings["artifacts"], string> = {
-  retentionDays: "Days an artifact is kept after its last use. Uploading it again or checking for it counts as a use; one that an open job or an unfinished task needs is always kept",
-};
-
 /** A section of the settings that has only numbers, each with its label. */
-function Numbers({ section, title, hint, labels }: { section: "agent" | "monitor" | "artifacts"; title: string; hint: string; labels: Record<string, string> }) {
+function Numbers({ section, title, hint, labels }: { section: "agent" | "monitor"; title: string; hint: string; labels: Record<string, string> }) {
   const settings = useSettings();
   const save = useSaveSettings(section, "Setting saved");
   const values: Record<string, number> | undefined = settings.data?.[section];
@@ -204,8 +190,6 @@ function Numbers({ section, title, hint, labels }: { section: "agent" | "monitor
 
 const Runs = () => <Numbers section="agent" title="Runs" hint="An edit is saved when you leave the field." labels={RUN_LABELS} />;
 const Monitor = () => <Numbers section="monitor" title="Monitor" hint="How the head watches the workers. An edit is saved when you leave the field and applies at once." labels={MONITOR_LABELS} />;
-
-const Artifacts = () => <Numbers section="artifacts" title="Artifacts" hint="Files that users upload for their task sources. An edit is saved when you leave the field and also applies to the files that are there: with fewer days, those unused for longer are deleted within minutes." labels={ARTIFACT_LABELS} />;
 
 function SshForm({ ssh }: { ssh: Settings["ssh"] }) {
   const [form, setForm] = useState({ user: ssh.user, workDir: ssh.workDir, extraArgs: ssh.extraArgs.join("\n") });
@@ -254,7 +238,7 @@ function SshDefaults() {
 function AuditLog() {
   const entries = useApiQuery<AuditEntry[]>(AUDIT, { poll: POLL.slow });
   return (
-    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor and SSH defaults, to how long artifacts are kept, to the global note, and to a machine's SSH settings and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
+    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor and SSH defaults, to the global note, and to a machine's SSH settings and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
       <DataTable
         rows={entries.data}
         error={entries.error} updatedAt={entries.dataUpdatedAt}
@@ -272,7 +256,7 @@ function AuditLog() {
 }
 
 const TABS = [
-  { value: "users", label: "Users", content: <><Users /><Artifacts /></> },
+  { value: "users", label: "Users", content: <Users /> },
   { value: "scheduler", label: "Scheduler", content: <Params /> },
   { value: "agent", label: "Policy agent", content: <><GlobalNote /><Models /><Runs /></> },
   { value: "monitor", label: "Monitor", content: <Monitor /> },

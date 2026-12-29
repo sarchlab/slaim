@@ -26,7 +26,7 @@ export interface Token {
   id: number;
   user: string;
   name: string;
-  kind: "api" | "upload" | "session";
+  kind: "api" | "session";
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -745,7 +745,6 @@ export interface Settings {
     reprobeMinutes: number;
   };
   agent: { maxSteps: number; wakeMinutes: number };
-  artifacts: { retentionDays: number };
   /** In the order the agent tries them in. */
   agentModels: AgentModel[];
   /** The accounts are those of the models on a subscription, and those that were signed out. */
