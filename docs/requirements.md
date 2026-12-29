@@ -84,6 +84,8 @@ Items under **Deferred** are agreed to be left out of the first version.
   pending or running: unfinished, neither succeeded nor failed. Closing ends only the
   intake: its remaining tasks still run, and a job with none left finishes at
   once (as succeeded if it never had any). Cancelling ends the intake too.
+  To a **task source's jobs**, only the source owner may append batches through
+  the API.
 - Each batch has an ID chosen by the client and is added in full or not at
   all. Sending it again is always safe: the same content under the same ID
   adds nothing, also after the job was closed or cancelled; other content is
@@ -178,8 +180,10 @@ outputs stay where they are written.
   text preview of the end of `stderr` described above, which it stores for
   failed and successful tasks alike where `stderr` could be read. Users need no SSH
   access to the head or the workers.
+  All users may list and download the files of all tasks, copies of the
+  tasks' inputs included.
 - Users are expected to fetch results soon after a job finishes. Nothing is
-  deleted automatically; retention and clean-up are deferred.
+  deleted automatically from task output directories.
 - Tasks can, in principle, delete other jobs' directories; this is accepted.
 
 ## Scheduling
@@ -652,9 +656,16 @@ fetches it. The service implements three calls, which
   of them. Sources that are asked at the same moment are each asked for that much, and
   what is too much then waits. It asks for none while the source is paused, or the agent
   is off or fails.
-- The job's **files** are fetched by the head, checked by their SHA-256 and put among
-  the job's uploads. They cannot change within a job, nor can anybody upload to it. A run that is not as it should
-  be, or whose files cannot be had, is refused, and the source is told why.
+- The head checks the SHA-256 of remote **files** and places them among the
+  job's uploads. A source can also name a reusable artifact by digest. The
+  head requires a verified upload by the same user and binds it to the job
+  separately from the job's uploads. Files are immutable within a job. A
+  missing file leads to a refusal, reported to the source.
+- A dedicated upload token can check and upload artifacts only. Each user
+  has a quota (50 GiB by default, adjustable by admins) charged once per digest,
+  even when the head shares the stored bytes. Open jobs and unfinished tasks
+  retain their inputs across restarts. An artifact that none
+  of them needs is deleted after 30 days without use; admins can change the days.
 - The report has the content of the **result files** that the run names, 4 MB at most:
   the service cannot get at them otherwise. If the machine that has them is away, the report
   waits for up to an hour.
@@ -717,14 +728,14 @@ fetches it. The service implements three calls, which
   way to withdraw them, and the agent's pending wake-ups. First comes what
   waits for the reader's own reply. Each session has a page with its messages. A job's page shows where its tasks
   wait, its session, and links to the runs about it.
-- An **admin console**, for admins only, with a tab per area: users;
-  scheduler parameters; the policy agent (the global note; the list of
+- An **admin console**, for admins only, with a tab per area: users, their
+  artifact quotas and how long unused artifacts are kept; scheduler parameters; the policy agent (the global note; the list of
   its models, each with a connection test and, on a ChatGPT subscription, its sign-in; its maximum
   steps and the minutes between routine runs); the monitor (poll interval,
   failed polls before a worker is unreachable, long-wait and re-probe times);
   SSH defaults (user and work directory of new machines, extra ssh
   arguments); and an **audit log** of the changes to the scheduler parameters, the
-  agent's models, other settings and ChatGPT sign-ins, the monitor, the SSH defaults, the global note and a
+  agent's models, other settings and ChatGPT sign-ins, the monitor, the SSH defaults, the days artifacts are kept, the global note and a
   machine's SSH settings and note, and of the machines let join (not of
   users): who, when, which setting, old and new value (secrets masked).
 

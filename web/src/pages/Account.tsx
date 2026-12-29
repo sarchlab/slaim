@@ -1,4 +1,4 @@
-import { Button, Group, Text, TextInput } from "@mantine/core";
+import { Button, Group, NativeSelect, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
@@ -15,10 +15,11 @@ const TOKENS = "/api/tokens";
 export function Account({ me, onLogout }: { me: User; onLogout: () => void }) {
   const tokens = useApiQuery<Token[]>(TOKENS, { poll: POLL.slow });
   const [name, setName] = useState("");
+  const [kind, setKind] = useState("api");
   const [created, setCreated] = useState<string | null>(null);
 
   const create = useAction({
-    run: (tokenName: string) => api<NewToken>("POST", TOKENS, { name: tokenName }),
+    run: (tokenName: string) => api<NewToken>("POST", TOKENS, { name: tokenName, kind }),
     success: "Token created",
     invalidates: [TOKENS],
   });
@@ -41,10 +42,14 @@ export function Account({ me, onLogout }: { me: User; onLogout: () => void }) {
       <Text size="sm">
         Logged in as <b>{me.login}</b>{me.isAdmin ? " (admin)" : ""}.
       </Text>
-      <Section title="API tokens" hint="Your agent uses a token to act as you. A token is shown once, when it is created.">
+      <Section title="API tokens" hint="Use an upload-only token for CI. It can check and upload your artifacts, but cannot submit jobs. Tokens are shown once.">
         <form onSubmit={(e) => (e.preventDefault(), submit())}>
           <Group gap="xs" align="flex-end">
             <TextInput style={{ flex: 1 }} miw={180} label="Token name" placeholder="e.g. my agent" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={100} />
+            <NativeSelect label="Access" value={kind} onChange={(e) => setKind(e.currentTarget.value)} data={[
+              { value: "api", label: "Full account" },
+              { value: "upload", label: "Artifact upload only" },
+            ]} />
             <Button type="submit" disabled={!name.trim()} loading={create.isPending}>Create token</Button>
           </Group>
         </form>
@@ -60,7 +65,7 @@ export function Account({ me, onLogout }: { me: User; onLogout: () => void }) {
           empty="No tokens."
           columns={[
             { header: "Name", title: true, cell: (t) => t.name },
-            { header: "Kind", cell: (t) => (t.kind === "session" ? "Website login" : "API token") },
+            { header: "Kind", cell: (t) => (t.kind === "session" ? "Website login" : t.kind === "upload" ? "Artifact upload only" : "Full account") },
             { header: "Created", nowrap: true, cell: (t) => when(t.createdAt) },
             { header: "Last used", nowrap: true, cell: (t) => when(t.lastUsedAt) || "never" },
             {

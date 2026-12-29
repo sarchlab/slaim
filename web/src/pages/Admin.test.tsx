@@ -12,6 +12,7 @@ const defaults = (): Settings => ({
   ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
   monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
   agent: { maxSteps: 20, wakeMinutes: 10 },
+  artifacts: { retentionDays: 30 },
   agentModels: [],
   chatgpt: { accounts: [], signIn: null },
 });
@@ -40,10 +41,10 @@ function serve(routes: Record<string, (body: any) => Response> = {}, settings = 
       if (left && !settings.agentModels.some((m) => m.account === left.id)) Object.assign(left, { state: "none", since: null, restsUntil: null, restReason: null });
       return json(settings);
     }
-    const section = key.match(/^PUT \/api\/admin\/settings\/(ssh|monitor|agent)$/)?.[1] as "ssh" | "monitor" | "agent" | undefined;
+    const section = key.match(/^PUT \/api\/admin\/settings\/(ssh|monitor|agent|artifacts)$/)?.[1] as "ssh" | "monitor" | "agent" | "artifacts" | undefined;
     if (section) return json(Object.assign(settings, { [section]: { ...settings[section], ...body } }));
     if (key === "GET /api/admin/settings") return json(settings);
-    if (key === "GET /api/admin/users") return json([{ login: "admin", isAdmin: true, createdAt: 1 }]);
+    if (key === "GET /api/admin/users") return json([{ login: "admin", isAdmin: true, createdAt: 1, artifactBytes: 100, artifactQuotaBytes: 50 * 1024 ** 3 }]);
     if (key === "GET /api/note") return json({ note: "" });
     return json({ error: "not found" }, 404);
   });
@@ -83,7 +84,7 @@ test("the console has a tab per area and opens on the users", async () => {
 
 test("an admin's own row says so and offers neither to remove nor to demote them", async () => {
   const users = [{ login: "admin", isAdmin: true, createdAt: 1 }, { login: "bob", isAdmin: false, createdAt: 1 }, { login: "carol", isAdmin: true, createdAt: 1 }];
-  serve({ "GET /api/admin/users": () => json(users), "GET /api/me": () => json(users[0]) });
+  serve({ "GET /api/admin/users": () => json(users.map((u) => ({ ...u, artifactBytes: 0, artifactQuotaBytes: 50 * 1024 ** 3 }))), "GET /api/me": () => json(users[0]) });
   renderApp(<Admin />, "/admin");
   const row = async (login: string) => within((await screen.findByText(login)).closest("tr")!);
   expect((await row("admin")).getByText("Admin (you)")).toBeTruthy();
@@ -502,4 +503,26 @@ test("a ChatGPT session that has ended asks to sign in again, in its place, also
   await waitFor(() => expect(screen.queryByText(/OpenAI has ended the session/)).toBeNull());
   expect(screen.queryByRole("form", { name: "New model" })).toBeNull();
   expect(listed()).toHaveLength(2);
+});
+
+
+test("an admin can adjust artifact storage independently of the role", async () => {
+  const writes = serve({ "PUT /api/admin/users/admin": () => json({}) });
+  renderApp(<Admin />, "/admin");
+  const field = await screen.findByLabelText("Artifact quota (GiB) for admin");
+  expect(screen.getByText("100 B")).toBeTruthy();
+  await userEvent.clear(field);
+  await userEvent.type(field, "1.5{Enter}");
+  await waitFor(() => expect(writes).toContainEqual({ path: "PUT /api/admin/users/admin", body: { artifactQuotaBytes: 1.5 * 1024 ** 3 } }));
+});
+
+test("an admin can change how long unused artifacts are kept", async () => {
+  const writes = serve();
+  renderApp(<Admin />, "/admin");
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Days an artifact is kept/);
+  expect(field.value).toBe("30");
+  await userEvent.clear(field);
+  await userEvent.type(field, "60{Enter}");
+  await waitFor(() => expect(writes).toContainEqual({ path: "PUT /api/admin/settings/artifacts", body: { retentionDays: 60 } }));
+  await waitFor(() => expect(field.value).toBe("60")); // as the server has it now
 });

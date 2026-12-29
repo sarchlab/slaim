@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GITHUB_CLIENT_ID } from "./config.ts";
-import type { Store, User } from "./db.ts";
+import type { Store, Token, User } from "./db.ts";
 
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -46,10 +46,15 @@ export class Auth {
     return this.store.useToken(hashToken(token));
   }
 
+  /** A separate namespace keeps an upload token out of all other routes, even after a downgrade. */
+  forArtifact(token: string): User | undefined {
+    return (this.store.useToken("upload:" + hashToken(token)) ?? this.authenticate(token))?.user;
+  }
+
   /** Creates a token for the user and returns the secret, which is not stored. */
-  issueToken(user: string, name: string, kind: "api" | "session"): { id: number; token: string } {
-    const token = newSecret(kind === "api" ? "pat" : "ses");
-    return { id: this.store.addToken(user, name, kind, hashToken(token)), token };
+  issueToken(user: string, name: string, kind: Token["kind"]): { id: number; token: string } {
+    const token = newSecret(kind === "upload" ? "upload" : kind === "api" ? "pat" : "ses");
+    return { id: this.store.addToken(user, name, kind, (kind === "upload" ? "upload:" : "") + hashToken(token)), token };
   }
 
   private login(githubLogin: string): LoginResult {

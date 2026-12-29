@@ -180,7 +180,7 @@ A job:
 | `name` | What people see in slaim, at most 200 characters. |
 | `intent` | What matters for when and where the runs are done, in plain words, at most 4000 characters, e.g. "needed by 8 am, New York time". slaim's scheduling agent reads it as the user's own words. |
 | `constraints` | What machines will do: `{ "os": "linux", "arch": "x86_64", "labels": ["bigmem"] }`. `os` is `linux` or `macos`, `arch` is `x86_64` or `arm64`, and the machine must have all of the `labels` (100 at most), which slaim's admins have given to machines. Leave out what does not matter. |
-| `files` | What the runs need, by path: a plain relative one, of at most 255 bytes between slashes and 800 in all. Each has two fields, both required: `url` is where slaim gets the file, `sha256` its SHA-256 as 64 hexadecimal digits in lower case. |
+| `files` | What the runs need, by path: a plain relative one, of at most 255 bytes between slashes and 800 in all. Each requires `sha256`, its SHA-256 as 64 hexadecimal digits in lower case. Specify `url` to fetch it, or omit it for an artifact you uploaded to slaim. |
 
 None of these is required: `{}` is a job. slaim makes one job of its own for a key and
 puts the runs in it, as long as you use that key: `name`, `intent` and `constraints`
@@ -197,11 +197,49 @@ About `files`:
 - Two paths of a job must not differ only in upper and lower case, or in how Unicode
   writes a letter such as é, which macOS does not tell apart. And none can be a directory
   of another.
-- `url` is an `https` address that is open to all, such as one of a release or
+- For a remote file, `url` is an `https` address that is open to all, such as one of a release or
   a bucket. slaim follows redirects, and tries three times. If the address is
   below your base address, slaim sends the token along; to others it does not.
 - A small file can be in the answer itself, as a `data:` address, e.g.
   `"url": "data:,hello"` or, in base64, `"url": "data:;base64,aGVsbG8="`.
+
+**Reusable artifacts.** Upload before offering runs. For example, set
+`files` to `{"bin/linux-arm64": {"sha256": "<digest>"}}`. A service
+requiring URLs may also supply `"url": "<slaim publicUrl>/api/artifacts/<digest>"`.
+Both forms select a local artifact of the user who registered the source.
+A missing artifact leads to a refusal, never an HTTP download. Use
+`inputs` on each run to select the right file, e.g.
+`{"program": "bin/{os}-{arch}"}`. Ordinary uploads and remote files still
+work. The artifact itself has no download URL.
+
+Create a token in **Account → API tokens → Access → Artifact upload only**
+or send `POST /api/tokens` with `{"name":"CI","kind":"upload"}` as the
+source owner. Keep the token in the uploader's secrets. It can only check
+and upload artifacts. Do not include it in any source answer or command.
+Revoke it on Account or with `DELETE /api/tokens/<id>` using a full token.
+
+Send `Authorization: Bearer <token>` to the head for both requests below.
+
+- `HEAD /api/artifacts/<digest>` returns 200, the quoted digest in `ETag`
+  and the byte length in `Content-Length` for your own upload, refreshing
+  its retention. A 404 means you must upload, even if someone else has
+  already uploaded the same bytes.
+- `PUT /api/artifacts/<digest>` takes the raw file and requires
+  `Content-Length` (411 if missing). slaim checks length and SHA-256 before
+  accepting it. Expect 201 or, on a repeat, 200 and a JSON object with
+  `sha256` and `size` in bytes. A mismatch returns 400, insufficient quota 413.
+  Server and proxy request timeouts apply. After an interrupted upload,
+  check with `HEAD` and retry the entire file if missing. Partial uploads
+  cannot be resumed.
+
+Each owner pays once per digest. The head keeps one copy on disk. It deletes an
+upload after 30 days without use, or the number of days that the admins set
+under **Admin → Users**. Each successful check or upload starts the days anew. An
+open job or one with queued, pending or running tasks keeps all its artifact
+inputs, and the days start when the head detects the last release. So upload
+or check again if a run may be handed out later than that. Cleanup runs at
+startup and every ten minutes. Worker caches and task directories follow the
+usual worker lifecycle.
 
 A run:
 
@@ -427,11 +465,14 @@ succeeded and no result is `missing`, `cancelled` if it was cancelled, and other
 - **The checksums guard the files.** They can lie at any public address, as slaim
   runs nothing that has another SHA-256 than you said. So take care that nobody but
   you can change the checksums.
-- **All users of that slaim can read what your runs consist of and what they write**:
-  the name and the intent of a job, the job's files, commands with their `env`, and all
-  files in a run's directory, its results and output among them. Put no secrets in any
-  of these. If a file can only be downloaded with the token, that protects it on your
-  side, and not in slaim.
+- Only the source owner can append batches via the API to a source job.
+  Admins can still append to ordinary jobs.
+- **Keep secrets out of jobs.** All users see job descriptions, commands,
+  environments, ordinary uploaded files and the saved `stderr` preview. They
+  can also read all files in a task's directory, with the copies of the
+  artifacts that it uses. A source acts on behalf of its owner and
+  can request files as results. Tasks under the same worker account share
+  filesystem access. Use only trusted sources and workers.
 - slaim does not go to addresses that are not public, neither for your service nor for
   its files.
 

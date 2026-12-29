@@ -70,10 +70,21 @@ CREATE TABLE IF NOT EXISTS tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user TEXT NOT NULL REFERENCES users(login) ON DELETE CASCADE,
   name TEXT NOT NULL,
-  kind TEXT NOT NULL,              -- 'api' (made by the user) | 'session' (website login)
+  kind TEXT NOT NULL,              -- 'api' (made by the user) | 'upload' (artifacts only) | 'session' (website login)
   hash TEXT NOT NULL UNIQUE,
   createdAt INTEGER NOT NULL,
   lastUsedAt INTEGER
+);
+CREATE TABLE IF NOT EXISTS artifact_quotas (
+  user TEXT PRIMARY KEY COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  bytes INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifacts ( -- each owner pays for their own copy, even if the bytes are shared
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  usedAt INTEGER NOT NULL,
+  PRIMARY KEY (user, sha256)
 );
 CREATE TABLE IF NOT EXISTS machines (
   id INTEGER PRIMARY KEY AUTOINCREMENT,     -- never reused: tells a registration from a later one of the same name
@@ -361,6 +372,13 @@ CREATE TABLE IF NOT EXISTS source_jobs ( -- the jobs in which slaim runs what so
   givenAt INTEGER NOT NULL         -- when the source last gave a run for it
 );
 CREATE INDEX IF NOT EXISTS source_jobs_key ON source_jobs(sourceId, key);
+CREATE TABLE IF NOT EXISTS artifact_inputs ( -- of jobs that still take tasks or have unfinished ones: their files are kept
+  jobId INTEGER NOT NULL REFERENCES jobs(id),
+  path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  PRIMARY KEY (jobId, path)
+);
+CREATE INDEX IF NOT EXISTS artifact_inputs_sha256 ON artifact_inputs(sha256, jobId);
 CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so that nothing is taken twice
   id INTEGER PRIMARY KEY AUTOINCREMENT, -- never used again: an answer about a run may come after its source was removed
   sourceId INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -396,7 +414,7 @@ export interface Token {
   id: number;
   user: string;
   name: string;
-  kind: "api" | "session";
+  kind: "api" | "upload" | "session";
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -1439,6 +1457,58 @@ export class Store {
 
   deleteUser(login: string): void {
     this.run("DELETE FROM users WHERE login = ?", login);
+  }
+
+  artifactUsage(user: string): { artifactBytes: number; artifactQuotaBytes: number } {
+    return this.get<{ artifactBytes: number; artifactQuotaBytes: number }>(
+      `SELECT coalesce(sum(size), 0) AS artifactBytes,
+         coalesce((SELECT bytes FROM artifact_quotas WHERE user = ?), ?) AS artifactQuotaBytes FROM artifacts WHERE user = ?`,
+      user, 50 * 1024 ** 3, user,
+    )!;
+  }
+
+  setArtifactQuota(user: string, bytes: number): void {
+    this.run("INSERT INTO artifact_quotas(user, bytes) VALUES (?, ?) ON CONFLICT(user) DO UPDATE SET bytes = excluded.bytes", user, bytes);
+  }
+
+  artifactSize(user: string, sha256: string): number | undefined {
+    return this.get<{ size: number }>("SELECT size FROM artifacts WHERE user = ? AND sha256 = ?", user, sha256)?.size;
+  }
+
+  recordArtifact(user: string, sha256: string, size: number): void {
+    this.run(
+      "INSERT INTO artifacts(user, sha256, size, usedAt) VALUES (?, ?, ?, ?) ON CONFLICT(user, sha256) DO UPDATE SET usedAt = excluded.usedAt",
+      user, sha256, size, Date.now(),
+    );
+  }
+
+  pinArtifact(jobId: number, path: string, sha256: string): void {
+    this.run("INSERT INTO artifact_inputs(jobId, path, sha256) VALUES (?, ?, ?)", jobId, path, sha256);
+  }
+
+  artifactInput(jobId: number, path: string): string | undefined {
+    return this.get<{ sha256: string }>("SELECT sha256 FROM artifact_inputs WHERE jobId = ? AND path = ?", jobId, path)?.sha256;
+  }
+
+  /** Start the retention period when a job releases its inputs. Return all hashes still in use on the head. */
+  pruneArtifacts(before: number): Set<string> {
+    return this.transaction(() => {
+      const released = this.all<{ jobId: number; sha256: string }>(
+        `DELETE FROM artifact_inputs
+           WHERE EXISTS (SELECT 1 FROM jobs j WHERE j.id = artifact_inputs.jobId AND j.acceptsTasks = 0)
+           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.jobId = artifact_inputs.jobId AND t.state IN ('queued', 'pending', 'running'))
+         RETURNING jobId, sha256`,
+      );
+      for (const { jobId, sha256 } of released) {
+        this.run("UPDATE artifacts SET usedAt = ? WHERE user = (SELECT user FROM jobs WHERE id = ?) AND sha256 = ?", Date.now(), jobId, sha256);
+      }
+      this.run(
+        `DELETE FROM artifacts WHERE usedAt <= ? AND NOT EXISTS (
+          SELECT 1 FROM artifact_inputs i JOIN jobs j ON j.id = i.jobId
+          WHERE i.sha256 = artifacts.sha256 AND artifacts.user = j.user)`, before,
+      );
+      return new Set(this.all<{ sha256: string }>("SELECT sha256 FROM artifacts UNION SELECT sha256 FROM artifact_inputs").map((r) => r.sha256));
+    });
   }
 
   addToken(user: string, name: string, kind: Token["kind"], hash: string): number {
