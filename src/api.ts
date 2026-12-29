@@ -13,7 +13,6 @@ import { HTTPException } from "hono/http-exception";
 import type { LanguageModel } from "ai";
 import { z } from "zod";
 import { filesOn, targetOf } from "./accounts.ts";
-import { SHA256, type Artifacts } from "./artifacts.ts";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
 import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Source, type Store, type User } from "./db.ts";
@@ -36,7 +35,6 @@ import { batchSchema, clash, jobSchema, newTask, type TaskDefaults, type taskSch
 import { clusterSummary, machineViews, type SlurmView } from "./views.ts";
 
 export interface ApiContext {
-  artifacts: Artifacts;
   config: Config;
   dataDir: string;
   store: Store;
@@ -378,27 +376,6 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.text(r.outcome ?? "Waiting for an admin.", ({ waiting: 202, checking: 202, joined: 200, failed: 422, refused: 403 } as const)[r.state]);
   });
 
-  // An upload token works here alone. Hono routes HEAD requests through GET.
-  app.on(["GET", "PUT"], "/api/artifacts/:sha256", async (c) => {
-    const token = bearer(c);
-    const user = token && auth.forArtifact(token);
-    if (!user) throw new HTTPException(401, { message: "missing or invalid token" });
-    const sha256 = c.req.param("sha256");
-    if (!SHA256.test(sha256)) throw new HTTPException(400, { message: "expected a lowercase SHA-256" });
-    c.header("Cache-Control", "private, no-store");
-    if (c.req.raw.method === "HEAD") {
-      const size = ctx.artifacts.size(user.login, sha256);
-      if (size === undefined) return c.body(null, 404);
-      store.recordArtifact(user.login, sha256, size);
-      c.header("Content-Length", String(size));
-      c.header("ETag", `"${sha256}"`);
-      return c.body(null, 200);
-    }
-    if (c.req.raw.method !== "PUT") return c.body(null, 405);
-    const { size, created } = await ctx.artifacts.put(user.login, sha256, c.req.raw, () => auth.forArtifact(token)?.login === user.login);
-    return c.json({ sha256, size }, created ? 201 : 200);
-  });
-
   // ---- everything else under /api needs a user token
 
   app.use("/api/*", async (c, next) => {
@@ -417,8 +394,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.get("/api/me", (c) => c.json(c.get("user")));
   app.get("/api/tokens", (c) => c.json(store.listTokens(c.get("user").login)));
   app.post("/api/tokens", async (c) => {
-    const { name, kind } = parse(z.object({ name: z.string().min(1).max(100), kind: z.enum(["api", "upload"]).default("api") }), await json(c));
-    return c.json(auth.issueToken(c.get("user").login, name, kind), 201);
+    const { name } = parse(z.object({ name: z.string().min(1).max(100) }), await json(c));
+    return c.json(auth.issueToken(c.get("user").login, name, "api"), 201);
   });
   app.delete("/api/tokens/:id", (c) => {
     if (!store.deleteToken(c.get("user").login, id(c))) throw new HTTPException(404, { message: "no such token" });
@@ -523,10 +500,6 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.post("/api/jobs/:id/tasks", async (c) => {
     const job = ownJob(c);
     const { batchId, tasks } = parse(batchSchema, await bodyWithTasks(c));
-    // Its tasks come from the source, on behalf of its owner.
-    if (store.isSourceJob(job.id) && userKey(job.user) !== userKey(c.get("user").login)) {
-      throw new HTTPException(403, { message: "only the source owner may add commands to this job" });
-    }
     const result = store.transaction(() => {
       const result = store.appendTasks(job.id, batchId, contentHash(tasks), (job) => newTasks(tasks, job));
       // Those of a held job wait for its start, which tells the agent of them all.
@@ -1062,12 +1035,11 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json(result);
   });
 
-  /** Changes the given fields of one section (`ssh`, `monitor`, `agent` or `artifacts`); null unsets a field. */
+  /** Changes the given fields of one section (`ssh`, `monitor` or `agent`); null unsets a field. */
   app.put("/api/admin/settings/:section", async (c) => {
     const section = c.req.param("section");
     if (!isSection(section)) throw new HTTPException(404, { message: "no such settings section" });
-    const changes = parse(z.record(z.string(), z.unknown()), await json(c));
-    settings.update(section, changes, actingAdmin(c).login);
+    settings.update(section, parse(z.record(z.string(), z.unknown()), await json(c)), c.get("user").login);
     if (section === "agent") policy.settingsChanged();
     if (section === "monitor") monitor.rearm();
     return c.json(adminSettings(c));
@@ -1091,8 +1063,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   });
   app.get("/api/admin/audit", (c) => c.json(store.listAudit(limit(c, 200))));
 
-  const withUsage = (user: User) => ({ ...user, ...store.artifactUsage(user.login) });
-  app.get("/api/admin/users", (c) => c.json(store.listUsers().map(withUsage)));
+  app.get("/api/admin/users", (c) => c.json(store.listUsers()));
   /**
    * Whoever asks, who must be an admin still: another admin may have changed
    * that while the request's body was read. As nobody demotes or removes
@@ -1106,20 +1077,15 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.put("/api/admin/users/:login", async (c) => {
     const login = c.req.param("login");
     if (!GITHUB_LOGIN.test(login)) throw new HTTPException(400, { message: "not a GitHub username" });
-    const body = parse(z.strictObject({ isAdmin: z.boolean().optional(), artifactQuotaBytes: z.int().nonnegative().optional() }), await json(c));
+    const body = parse(z.strictObject({ isAdmin: z.boolean().optional() }), await json(c));
     const me = actingAdmin(c);
     const existing = store.getUser(login);
     if (existing?.login === me.login && body.isAdmin === false) {
       throw new HTTPException(409, { message: "you cannot give up your own admin role; another admin can take it from you" });
     }
-    // A quota alone is for a user there is: another admin may have removed them, and this must not let them back in.
-    if (!existing && body.isAdmin === undefined && body.artifactQuotaBytes !== undefined) throw new HTTPException(404, { message: "no such user" });
     // Without a role, an existing user keeps theirs: adding a user again changes nothing.
-    store.transaction(() => {
-      store.upsertUser(existing?.login ?? login, body.isAdmin ?? existing?.isAdmin ?? false);
-      if (body.artifactQuotaBytes !== undefined) store.setArtifactQuota(login, body.artifactQuotaBytes);
-    });
-    return c.json(withUsage(store.getUser(login)!));
+    store.upsertUser(existing?.login ?? login, body.isAdmin ?? existing?.isAdmin ?? false);
+    return c.json(store.getUser(login));
   });
   app.delete("/api/admin/users/:login", (c) => {
     const user = store.getUser(c.req.param("login"));

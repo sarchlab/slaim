@@ -70,23 +70,6 @@ within a minute or two.
 
 ## Deployment
 
-### Reusable files for task sources
-
-A CI job can upload a build once with a dedicated **Artifact upload only**
-token. Each user uploads their own files. See the [task source protocol](docs/task-sources.md)
-for the upload and distribution API. In **Admin → Users**, set each
-user's quota in GiB (default 50). The API uses bytes in `artifactQuotaBytes`
-on `PUT /api/admin/users/<login>` and returns usage as `artifactBytes`.
-Lowering the limit blocks new storage over quota, leaving existing files
-and tasks intact. An artifact that no job needs is deleted 30 days after its
-last use; admins change the days on the same page. If a server or proxy times
-out during upload, check with `HEAD` and retry the whole file if missing.
-
-The owner and admins can append batches to ordinary open jobs, only the
-source owner to a task source job. A task's directory holds copies of the
-artifacts it uses, and all users of slaim can read them there, as they can any
-task's files.
-
 ### 1. Head
 
 Pick any machine that can SSH to the workers.
@@ -645,7 +628,6 @@ The data directory holds:
 | `user_keys/<user>/` | The SSH key pair of a user who has connected an account on a Slurm cluster. |
 | `host_keys/` | The SSH host keys of machines that joined with the join command, one file per address. |
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
-| `artifacts/` | Reusable [task source inputs](docs/task-sources.md), stored once per SHA-256 on the head. |
 | `staging/` | Uploads in progress, and files being fetched for task sources. |
 
 This version of slaim keeps its database in schema version 15. It converts a
@@ -663,12 +645,12 @@ The Admin page, for admins only:
 
 | Tab | Settings |
 | --- | --- |
-| Users | Who may log in, who is an admin, artifact usage and quotas, and how many days an unused artifact is kept (30). Nobody can remove or demote themselves; another admin can. |
+| Users | Who may log in, who is an admin. Nobody can remove or demote themselves; another admin can. |
 | Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s) and the one for Slurm clusters (60 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state, of partitions and of accounts that do not work (5), minutes a job waits before the agent is told (60). |
 | SSH defaults | SSH user (`slaim`) and work directory (`slaim`, relative to that user's home) of newly added machines, and extra arguments for every `ssh` login but those to users' own accounts. |
-| Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, how long artifacts are kept, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
+| Audit log | Who changed what when, from what to what, for: scheduler parameters, the policy agent's models, its other settings and the ChatGPT sign-ins, monitor settings, SSH defaults, the global note, and a machine's SSH settings and note; and which machines were let join. Changes of users are not recorded, nor the agent's: its changes of notes are in its runs. |
 
 The policy agent cannot change these settings, apart from the global note on
 an admin's word.
@@ -716,7 +698,6 @@ Source layout:
 | --- | --- |
 | `src/scheduler.ts` | The deterministic dispatcher's rule, a pure function from the machines' queues to the tasks that start. |
 | `src/dispatcher.ts` | Feeds it from the database and starts those tasks. |
-| `src/artifacts.ts` | Stores verified task source uploads and reclaims expired files. |
 | `src/inputs.ts` | Brings tasks' input files to the machines where they start. |
 | `src/recurrence.ts` | When a repeating wake-up is due next, in local time. |
 | `src/monitor.ts` | Polls workers, each on its own: finished and lost tasks, memory peaks, load. |

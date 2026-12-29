@@ -22,7 +22,7 @@ test("a change of token starts over: nothing of the old login is shown under the
       case "GET /api/me":
         return json(user(who));
       case "POST /api/tokens":
-        return json({ id: 9, token: `slaim_${JSON.parse(String(init?.body)).kind}_of_${who}` }, 201);
+        return json({ id: 9, token: `slaim_pat_of_${who}` }, 201);
       case "GET /api/tokens":
         if (who === "bob") return json([tokenRow(2, "bob's agent")]);
         // Her first list arrives at once; the refetch after creating a token hangs.
@@ -37,9 +37,8 @@ test("a change of token starts over: nothing of the old login is shown under the
   renderWholeApp(<App />, "/account");
   expect(await screen.findByText("alice's agent")).toBeTruthy();
   await userEvent.type(screen.getByLabelText("Token name"), "new");
-  await userEvent.selectOptions(screen.getByLabelText("Access"), "upload");
   await userEvent.click(screen.getByRole("button", { name: "Create token" }));
-  expect(await screen.findByText("slaim_upload_of_alice")).toBeTruthy();
+  expect(await screen.findByText("slaim_pat_of_alice")).toBeTruthy();
   // A confirmation is left open.
   await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
   expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -49,7 +48,7 @@ test("a change of token starts over: nothing of the old login is shown under the
   expect(await screen.findByText("bob's agent")).toBeTruthy();
   expect(screen.getByText("bob", { selector: "b" })).toBeTruthy();
   expect(screen.queryByText("alice", { selector: "b" })).toBeNull();
-  expect(screen.queryByText("slaim_upload_of_alice")).toBeNull();
+  expect(screen.queryByText("slaim_pat_of_alice")).toBeNull();
   expect(screen.queryByText("alice's agent")).toBeNull();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 

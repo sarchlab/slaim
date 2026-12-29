@@ -2,7 +2,6 @@ import { join } from "node:path";
 import type { LanguageModel } from "ai";
 import { targetFor } from "./accounts.ts";
 import { createApi, type ApiContext } from "./api.ts";
-import { Artifacts } from "./artifacts.ts";
 import { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { Store, USAGE_SAMPLE_MS } from "./db.ts";
@@ -66,8 +65,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
 
   const userKeys = new UserKeys(deps.dataDir);
   const target: ApiContext["target"] = (machine, user) => targetFor(store, userKeys, machine, user);
-  const artifacts = new Artifacts(store, deps.dataDir, () => settings.get("artifacts"));
-  const inputs = new InputDelivery(deps.dataDir, executor, artifacts, deps.inputPausesMs);
+  const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
   const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
   const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
@@ -107,7 +105,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
   const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
   const sources = new Sources({
-    dataDir: deps.dataDir, store, executor, target, policy, artifacts,
+    dataDir: deps.dataDir, store, executor, target, policy,
     publicUrl: config.publicUrl,
     anywhere: config.auth.devMode,
     killsWaiting: () => void monitor.requestTick().catch((e) => console.error("monitor tick failed:", e)),
@@ -125,7 +123,6 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     }
   };
   const app = createApi({
-    artifacts,
     config,
     dataDir: deps.dataDir,
     store,

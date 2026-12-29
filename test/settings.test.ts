@@ -64,7 +64,6 @@ describe("admin settings", () => {
       ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
       monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
       agent: { maxSteps: 20, wakeMinutes: 10 },
-      artifacts: { retentionDays: 30 },
       agentModels: [],
       chatgpt: { accounts: [], signIn: null },
     });
