@@ -8,7 +8,7 @@ import { NumberField, Page, QueryError, Section } from "../components/bits.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
-import { when } from "../format.ts";
+import { bytes, when } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
 
 const NOTE = "/api/note";
@@ -56,12 +56,12 @@ function GlobalNote() {
 }
 
 function Users() {
-  const users = useApiQuery<User[]>(USERS, { poll: POLL.slow });
+  const users = useApiQuery<(User & { artifactBytes: number; artifactQuotaBytes: number })[]>(USERS, { poll: POLL.slow });
   const me = useApiQuery<User>("/api/me", { poll: POLL.never });
   const [login, setLogin] = useState("");
   // Without a role, an existing user keeps theirs.
   const put = useAction({
-    run: ({ user, isAdmin }: { user: string; isAdmin?: boolean; done: string }) => api<User>("PUT", `${USERS}/${user}`, { isAdmin }),
+    run: ({ user, isAdmin, artifactQuotaBytes }: { user: string; isAdmin?: boolean; artifactQuotaBytes?: number; done: string }) => api<User>("PUT", `${USERS}/${user}`, { isAdmin, artifactQuotaBytes }),
     success: (_, { done }) => done,
     invalidates: [USERS],
   });
@@ -73,7 +73,7 @@ function Users() {
   });
 
   return (
-    <Section title="Users" hint="GitHub users who may log in. How much of the cluster each gets is the policy agent's to decide, by what the global note and the users' sessions say.">
+    <Section title="Users" hint="GitHub users who may log in. Artifact storage defaults to 50 GiB per user. Lowering the quota limits new uploads and leaves existing jobs intact.">
       <DataTable
         rows={users.data}
         error={users.error} updatedAt={users.dataUpdatedAt}
@@ -82,6 +82,16 @@ function Users() {
         columns={[
           { header: "GitHub user", title: true, cell: (u) => u.login },
           { header: "Role", cell: (u) => (u.isAdmin ? "Admin" : "User") + (u.login === me.data?.login ? " (you)" : "") },
+          { header: "Artifacts", cell: (u) => bytes(u.artifactBytes) },
+          {
+            header: "Quota (GiB)",
+            cell: (u) => (
+              <NumberField
+                size="xs" label={`Artifact quota (GiB) for ${u.login}`} value={u.artifactQuotaBytes / 1024 ** 3}
+                onCommit={(n) => put.mutate({ user: u.login, artifactQuotaBytes: Math.round(n * 1024 ** 3), done: `Quota updated for ${u.login}` })}
+              />
+            ),
+          },
           {
             header: "",
             // Only another admin can remove or demote an admin.

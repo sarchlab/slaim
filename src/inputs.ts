@@ -3,6 +3,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Artifacts } from "./artifacts.ts";
 import { jobDir, type Job } from "./db.ts";
 import type { CachedFile, Executor, Target, TaskInput } from "./executor/types.ts";
 
@@ -57,13 +58,15 @@ export class InputDelivery {
   private underWay = new Map<string, Promise<void>>();
   private stopping = new AbortController();
 
+  private artifacts: Artifacts;
   private dataDir: string;
   private executor: Executor;
   private pausesMs: number[];
 
-  constructor(dataDir: string, executor: Executor, pausesMs = PAUSES_MS) {
+  constructor(dataDir: string, executor: Executor, artifacts: Artifacts, pausesMs = PAUSES_MS) {
     this.dataDir = dataDir;
     this.executor = executor;
+    this.artifacts = artifacts;
     this.pausesMs = pausesMs;
   }
 
@@ -93,14 +96,17 @@ export class InputDelivery {
     // Part of the path may be what a machine says of itself, and any task that ran there can have changed that:
     // it must not lead to other files of the head. Nothing can have been uploaded at such a path.
     if (!isRelativePath(path)) throw new InputMissing(path);
-    const file = join(inputDir(this.dataDir, job), path);
+    const artifact = this.artifacts.input(job.id, path);
+    const file = artifact?.file ?? join(inputDir(this.dataDir, job), path);
     const handle = await open(file).catch((e: NodeJS.ErrnoException) => {
       throw ABSENT.includes(e.code ?? "") ? new InputMissing(path) : e;
     });
     try {
       const s = await handle.stat({ bigint: true });
       if (!s.isFile()) throw new InputMissing(path);
-      return { handle, size: Number(s.size), hash: await this.hash(file, `${s.ino} ${s.mtimeNs} ${s.size}`, handle) };
+      const hash = await this.hash(file, `${s.ino} ${s.mtimeNs} ${s.size}`, handle);
+      if (artifact && artifact.sha256 !== hash) throw new InputMissing(path);
+      return { handle, size: Number(s.size), hash };
     } catch (e) {
       await handle.close();
       throw e;

@@ -26,7 +26,7 @@ export interface Token {
   id: number;
   user: string;
   name: string;
-  kind: "api" | "session";
+  kind: "api" | "upload" | "session";
   createdAt: number;
   lastUsedAt: number | null;
 }
