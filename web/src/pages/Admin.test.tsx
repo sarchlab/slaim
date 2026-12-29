@@ -41,7 +41,7 @@ function serve(routes: Record<string, (body: any) => Response> = {}, settings = 
       if (left && !settings.agentModels.some((m) => m.account === left.id)) Object.assign(left, { state: "none", since: null, restsUntil: null, restReason: null });
       return json(settings);
     }
-    const section = key.match(/^PUT \/api\/admin\/settings\/(ssh|monitor|agent)$/)?.[1] as "ssh" | "monitor" | "agent" | undefined;
+    const section = key.match(/^PUT \/api\/admin\/settings\/(ssh|monitor|agent|artifacts)$/)?.[1] as "ssh" | "monitor" | "agent" | "artifacts" | undefined;
     if (section) return json(Object.assign(settings, { [section]: { ...settings[section], ...body } }));
     if (key === "GET /api/admin/settings") return json(settings);
     if (key === "GET /api/admin/users") return json([{ login: "admin", isAdmin: true, createdAt: 1, artifactBytes: 100, artifactQuotaBytes: 50 * 1024 ** 3 }]);
@@ -524,4 +524,5 @@ test("an admin can change how long unused artifacts are kept", async () => {
   await userEvent.clear(field);
   await userEvent.type(field, "60{Enter}");
   await waitFor(() => expect(writes).toContainEqual({ path: "PUT /api/admin/settings/artifacts", body: { retentionDays: 60 } }));
+  await waitFor(() => expect(field.value).toBe("60")); // as the server has it now
 });
