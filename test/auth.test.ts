@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { hashToken } from "../src/auth.ts";
 import { GITHUB_CLIENT_ID } from "../src/config.ts";
-import { job, testCluster } from "./helpers.ts";
+import { job, testCluster, type TestCluster } from "./helpers.ts";
 
 /** A stand-in for GitHub: answers the device-flow endpoints from a script and records the calls. */
 function fakeGitHub(tokenAnswers: Record<string, unknown>[], login = "alice") {
@@ -194,27 +194,39 @@ describe("users and admins", () => {
     expect(c.slaim.store.getUser("admin")).toBeUndefined();
   });
 
-  it.each([["alice", false], ["bob", true]])("an admin who was demoted while their request was read changes no role (%s, admin: %s)", async (login, isAdmin) => {
-    const c = testCluster();
+  /** Sends a PUT as `admin` whose body the head must wait for: `alice` takes the admin's role away in between. */
+  async function demotedWhileRead(c: TestCluster, path: string, body: unknown): Promise<Response> {
     await c.api("admin", "PUT", "/api/admin/users/alice", { isAdmin: true });
     const { token } = (await c.api(null, "POST", "/api/auth/dev-login", { login: "admin" })).body;
     // The body is asked for once the head has checked who sends it.
     let send!: () => void;
     let response!: Promise<Response>;
     const read = new Promise<void>((asked) => {
-      const body = new ReadableStream({
+      const stream = new ReadableStream({
         pull: (stream) => new Promise<void>((done) => {
-          send = () => (stream.enqueue(new TextEncoder().encode(JSON.stringify({ isAdmin }))), stream.close(), done());
+          send = () => (stream.enqueue(new TextEncoder().encode(JSON.stringify(body))), stream.close(), done());
           asked();
         }),
       }, { highWaterMark: 0 });
-      const request = new Request(`http://head/api/admin/users/${login}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body, duplex: "half" } as RequestInit);
+      const request = new Request(`http://head${path}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: stream, duplex: "half" } as RequestInit);
       response = Promise.resolve(c.slaim.app.request(request));
     });
     await read;
     expect((await c.api("alice", "PUT", "/api/admin/users/admin", { isAdmin: false })).status).toBe(200);
     send();
-    expect((await response).status).toBe(403);
+    return response;
+  }
+
+  it.each([["alice", false], ["bob", true]])("an admin who was demoted while their request was read changes no role (%s, admin: %s)", async (login, isAdmin) => {
+    const c = testCluster();
+    expect((await demotedWhileRead(c, `/api/admin/users/${login}`, { isAdmin })).status).toBe(403);
     expect(c.slaim.store.getUser(login)).toMatchObject({ isAdmin: !isAdmin });
+  });
+
+  it("an admin who was demoted while their request was read changes no setting", async () => {
+    const c = testCluster();
+    expect((await demotedWhileRead(c, "/api/admin/settings/artifacts", { retentionDays: 1 })).status).toBe(403);
+    expect(c.slaim.settings.get("artifacts").retentionDays).toBe(30);
+    expect(c.slaim.store.listAudit(10)).toEqual([]);
   });
 });
