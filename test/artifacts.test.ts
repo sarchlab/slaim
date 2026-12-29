@@ -75,6 +75,26 @@ describe("reusable task source inputs", () => {
     expect((await put("alice", "z")).status).toBe(413);
   });
 
+  it("allows a new upload that exactly fits while a duplicate upload is still streaming", async () => {
+    await c.api("admin", "PUT", "/api/admin/users/alice", { artifactQuotaBytes: 6 });
+    await put("alice", "abc");
+    const { token } = (await c.api("alice", "POST", "/api/tokens", { name: "CI", kind: "upload" })).body;
+    let start!: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
+    const reading = new Promise<ReadableStreamDefaultController<Uint8Array>>((ready) => { start = ready; });
+    // No prefetch. The first pull means the duplicate holds its reservation.
+    const body = new ReadableStream<Uint8Array>({ pull: start }, { highWaterMark: 0 });
+    const duplicate = c.slaim.app.request(path("abc"), {
+      method: "PUT", headers: { authorization: "Bearer " + token, ...length("abc") }, body, duplex: "half",
+    } as RequestInit);
+    const send = await reading;
+    const next = await put("alice", "def");
+    send.enqueue(new TextEncoder().encode("abc"));
+    send.close();
+    expect((await duplicate).status).toBe(200);
+    expect(next.status).toBe(201);
+    expect(c.slaim.store.artifactUsage("alice").artifactBytes).toBe(6);
+  });
+
   it("expires the owners independently, survives restart and cleans incomplete and orphan files", async () => {
     await put("alice", "abc");
     await put("bob", "abc");

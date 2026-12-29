@@ -222,9 +222,9 @@ function Inputs({ path }: { path: string }) {
   const [open, setOpen] = useState(false);
   const inputs = useApiQuery<FileEntry[]>(`${path}/inputs`, { poll: POLL.never, enabled: open });
   return (
-    <Section title="Inputs" hint="Files uploaded for the job's tasks.">
+    <Section title="Inputs" hint="Files uploaded or fetched for this job. Reusable artifacts are omitted.">
       {open ? (
-        <FileList files={inputs.data} error={inputs.error} updatedAt={inputs.dataUpdatedAt} base={`${path}/inputs`} empty="No input files." />
+        <FileList files={inputs.data} error={inputs.error} updatedAt={inputs.dataUpdatedAt} base={`${path}/inputs`} empty="No per-job uploads or downloads. Tasks may still use reusable artifacts." />
       ) : (
         <Button variant="default" size="compact-sm" onClick={() => setOpen(true)}>Show input files</Button>
       )}

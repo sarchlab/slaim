@@ -228,6 +228,9 @@ Send `Authorization: Bearer <token>` to the head for both requests below.
   `Content-Length` (411 if missing). slaim checks length and SHA-256 before
   accepting it. Expect 201 or, on a repeat, 200 and a JSON object with
   `sha256` and `size` in bytes. A mismatch returns 400, insufficient quota 413.
+  Server and proxy request timeouts apply. After an interrupted upload,
+  check with `HEAD` and retry the entire file if missing. Partial uploads
+  cannot be resumed.
 
 Each owner pays once per digest. The head keeps one copy on disk. New uploads
 have seven days of retention, renewed on successful checks and uploads.
@@ -460,11 +463,16 @@ succeeded and no result is `missing`, `cancelled` if it was cancelled, and other
 - **The checksums guard the files.** They can lie at any public address, as slaim
   runs nothing that has another SHA-256 than you said. So take care that nobody but
   you can change the checksums.
+- Only the source owner can append batches via the API to a source job.
+  This includes jobs without artifacts yet, because a queued command could
+  read one the source adds later. Admins can still append to ordinary jobs.
 - **Keep secrets out of jobs.** All users see job descriptions, commands,
-  environments and ordinary uploaded files. For jobs with artifacts only the
-  owner can use the task file and archive APIs. A source acts on behalf of
-  its owner and can ask for files as results. Tasks under the same worker
-  account share filesystem access. Use only trusted sources and workers.
+  environments, ordinary uploaded files and the saved `stderr` preview.
+  All users may read task files and archives for ordinary jobs. For jobs
+  with artifacts only the owner can use those APIs, since a task directory
+  can include artifact copies. A source acts on behalf of its owner and
+  can request files as results. Tasks under the same worker account share
+  filesystem access. Use only trusted sources and workers.
 - slaim does not go to addresses that are not public, neither for your service nor for
   its files.
 

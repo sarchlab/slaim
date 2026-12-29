@@ -78,7 +78,15 @@ for the upload and distribution API. In **Admin → Users**, set each
 user's quota in GiB (default 50). The API uses bytes in `artifactQuotaBytes`
 on `PUT /api/admin/users/<login>` and returns usage as `artifactBytes`.
 Lowering the limit blocks new storage over quota, leaving existing files
-and tasks intact. Unused artifacts expire after seven days.
+and tasks intact. Unused artifacts expire after seven days. If a server or
+proxy times out during upload, check with `HEAD` and retry the whole file
+if missing.
+
+The owner and admins can append batches to ordinary open jobs. Only the
+source owner may append to a task source job, because a queued command
+could read artifacts the source adds later. For jobs with artifact inputs,
+only the owner can list and download task outputs and archives through the
+API. The `stderr` preview remains visible to everyone on the cluster.
 
 ### 1. Head
 
@@ -357,9 +365,10 @@ must be reached in the same way.
   submission got no answer, until slaim can ask Slurm whether it has it. If the
   cluster is gone for good, cancel its tasks, then remove the partition and
   confirm that slaim gives up on ending them.
-- As on any machine, all users of slaim can read the files in a task's directory.
-  That includes what the task links to: a symbolic link to a directory elsewhere
-  in the account opens that directory to them.
+- All users of slaim can read ordinary tasks' files through the API, including
+  what the task links to. A symbolic link to a directory elsewhere in the
+  account opens that directory to them. Jobs with artifact inputs have
+  [owner-only file and archive access](#reusable-files-for-task-sources).
 - That the compute nodes do not see the work directory shows with the first task,
   and is then said on the Account page. No more of the user's tasks start there
   until they press "Check again", as slaim cannot find out by itself whether it is mended.

@@ -13,8 +13,8 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 export class Artifacts {
   private dir: string;
   private store: Store;
-  /** Temporary disk reservations on this head. A retry of a digest waits for the original. */
-  private pending = new Map<string, { user: string; size: number; staged: string; done: Promise<void> }>();
+  /** Quota reservations for new bytes only. A retry of a digest waits for the original. */
+  private pending = new Map<string, { user: string; reserved: number; staged: string; done: Promise<void> }>();
 
   constructor(store: Store, dataDir: string) {
     this.store = store;
@@ -65,14 +65,14 @@ export class Artifacts {
     if (existing !== undefined && existing !== size) throw new HTTPException(400, { message: "wrong length for this SHA-256" });
     if (existing === undefined) {
       let reserved = 0;
-      for (const pending of this.pending.values()) if (pending.user === user) reserved += pending.size;
+      for (const pending of this.pending.values()) if (pending.user === user) reserved += pending.reserved;
       this.checkQuota(user, size, reserved);
     }
     const staged = randomBytes(16).toString("hex") + ".part";
     const file = join(this.dir, staged);
     let resolve!: () => void;
     const done = new Promise<void>((ready) => { resolve = ready; });
-    this.pending.set(key, { user, size, staged, done });
+    this.pending.set(key, { user, reserved: existing === undefined ? size : 0, staged, done });
     try {
       await receive(req, file, sha256, size);
       return this.store.transaction(() => {

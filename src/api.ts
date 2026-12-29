@@ -523,6 +523,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.post("/api/jobs/:id/tasks", async (c) => {
     const job = ownJob(c);
     const { batchId, tasks } = parse(batchSchema, await bodyWithTasks(c));
+    // A queued command could read an artifact that the source adds later.
     if (store.isSourceJob(job.id) && userKey(job.user) !== userKey(c.get("user").login)) {
       throw new HTTPException(403, { message: "only the source owner may add commands to this job" });
     }

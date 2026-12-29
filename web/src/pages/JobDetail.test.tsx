@@ -198,7 +198,8 @@ test("the input files are read only when asked for, and not polled", async () =>
   const { fetch } = serve(failing, () => ({ body: [] }));
   renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
   await userEvent.click(await screen.findByRole("button", { name: "Show input files" }));
-  expect(await screen.findByText("No input files.")).toBeTruthy();
+  expect(await screen.findByText("No per-job uploads or downloads. Tasks may still use reusable artifacts.")).toBeTruthy();
+  expect(screen.getByText(/Reusable artifacts are omitted/)).toBeTruthy();
   expect(fetch.mock.calls.filter((call) => String(call[0]) === "/api/jobs/1/inputs")).toHaveLength(1);
 });
 

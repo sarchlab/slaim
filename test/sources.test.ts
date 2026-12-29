@@ -1276,6 +1276,13 @@ describe("addresses in the head's own network", () => {
 describe("owner's uploaded artifacts in a task source", () => {
   const upload = (c: TestCluster, user: string, data: string) =>
     c.api(user, "PUT", "/api/artifacts/" + sha256(data), data, { "content-length": String(Buffer.byteLength(data)) });
+  it("allows only the owner to append to a source job even before it has artifacts", async () => {
+    const { c } = await started();
+    const batch = { batchId: "more", tasks: [{ command: "echo done", resources: { cores: 1, memoryMb: 100 } }] };
+    expect((await c.api("admin", "POST", "/api/jobs/1/tasks", batch)).status).toBe(403);
+    expect((await c.api("alice", "POST", "/api/jobs/1/tasks", batch)).status).toBe(201);
+  });
+
   const platforms = ["linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64"];
   it.each(platforms)("delivers the right binary with ordinary files on %s and keeps the worker copies private", async (platform) => {
     const c = head();
