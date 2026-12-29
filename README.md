@@ -43,14 +43,15 @@ flowchart LR
 A job is a list of commands, and each command is a task. A task is `queued` in the global
 queue, `pending` in a machine's queue, then `running`, and at last `succeeded`, `failed` or
 `cancelled`. slaim puts its input files on the machine before it starts; its outputs stay
-there until somebody asks for them through the API. If its machine is lost or runs short of
-memory, the task is queued again, for the policy agent to place anew.
+there until somebody asks for them through the API. If its machine is lost, or slaim stops it
+because the machine runs short of memory, it is queued again, for the policy agent to place
+anew.
 
 All of slaim is one Node.js process on one machine, the head, with a SQLite database.
 
 ## Try it
 
-With Node.js 24 or newer:
+With Node.js 24 or newer, and git:
 
 ```sh
 git clone --branch v0.1.0 https://github.com/sarchlab/slaim && cd slaim
@@ -66,7 +67,7 @@ workers and the agent's model are fakes.
 
 ## Install
 
-This is the short path, for a head on Linux with Node.js 24 at `/usr/bin/node`.
+This is the short path, for a head on Linux with git, and Node.js 24 at `/usr/bin/node`.
 [docs/install.md](docs/install.md) explains each step, and what to do on macOS.
 
 ```sh
@@ -83,14 +84,14 @@ sudo -u slaim-head "${EDITOR:-vi}" /var/lib/slaim/config.json   # your GitHub us
 
 sudo cp deploy/slaim.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now slaim
-tailscale serve --bg 8420   # HTTPS for your tailnet only; a reverse proxy works as well
+sudo tailscale serve --bg 8420   # HTTPS for your tailnet only; a reverse proxy works as well
 ```
 
 Then:
 
 1. Open `https://<head>` and log in with GitHub.
 2. Add a machine: run `curl -fsSL https://<head>/join.sh | sudo sh` on it, open the link that
-   it shows, and approve.
+   it shows, compare the SSH host key there with the one in the terminal, and approve.
 3. Give the policy agent a model, under Admin > Policy agent. Until then nothing starts.
 4. Create an API token on the Account page, and point your agent to
    `https://<head>/llms.txt`.
@@ -108,14 +109,15 @@ slaim is young, and leaves out much that Slurm has. Know these limits before you
   one when its machine runs short.
 - No new task starts without a model for the policy agent, and the agent's runs cost money.
   The website shows how much.
-- Old data is not deleted by itself, neither on the head nor on the machines.
+- slaim never deletes a job's record and uploads on the head, nor its outputs on the
+  machines.
 - Support for Slurm clusters is new.
 
 ## Upgrading
 
 Any later slaim converts the database of any release since v0.1.0 when it starts, so you can
-upgrade without losing data, and skip releases. An older slaim cannot open it after that:
-copy the data directory first, as [Upgrade](docs/install.md#upgrade) describes.
+upgrade without losing data, and skip releases. An older slaim cannot open the converted
+database: copy the data directory first, as [Upgrade](docs/install.md#upgrade) describes.
 
 ## Documentation
 

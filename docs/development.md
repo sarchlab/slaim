@@ -29,7 +29,10 @@ website with hot reload.
 
 ## The demo
 
+It needs [Node.js](https://nodejs.org/en/download) 24 or newer and git, on Linux or macOS:
+
 ```sh
+git clone --branch v0.1.0 https://github.com/sarchlab/slaim && cd slaim
 npm ci
 npm run build
 npm run demo

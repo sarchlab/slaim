@@ -43,7 +43,7 @@ tasks go into which machine's queue, in what order, and with how much memory.
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="h in 24" :class="{ task: h <= 8 || h > 22 }"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">midnight</span><span style="left: 33.33%">8 am</span><span style="left: 91.66%" class="end">10 pm</span></div>
-<p>Every day at 8 am it takes that user's waiting tasks out of marin-5's queue and places them elsewhere, and from 10 pm it uses the machine for them again. A task that already runs is left to finish.</p>
+<p>From about 8 am it keeps that user's tasks out of marin-5's queue: they go to another machine, or wait until one suits. From about 10 pm it uses marin-5 for them again. A task that already runs is left to finish.</p>
 </div>
 </div>
 
@@ -67,7 +67,7 @@ tasks go into which machine's queue, in what order, and with how much memory.
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="h in 24" class="task" :class="{ low: h <= 6 || h > 18 }"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">midnight</span><span style="left: 25%">6 am</span><span style="left: 75%">6 pm</span></div>
-<p>In those hours it keeps no more in that machine's queue than two cores can take, whoever's tasks they are.</p>
+<p>From about 6 pm it leaves no more in that machine's queue than two cores can take, whoever's tasks they are, and from about 6 am it fills the queue again. Here too, what already runs is left to finish.</p>
 </div>
 </div>
 
@@ -82,6 +82,11 @@ tasks go into which machine's queue, in what order, and with how much memory.
 <p>The task had been booked at 3 GB. The agent reads what happened to it, books clearly more than the 58 GB that it had used by then, and puts it in the queue of a machine that has the room.</p>
 </div>
 </div>
+
+The agent is a language model and needs a moment to answer, so
+[times are not exact](./policy-agent.md#rules-that-depend-on-the-time): a task that waits in
+a queue can still start after the hour. A bound that is to hold strictly belongs in the
+machine's [limits](./machines.md#limits): the dispatcher starts nothing beyond them.
 
 </section>
 
@@ -128,7 +133,7 @@ on a machine.
 - One machine for the head: a Node.js process with a SQLite database.
   [Install](./install.md) has the steps.
 - Linux or macOS machines with an SSH server, a shell and common tools. Each joins
-  [with one command](./machines.md#add-a-machine).
+  [with one command](./machines.md#add-a-machine), and an admin approves it.
 - A private network, such as a Tailscale tailnet, and a GitHub account for each user.
 - A model for the policy agent. Its runs [cost money](./policy-agent.md#what-it-costs), and
   without it no new task starts.
@@ -144,7 +149,7 @@ on a machine.
 - Run one task on several nodes.
 - [Assign GPUs](./how-tasks-run.md#gpus). It only counts them, and uses none on Slurm.
 - [Enforce memory limits](./how-tasks-run.md#memory), unless Slurm does.
-- [Delete old data](./how-tasks-run.md#outputs).
+- [Delete old jobs](./how-tasks-run.md#outputs): records, uploads and outputs stay.
 
 Support for [Slurm clusters](./slurm.md) is new. Where users must be kept apart, or a task
 needs several nodes, Slurm itself is the better choice.

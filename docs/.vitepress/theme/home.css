@@ -17,7 +17,7 @@
 .home h1 { font-size: clamp(44px, 8.6vw, 104px); line-height: 0.98; letter-spacing: -0.045em; }
 .home h2 { font-size: clamp(28px, 3.6vw, 44px); line-height: 1.1; letter-spacing: -0.03em; }
 .home h2 .header-anchor { display: none; }
-.home h2 + p { max-width: 62ch; margin-top: 16px; }
+.home h2 + p, .wishes > p { max-width: 62ch; margin-top: 16px; }
 .home section { margin-top: clamp(80px, 11vw, 152px); }
 
 .home a { color: var(--vp-c-brand-1); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
