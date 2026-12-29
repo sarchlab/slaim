@@ -137,9 +137,9 @@ matter. slaim never speaks of this run again.
 
 ## 2. The four calls
 
-`claim`, `renew` and `report` are about runs, and every service has them.
-[`artifacts`](#artifacts-give-me-a-file) gives slaim a file. You need it as soon as one of
-your jobs has `files`; without any, slaim never asks for one.
+`claim`, `renew` and `report` are about runs, and
+[`artifacts`](#artifacts-give-me-a-file) gives slaim a file. Your service must answer all
+four. If its jobs have no `files`, it answers every `artifacts` with 404.
 
 For all four: check the token first, and answer 401 if it is wrong.
 
@@ -253,7 +253,7 @@ slaim wants the file. The request has no body.
 | --- | --- |
 | 200, with the file as the body | It takes the file if its SHA-256 is the one it asked for. If it has another, slaim does not ask again. |
 | 301, 302, 303, 307 or 308, with a `Location` | It asks there, and follows up to five redirects in a row. So the file can be somewhere else. Each must lead to a public `https` address. If that is below your base address, slaim sends the token along; to others it does not. |
-| any other, or no answer | It asks again after 5 seconds, and once more after another 30. |
+| 404 if you do not have the file; any other status, or no answer | It asks again after 5 seconds, and once more after another 30. |
 
 Without the right file, slaim refuses all runs of the job in that answer to `claim`, and
 their reports say why.
