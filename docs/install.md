@@ -9,8 +9,8 @@ the database, and any number of **machines** that run the tasks. To install it y
 - a private network, e.g. a [Tailscale](https://tailscale.com) tailnet, through which
   your team reaches the head. slaim does not belong on the open internet;
 - a GitHub account for each member of the team, to log in with;
-- an API key of a model provider for the [policy agent](policy-agent.md). Without a model
-  new tasks stay in the global queue, and each run of the agent costs money.
+- a model for the [policy agent](policy-agent.md#give-the-agent-a-model), usually by an API
+  key of a provider. Without one new tasks stay in the global queue. Its use can cost money.
 
 If you only want to look at slaim first, run [the demo](development.md#the-demo) on your
 own computer: it needs only Node.js, git and an SSH client.
@@ -103,7 +103,7 @@ What the head says is in `/var/log/slaim.log`.
 ### Start and stop
 
 On its first start the head creates its database and its SSH key pair in the data directory.
-Stopping or restarting the head does not affect running tasks: they run
+Stopping or restarting the head does not stop running tasks: they run
 detached on the workers, and the head reconciles its database with them when
 it starts.
 
@@ -154,8 +154,10 @@ limits, notes. For a cluster that Slurm runs, see [Slurm clusters](slurm.md).
 
 Nothing starts before the [policy agent](policy-agent.md) has put it in a machine's
 queue, so give the agent a model: Admin > Policy agent > Models, "Add model". Choose the
-provider, enter the API key, and press "Test connection". Every submission costs a run of
-that model, or a share of one; the Policy agent page shows what each run cost.
+provider, enter the API key, and press "Test connection". For a slaim that one person uses, a
+[ChatGPT subscription](policy-agent.md#a-chatgpt-subscription-instead-of-a-key) will do too.
+Every submission costs a run of that model, or a share of one; the Policy agent page shows
+[what a run cost](policy-agent.md#what-it-costs) if slaim knows the model's prices.
 
 ## The first job
 
@@ -173,7 +175,7 @@ the machines' queues, and there is room.
 What is new in a release is on the
 [releases page](https://github.com/sarchlab/slaim/releases). To upgrade, stop the head, copy
 its data directory, build the new release, here `v0.2.0` as an example, and start the head.
-On Linux:
+If you want to be sure that you can [go back](#go-back), drain every machine first. On Linux:
 
 ```sh
 sudo systemctl stop slaim &&
@@ -205,9 +207,9 @@ If a step between the stop and the start fails, the rest is not run: the head st
 and its data directory is as it was. Try again with another name for the copy, or check out
 and build the release that you had, and start the head. Running tasks go on meanwhile.
 
-After the start, look in the log for `slaim listens on`. If the new head does not get that
-far, it may have converted the database all the same, but it has sent no task: you can
-[go back](#go-back) with the copy.
+After the start, look in the log for `slaim listens on`. A new head that does not get that
+far may all the same have converted the database, and even have started tasks: see
+[Go back](#go-back) before you use the copy.
 
 A newer slaim converts the database of any earlier release, back to v0.1.0, when it starts:
 in place, all of it or nothing. So you can skip releases. An older slaim cannot open the
@@ -220,14 +222,14 @@ Stop the head, move the data directory aside, put the copy in its place, check o
 the earlier release, and start the head. What was submitted since the copy was made is lost.
 
 This is safe only if **slaim has sent no task to a machine or to Slurm since the copy was
-made**, as when the new head never came up. Otherwise it is not supported yet: the head
-of the copy does not know those tasks, which run all the same, and gives their numbers to new
-ones, which can then take an old task's files and exit code for their own
+made**. Otherwise it is not supported yet: the head of the copy does not know those tasks,
+which run all the same, and gives their numbers to new ones, which can then take an old
+task's files and exit code for their own
 ([issue 6](https://github.com/sarchlab/slaim/issues/6)).
 
-So if you want to look at a new release before you decide,
-[drain](machines.md#drain-a-machine) every machine, Slurm partitions too, before you stop the
-head, and undrain them when you are content.
+To be sure of that, [drain](machines.md#drain-a-machine) every machine, Slurm partitions too,
+before you stop the head for an upgrade, and undrain them when you are content with the new
+release.
 
 ## Back up
 

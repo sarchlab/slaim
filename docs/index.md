@@ -100,7 +100,8 @@ Each task has a history: which queue it was put in and why, where it ran, what i
 how it ended. This is the one of the task above, in the demo.
 
 Every run of the agent is kept as well: what it was told, each step it took, what it changed,
-and what that cost. [All users can read it](./policy-agent.md#the-record-of-every-run).
+and what that cost if slaim knows the model's prices.
+[All users can read it](./policy-agent.md#the-record-of-every-run).
 
 </div>
 <figure class="screen">
@@ -136,8 +137,9 @@ on a machine.
 - Linux or macOS machines with an SSH server, a shell and common tools. Each joins
   [with one command](./machines.md#add-a-machine), and an admin approves it.
 - A private network, such as a Tailscale tailnet, and a GitHub account for each user.
-- A model for the policy agent. Its runs [cost money](./policy-agent.md#what-it-costs), and
-  without it new tasks stay in the global queue.
+- A model for the policy agent, usually by an API key of a provider. Its use
+  [can cost money](./policy-agent.md#what-it-costs), and without it new tasks stay in the
+  global queue.
 
 </div>
 <div>

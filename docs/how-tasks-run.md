@@ -29,10 +29,10 @@ When a new file comes, those that no task has used for 14 days are deleted.
 
 ## Outputs
 
-Outputs stay on the worker until someone asks for them through the API; the
-head keeps only a text preview of the end of an exited task's `stderr`, to group
-failures by their last line: up to the last 500 bytes, decoded as UTF-8, or
-nothing if `stderr` was empty or could not be read.
+Outputs stay on the worker, and are read from there when someone asks for them
+through the API; the head keeps only a text preview of the end of an exited
+task's `stderr`, to group failures by their last line: up to the last 500 bytes,
+decoded as UTF-8, or nothing if `stderr` was empty or could not be read.
 
 slaim deletes no outputs, no uploads and nothing of a job's record by itself: that is left to
 you for now.

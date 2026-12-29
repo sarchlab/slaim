@@ -48,11 +48,11 @@ and Slurm partitions
 
 A job is a list of commands, and each command is a task. On the right is the state of a task
 at each place; it ends as `succeeded`, `failed` or `cancelled`. slaim puts its input files on
-the machine before it starts; its outputs stay there until somebody asks for them through the
-API. If its machine is lost, or slaim stops it because the machine runs short of memory, it is
-queued again, for the policy agent to place anew.
+the machine before it starts; its outputs stay there, to be fetched through the API. If its
+machine is lost, or slaim stops it because the machine runs short of memory, it is queued
+again, for the policy agent to place anew.
 
-All of slaim is one Node.js process on one machine, the head, with a SQLite database.
+The server is one Node.js process on one machine, the head, with a SQLite database.
 
 ## Try it
 
@@ -107,14 +107,14 @@ Then:
 slaim is young, and leaves out much that Slurm has. Know these limits before you use it:
 
 - **It is for teams that trust each other.** Every user can run any program on the machines,
-  under one service account, and can read everybody's jobs and files.
-- A task runs on one node. There are no jobs that span several.
+  under one service account (on Slurm, their own), and can read everybody's jobs and files.
+- A task runs on one node; the tasks of a job can run on different ones.
 - GPUs are counted, but not assigned: a task sees all GPUs of its machine. On Slurm
   partitions slaim does not use them at all.
-- Memory limits are not enforced, except by Slurm. slaim measures what tasks use, and stops
-  one when its machine runs short.
-- Without a model for the policy agent, new tasks stay in the global queue. The agent's runs
-  cost money; the website shows how much.
+- Memory limits are not enforced, except on Slurm clusters that do so. slaim measures what
+  tasks use, and stops one when its machine runs short.
+- Without a model for the policy agent, new tasks stay in the global queue. Its use can cost
+  money; the website shows what a run cost if slaim knows the model's prices.
 - slaim never deletes a job's record and uploads on the head, nor its outputs on the
   machines.
 - Support for Slurm clusters is new.

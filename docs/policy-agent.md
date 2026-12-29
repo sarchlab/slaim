@@ -162,7 +162,8 @@ their reasons are on the job's page.
 ### What it does not do
 
 The agent does not review what a job runs: whoever may log in can run any
-program on the workers, under the service account. Add only users you trust.
+program on the workers, under the service account, or on a Slurm cluster under their own.
+Add only users you trust.
 
 ## Sessions
 
