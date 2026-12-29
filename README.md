@@ -92,7 +92,8 @@ Then:
 1. Open `https://<head>` and log in with GitHub.
 2. Add a machine: run `curl -fsSL https://<head>/join.sh | sudo sh` on it, open the link that
    it shows, compare the SSH host key there with the one in the terminal, and approve.
-3. Give the policy agent a model, under Admin > Policy agent. Until then nothing starts.
+3. Give the policy agent a model, under Admin > Policy agent. Until then tasks stay in
+   the global queue.
 4. Create an API token on the Account page, and point your agent to
    `https://<head>/llms.txt`.
 
@@ -107,8 +108,8 @@ slaim is young, and leaves out much that Slurm has. Know these limits before you
   partitions slaim does not use them at all.
 - Memory limits are not enforced, except by Slurm. slaim measures what tasks use, and stops
   one when its machine runs short.
-- No new task starts without a model for the policy agent, and the agent's runs cost money.
-  The website shows how much.
+- Without a model for the policy agent, new tasks stay in the global queue. The agent's runs
+  cost money; the website shows how much.
 - slaim never deletes a job's record and uploads on the head, nor its outputs on the
   machines.
 - Support for Slurm clusters is new.

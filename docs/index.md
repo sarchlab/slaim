@@ -136,7 +136,7 @@ on a machine.
   [with one command](./machines.md#add-a-machine), and an admin approves it.
 - A private network, such as a Tailscale tailnet, and a GitHub account for each user.
 - A model for the policy agent. Its runs [cost money](./policy-agent.md#what-it-costs), and
-  without it no new task starts.
+  without it new tasks stay in the global queue.
 
 </div>
 <div>

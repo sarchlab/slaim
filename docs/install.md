@@ -10,7 +10,7 @@ the database, and any number of **machines** that run the tasks. To install it y
   your team reaches the head. slaim does not belong on the open internet;
 - a GitHub account for each member of the team, to log in with;
 - an API key of a model provider for the [policy agent](policy-agent.md). Without a model
-  no new task starts, and each of its runs costs money.
+  new tasks stay in the global queue, and each run of the agent costs money.
 
 If you only want to look at slaim first, run [the demo](development.md#the-demo) on your
 own computer: it needs only Node.js and git.
@@ -162,8 +162,8 @@ that model, or a share of one; the Policy agent page shows what each run cost.
 Create an API token on the Account page and give it to your agent, with the address of the
 instructions that the head serves for agents, and say what you want to run:
 
-> Read `https://<head>/llms.txt`. My slaim token is in `SLAIM_TOKEN`. Submit a job that
-> runs `uname -a` on three machines, and show me the results.
+> Read `https://<head>/llms.txt`. My slaim token is in `SLAIM_TOKEN`. Submit a job of
+> three tasks that each run `uname -a`, and show me what they print.
 
 The job is on the Jobs page at once. Its tasks start once the policy agent has put them in
 the machines' queues, and there is room.
@@ -215,15 +215,15 @@ refused and left as it is.
 Stop the head, move the data directory aside, put the copy in its place, check out and build
 the earlier release, and start the head. What was submitted since the copy was made is lost.
 
-This is safe only if **no task has started since the copy was made**, as when the new release
-does not start. Otherwise it is not supported yet: the head of the copy does not know those
-tasks, which go on without it, and gives their numbers to new ones, which can then take an
-old task's files and exit code for their own
+This is safe only if **slaim has sent no task to a machine or to Slurm since the copy was
+made**, as when the new release does not start. Otherwise it is not supported yet: the head
+of the copy does not know those tasks, which run all the same, and gives their numbers to new
+ones, which can then take an old task's files and exit code for their own
 ([issue 6](https://github.com/sarchlab/slaim/issues/6)).
 
 So if you want to look at a new release before you decide,
-[drain](machines.md#drain-a-machine) every machine before you stop the head, and undrain them
-when you are content.
+[drain](machines.md#drain-a-machine) every machine, Slurm partitions too, before you stop the
+head, and undrain them when you are content.
 
 ## Back up
 
@@ -232,7 +232,8 @@ stopped, as the database has some of its data in a second file while it is open.
 copy holds the head's SSH key and the API keys in plain text: keep it as private as the
 directory itself. What the tasks wrote is not in it, as that stays on the machines.
 
-A backup can be put back under the same condition as when you [go back](#go-back): that no
-task has started since. If you begin again with an empty data directory, but with machines
-that an earlier head used, the numbers begin again too: set another work directory (Admin >
-SSH defaults) before you add the machines, and enter no old one by hand.
+A backup can be put back under the same condition as when you [go back](#go-back): that
+slaim has sent no task to a machine or to Slurm since. If you begin again with an empty data
+directory, but with machines that an earlier head used, the numbers begin again too: set
+another work directory (Admin > SSH defaults) before you add the machines, and enter no old
+one by hand.
