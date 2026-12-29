@@ -20,9 +20,6 @@ Each task runs as `sh` in its own directory on a worker,
 `stderr` captured there. On a Slurm cluster a task runs under the account of its owner,
 and its job in Slurm is named after its directory.
 
-All users of slaim can read the files in a task's directory, the copies of its input files
-among them.
-
 ## Input files
 
 The input files that a task names (`inputs`) are put in its directory first. The head
@@ -37,9 +34,8 @@ head keeps only a text preview of the end of an exited task's `stderr`, to group
 failures by their last line: up to the last 500 bytes, decoded as UTF-8, or
 nothing if `stderr` was empty or could not be read.
 
-slaim deletes no outputs, no files uploaded for a job and nothing of a job's record by itself:
-that is left to you for now. Only an [artifact](configuration.md#artifacts) that no job needs
-is deleted, 30 days after its last use.
+slaim deletes no outputs, no uploads and nothing of a job's record by itself: that is left to
+you for now.
 
 ## Memory
 
