@@ -85,8 +85,9 @@ tasks go into which machine's queue, in what order, and with how much memory.
 
 The agent is a language model and needs a moment to answer, so
 [times are not exact](./policy-agent.md#rules-that-depend-on-the-time): a task that waits in
-a queue can still start after the hour. A bound that is to hold strictly belongs in the
-machine's [limits](./machines.md#limits): the dispatcher starts nothing beyond them.
+a queue can still start after the hour. A bound that must not depend on the agent belongs in
+the machine's [limits](./machines.md#limits): the dispatcher starts a task only when the cores
+and GPUs that it declares, and the memory booked for it, fit within them.
 
 </section>
 

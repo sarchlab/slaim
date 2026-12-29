@@ -85,6 +85,7 @@ npm run dev               # or: npm run build
 | --- | --- |
 | `src/scheduler.ts` | The deterministic dispatcher's rule, a pure function from the machines' queues to the tasks that start. |
 | `src/dispatcher.ts` | Feeds it from the database and starts those tasks. |
+| `src/artifacts.ts` | Stores verified task source uploads and reclaims expired files. |
 | `src/inputs.ts` | Brings tasks' input files to the machines where they start. |
 | `src/recurrence.ts` | When a repeating wake-up is due next, in local time. |
 | `src/monitor.ts` | Polls workers, each on its own: finished and lost tasks, memory peaks, load. |
