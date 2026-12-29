@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { SCHEMA_VERSION, SchemaVersionError, Store } from "../src/db.ts";
+import { OLDEST_SCHEMA_VERSION, SCHEMA_VERSION, SchemaVersionError, Store } from "../src/db.ts";
 import { snapshot } from "../src/policy/tools.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -76,7 +76,7 @@ describe("the database's schema version", () => {
     expect(digest(path)).toBe(closed);
   });
 
-  it.each([SCHEMA_VERSION + 1, SCHEMA_VERSION - 2])("refuses a database of version %i", (version) => {
+  it.each([SCHEMA_VERSION + 1, OLDEST_SCHEMA_VERSION - 1])("refuses a database of version %i", (version) => {
     const path = join(tempDir(), "slaim.db");
     new Store(path).close();
     const db = new DatabaseSync(path);
