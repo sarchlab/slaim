@@ -3,7 +3,7 @@
 slaim is a job scheduler: it runs shell commands on the machines of a small
 cluster. Usually a person or their agent submits jobs to it. If you have a
 service with work of its own, e.g. a website where people order computations, or
-a nightly test run, slaim can fetch that work itself. You write three HTTP
+a nightly test run, slaim can fetch that work itself. You write four HTTP
 calls. A slaim user enters your address and a token, and slaim takes as much as
 its machines can use, and tells you what came of it.
 
@@ -13,8 +13,9 @@ know nothing about slaim but what is on this page.
            your service                                slaim
       +--------------------+                  +---------------------+
       |                    | <--- claim ----- |                     |
-      |  a pool of tasks   | <--- renew ----- |  runs them on its   |
-      |                    | <--- report ---- |  machines           |
+      |  a pool of tasks   | <- artifacts --- |  runs them on its   |
+      |  and their files   | <--- renew ----- |  machines           |
+      |                    | <--- report ---- |                     |
       +--------------------+                  +---------------------+
 
 slaim always calls you, and you never call slaim. So your service must have a
@@ -40,8 +41,8 @@ copy it and start from there.
 ## 1. The life of a run
 
 Say that your base address is `https://example.com/slaim`. slaim adds the name of
-the call to it. Every call is a `POST` with a JSON body and with the token that
-the user entered:
+the call to it. Every call carries the token that the user entered, and all but one are
+a `POST` with a JSON body:
 
     POST /slaim/claim HTTP/1.1
     Host: example.com
@@ -66,14 +67,8 @@ lease ends, and answer with status 200:
       "intent": "They are short, and none is urgent.",
       "constraints": { "os": "linux" },
       "files": {
-        "bin/primes-linux-x86_64": {
-          "url": "https://example.com/downloads/primes-v1-linux-x86_64",
-          "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
-        },
-        "bin/primes-linux-arm64": {
-          "url": "https://example.com/downloads/primes-v1-linux-arm64",
-          "sha256": "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
-        }
+        "bin/primes-linux-x86_64": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "bin/primes-linux-arm64": "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
       }
     }
   },
@@ -92,10 +87,18 @@ lease ends, and answer with status 200:
 }
 ```
 
-slaim downloads the job's files and checks them. Then the run waits until a
-machine has room for it. It starts in an empty directory with the files that
-`inputs` names; here, the program for that machine's system, under the name
-`primes`.
+**slaim gets the files.** What `files` says of each is the SHA-256 of its content. By
+that slaim asks you for every file that it does not have for this job yet:
+
+    GET /slaim/artifacts/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae HTTP/1.1
+    Host: example.com
+    Authorization: Bearer a-long-random-secret
+
+You answer with status 200 and the file. slaim checks that it has this SHA-256.
+
+Then the run waits until a machine has room for it. It starts in an empty directory
+with the files that `inputs` names; here, the program for that machine's system, under
+the name `primes`.
 
 **slaim keeps the run.** Every 15 minutes it names all runs that it has:
 
@@ -132,11 +135,16 @@ names and sends them to you:
 You store what you want to keep and answer with status 200; the body does not
 matter. slaim never speaks of this run again.
 
-## 2. The three calls
+## 2. The four calls
 
-What holds for all of them:
+`claim`, `renew` and `report` are about runs, and every service has them.
+[`artifacts`](#artifacts-give-me-a-file) gives slaim a file. You need it as soon as one of
+your jobs has `files`; without any, slaim never asks for one.
 
-- Check the token first, and answer 401 if it is wrong.
+For all four: check the token first, and answer 401 if it is wrong.
+
+What holds for `claim`, `renew` and `report`:
+
 - Any status from 200 to 299 means that you did what was asked. Anything else, or
   no answer, means that you did not, and slaim tries again later. (To `report`, 409
   and 410 are answers as well.)
@@ -180,7 +188,7 @@ A job:
 | `name` | What people see in slaim, at most 200 characters. |
 | `intent` | What matters for when and where the runs are done, in plain words, at most 4000 characters, e.g. "needed by 8 am, New York time". slaim's scheduling agent reads it as the user's own words. |
 | `constraints` | What machines will do: `{ "os": "linux", "arch": "x86_64", "labels": ["bigmem"] }`. `os` is `linux` or `macos`, `arch` is `x86_64` or `arm64`, and the machine must have all of the `labels` (100 at most), which slaim's admins have given to machines. Leave out what does not matter. |
-| `files` | What the runs need, by path: a plain relative one, of at most 255 bytes between slashes and 800 in all. Each has two fields, both required: `url` is where slaim gets the file, `sha256` its SHA-256 as 64 hexadecimal digits in lower case. |
+| `files` | What the runs need: by path, the SHA-256 of the file's content, as 64 hexadecimal digits in lower case. A path is a plain relative one, of at most 255 bytes between slashes and 800 in all. |
 
 None of these is required: `{}` is a job. slaim makes one job of its own for a key and
 puts the runs in it, as long as you use that key: `name`, `intent` and `constraints`
@@ -190,18 +198,14 @@ after somebody closed or cancelled the job in slaim, slaim makes a new one.
 
 About `files`:
 
-- List all files that the runs of the answer need, every time. slaim downloads
-  only those that its job does not have yet.
+- List all files that the runs of the answer need, every time. slaim asks you
+  only for those that its job does not have yet, with
+  [`artifacts`](#artifacts-give-me-a-file).
 - Within a job, a file cannot change: the same path always has the same
-  `sha256`. For a new version of a program use a new job key.
+  SHA-256. For a new version of a program use a new job key.
 - Two paths of a job must not differ only in upper and lower case, or in how Unicode
   writes a letter such as é, which macOS does not tell apart. And none can be a directory
   of another.
-- `url` is an `https` address that is open to all, such as one of a release or
-  a bucket. slaim follows redirects, and tries three times. If the address is
-  below your base address, slaim sends the token along; to others it does not.
-- A small file can be in the answer itself, as a `data:` address, e.g.
-  `"url": "data:,hello"` or, in base64, `"url": "data:;base64,aGVsbG8="`.
 
 A run:
 
@@ -227,7 +231,7 @@ If something is wrong, it depends on what, how much slaim leaves out:
 | What is wrong | What slaim does |
 | --- | --- |
 | The answer as a whole: it is no JSON object, `runs` is not a list or `jobs` no object, there are more than `max` runs, or one of them has no valid `id` or no `job`. | It takes **nothing** of the answer, and shows the user why. It cannot tell you: it reports none of these runs and does not renew them, so their leases end. The call has failed. |
-| A run's job: `jobs` has nothing under its key, or something wrong; or one of its files cannot be downloaded, has another checksum, or had another one before. | It reports **all runs of this job** in the answer as `refused`, also those that do not need that file. |
+| A run's job: `jobs` has nothing under its key, or something wrong; or one of its files cannot be had, has another checksum, or had another one before. | It reports **all runs of this job** in the answer as `refused`, also those that do not need that file. |
 | A run by itself: any other field. | It reports **this run** as `refused`, and takes the others. |
 
 A field that slaim does not know, in a job or a run, is wrong too, so that a typing
@@ -237,6 +241,30 @@ refusal slaim waits for a minute before it asks for more.
 If a call fails or finds nothing, slaim asks again after 1 minute, then 2, 4, and
 then every 5 minutes. It does not ask for work while enough of it waits, and also not
 while `renew` is due or fails.
+
+### artifacts: give me a file
+
+`GET <base>/artifacts/<sha256>`, for each file that slaim's job does not have yet.
+
+The address has the SHA-256 that `files` gives, and nothing says for which job or path
+slaim wants the file. The request has no body.
+
+| Your answer | What slaim does |
+| --- | --- |
+| 200, with the file as the body | It takes the file if its SHA-256 is the one it asked for. If it has another, slaim does not ask again. |
+| 301, 302, 303, 307 or 308, with a `Location` | It asks there, and follows up to five redirects in a row. So the file can be somewhere else. Each must lead to a public `https` address. If that is below your base address, slaim sends the token along; to others it does not. |
+| any other, or no answer | It asks again after 5 seconds, and once more after another 30. |
+
+Without the right file, slaim refuses all runs of the job in that answer to `claim`, and
+their reports say why.
+
+- Send the file as it is. slaim does not ask for compression and does not undo any: a
+  compressed answer has another SHA-256.
+- An answer must begin within 1 minute, and then never stand still for as long. The
+  whole file must come within an hour. slaim sets no limit to its size, but your host
+  may.
+- slaim may ask for the same file more than once: for another path, for another job, or for
+  another user who has your service as a source.
 
 ### renew: these are still mine
 
@@ -338,6 +366,9 @@ What slaim does with your answer:
 7. **Limit the tries.** A run that always fails would come back for ever. Count
    the runs of a task and stop after, say, three. After `cancelled`, do not try
    again at all: somebody wanted it to stop.
+8. **Keep the files.** Have a file ready until all tasks that need it are over, also if
+   slaim has fetched it before: for every new job that slaim makes, it asks for all of its
+   files again.
 
 You need not think about claims whose answer got lost. slaim never renews those
 runs, so you find them as lost.
@@ -424,16 +455,16 @@ succeeded and no result is `missing`, `cancelled` if it was cancelled, and other
   `openssl rand -hex 32`, and give each slaim user one of their own. slaim needs at
   least 8 characters without spaces, quotes and backslashes. It sends the token only
   to addresses below your base address and never shows it again.
-- **The checksums guard the files.** They can lie at any public address, as slaim
-  runs nothing that has another SHA-256 than you said. So take care that nobody but
-  you can change the checksums.
+- **The checksums guard the files.** slaim takes no file that has another SHA-256 than
+  you said, wherever a redirect led. So take care that nobody but you can change the
+  checksums.
 - **All users of that slaim can read what your runs consist of and what they write**:
   the name and the intent of a job, the job's files, commands with their `env`, and all
   files in a run's directory, its results and output among them. Put no secrets in any
-  of these. If a file can only be downloaded with the token, that protects it on your
+  of these. That your service gives a file only for the token protects it on your
   side, and not in slaim.
-- slaim does not go to addresses that are not public, neither for your service nor for
-  its files.
+- slaim does not go to addresses that are not public, neither for your service nor after a
+  redirect.
 
 ## 6. Try it
 
@@ -446,7 +477,8 @@ example, which runs with Node.js 24 and needs nothing else:
     call() { curl -sS -w '\n%{http_code}\n' -H "Authorization: Bearer a-long-random-secret" -H "Content-Type: application/json" -d "$2" "$BASE/$1"; }
 
     call renew '{"leaseSeconds": 2700, "runs": []}'   # 200, and nothing is gone
-    call claim '{"max": 1, "leaseSeconds": 2700}'     # a run; its id is ID in what follows
+    call claim '{"max": 1, "leaseSeconds": 2700}'     # a run; its id is ID in what follows, and SHA256 is that of its job's file
+    curl -sS -H "Authorization: Bearer a-long-random-secret" "$BASE/artifacts/SHA256" | openssl dgst -sha256   # the same again
     call renew '{"leaseSeconds": 2700, "runs": [{"id": "ID", "state": "running"}]}'
     call report '{"id": "ID", "outcome": "succeeded", "exitCode": 0, "error": null, "startedAt": 1798452000000, "finishedAt": 1798452093000, "peakMemoryMb": 10, "machine": "m1", "url": null, "files": {"result.json": "e30="}, "missing": {}}'
 
@@ -455,12 +487,12 @@ counted twice. Then renew that run: it must be in `gone`. Try a wrong token: 401
 
 Then log in to slaim, open **Account**, and choose **Add source** under "Task
 sources". Enter a name, the base address and the token. slaim calls `renew` with no runs
-at once and adds the source only if the answer is right; if not, it says why. From then
-on the page shows:
+at once and adds the source only if the answer is right; if not, it says why. It does not
+try the other calls then. From then on the page shows:
 
 - when your service last answered, and how many of its runs wait, run, or have ended and
   are not reported yet;
-- for each of the three calls, why the last one failed, if it did. **Check now** tries
+- for `claim`, `renew` and `report`, why the last one failed, if it did. **Check now** tries
   again without waiting for a pause to end;
 - **Pause**: slaim takes nothing new, and finishes and reports what it has;
 - **Remove**: slaim cancels what it has not finished, and begins no more calls to you:
@@ -469,7 +501,8 @@ on the page shows:
   waits, runs or is still to be reported.
 
 The runs are in a job of that user in slaim, which names the source. What is wrong
-with a single run you find in the report that you get for it: keep its `error`.
+with a single run, or with a file that it needs, you find in the report that you get for
+the run: keep its `error`.
 
 If slaim adds your service and then takes nothing: it asks for work only while its
 scheduling agent is on and works, and while less waits than its machines can use soon;

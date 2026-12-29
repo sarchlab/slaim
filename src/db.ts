@@ -434,7 +434,7 @@ export interface SlurmAccount {
   account: string | null;
 }
 
-/** What slaim asks of a task source: work, more time for what it has, and to take what came of it. */
+/** What slaim asks of a task source all the time: work, more time for what it has, and to take what came of it. It also asks for the files of the work, but only once a run needs them. */
 export type SourceCall = "claim" | "renew" | "report";
 
 /** A service from which slaim fetches work for a user (see sources.ts). */
@@ -449,7 +449,7 @@ export interface Source {
   paused: boolean;
   /** When it last answered a call as it should; null: never. */
   contactAt: number | null;
-  /** Why the last call of a kind failed, for those that did. */
+  /** Why the last call of a kind failed, for those that did. Why a file could not be had is only told to the source, with the run that it was for. */
   errors: Partial<Record<SourceCall, string>>;
   createdAt: number;
 }

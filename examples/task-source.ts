@@ -1,6 +1,6 @@
 /**
  * A task source in one file: a pool of tasks from which slaim fetches work.
- * docs/task-sources.md says what the three calls are and what matters in them.
+ * docs/task-sources.md says what the four calls are and what matters in them.
  *
  *     TOKEN=a-long-random-secret node examples/task-source.ts    # http://127.0.0.1:8421
  *
@@ -16,7 +16,7 @@ const MAX_TRIES = 3;
 
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
 
-/** The program that the tasks run. A real one would be a file at some https address; one this small fits into a data: address. */
+/** The program that the tasks run. */
 const PROGRAM = `awk -v below="$1" 'BEGIN {
   for (n = 2; n < below; n++) {
     prime = 1
@@ -32,9 +32,12 @@ const JOBS = {
   "primes-v1": {
     name: "Count primes",
     intent: "Each task counts the prime numbers below some number. They are short, and none is urgent.",
-    files: { "primes.sh": { url: `data:,${encodeURIComponent(PROGRAM)}`, sha256: sha256(PROGRAM) } },
+    files: { "primes.sh": sha256(PROGRAM) },
   },
 };
+
+/** The files that the jobs name, by SHA-256. */
+const ARTIFACTS = { [sha256(PROGRAM)]: PROGRAM };
 
 /** What a task is to do, as slaim is told in a run. */
 interface Work {
@@ -56,7 +59,7 @@ interface Report {
   missing: Record<string, string>;
 }
 
-export function taskSource(token: string, file: string, jobs: Record<string, object> = JOBS) {
+export function taskSource(token: string, file: string, jobs: Record<string, object> = JOBS, artifacts: Record<string, string> = ARTIFACTS) {
   const db = new DatabaseSync(file);
   db.exec(`
     CREATE TABLE IF NOT EXISTS task (
@@ -146,6 +149,11 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
     try {
       const call = req.url?.slice(1) ?? "";
       if (!mayCall(req)) return answer(401, { error: "wrong token" });
+      const [, hash] = /^artifacts\/([0-9a-f]{64})$/.exec(call) ?? [];
+      if (req.method === "GET" && hash) {
+        const file = artifacts[hash];
+        return file === undefined ? answer(404, { error: "no such file" }) : res.writeHead(200, { "content-type": "application/octet-stream" }).end(file);
+      }
       if (req.method !== "POST" || !Object.hasOwn(calls, call)) return answer(404, { error: "no such call" });
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);

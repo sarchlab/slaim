@@ -77,7 +77,7 @@ const filePath = z.string().refine(isRelativePath, "not a plain relative path");
 const isJobFile = (path: string): boolean => isRelativePath(path) && path.split("/").every((s) => Buffer.byteLength(s) <= 255) && Buffer.byteLength(path) <= 800;
 export const offeredJobSchema = z.strictObject({
   ...aboutJobSchema.shape,
-  files: z.record(z.string(), z.strictObject({ url: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/, "not 64 hexadecimal digits in lower case") }))
+  files: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/, "not 64 hexadecimal digits in lower case"))
     .refine((files) => Object.keys(files).every(isJobFile), "a file's path is not a plain relative path of at most 255 bytes between slashes and 800 in all").default({}),
 });
 export const offeredRunSchema = z.strictObject({
@@ -226,7 +226,7 @@ export class Sources {
   /** The base address as it is stored. Throws, with the reason, if it can be none. */
   baseUrl(text: string): string {
     const url = this.outside.url(text);
-    if (url.search || url.hash) throw new Error("the address must not have a “?” or “#” in it: slaim adds /claim, /renew and /report to it");
+    if (url.search || url.hash) throw new Error("the address must not have a “?” or “#” in it: slaim adds /claim, /artifacts, /renew and /report to it");
     return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   }
 
@@ -452,7 +452,7 @@ export class Sources {
         const wanted = this.stillMine(source, [...tasks.keys()]);
         if (wanted.length === 0) return;
         const has = store.sourceJob(source.id, name)?.files ?? {};
-        const changed = Object.keys(job.files).find((path) => Object.hasOwn(has, path) && has[path] !== job.files[path]!.sha256);
+        const changed = Object.keys(job.files).find((path) => Object.hasOwn(has, path) && has[path] !== job.files[path]);
         if (changed !== undefined) throw new Refusal(`the file ${changed} had another SHA-256 before: a job's files cannot be changed. Give a changed file another path, or the job another key`);
         // To macOS, one name written in two ways of Unicode is one name.
         const clashing = clash([...new Set([...Object.keys(has), ...Object.keys(job.files)])].map((path) => path.normalize("NFC")));
@@ -492,14 +492,14 @@ export class Sources {
       renameSync(file, to);
     }
     store.transaction(() => {
-      store.addSourceFiles(jobId, Object.fromEntries([...staged.keys()].map((path) => [path, job.files[path]!.sha256])));
+      store.addSourceFiles(jobId, Object.fromEntries([...staged.keys()].map((path) => [path, job.files[path]!])));
       store.addSourceRuns(source.id, jobId, runs);
       policy.emit(known === undefined ? store.jobSubmitted(store.getJob(jobId)!) : { type: "tasks_queued", jobId, tasks: runs.length });
     });
   }
 
-  /** Fetches a file into the staging directory and checks it. Throws a `Refusal` if it cannot be had, is not the one that was meant, or is not wanted any more. */
-  private async fetchFile(source: Source, path: string, { url: text, sha256 }: { url: string; sha256: string }, wanted: () => boolean): Promise<string> {
+  /** Fetches a job's file from the source into the staging directory and checks it. Throws a `Refusal` if it cannot be had, is not the one that was meant, or is not wanted any more. */
+  private async fetchFile(source: Source, path: string, sha256: string, wanted: () => boolean): Promise<string> {
     const goOn = () => {
       if (!wanted()) throw new Refusal("no run needs it any more");
     };
@@ -513,7 +513,7 @@ export class Sources {
         // A stream to the file could make it only after it was to be removed again, if the transfer breaks off early.
         const file = await open(staged, "w");
         try {
-          for await (const chunk of await this.open(source, text, goOn)) {
+          for await (const chunk of await this.open(source, sha256, goOn)) {
             goOn();
             hash.update(chunk);
             await file.writeFile(chunk);
@@ -535,20 +535,19 @@ export class Sources {
     }
   }
 
-  /** `goOn` is called before each request, also after a redirect, and throws if there is to be none. */
-  private async open(source: Source, text: string, goOn: () => void): Promise<Readable | Buffer[]> {
-    if (/^data:/i.test(text)) {
-      const answer = await fetch(text).catch(() => {
-        throw new Error("not a valid data: address");
-      });
-      return [Buffer.from(await answer.arrayBuffer())];
-    }
+  /**
+   * Asks the source for the file with this checksum. Unlike with the other
+   * calls, a redirect is followed, as the file may be elsewhere; the token
+   * goes along only to addresses below the base address. `goOn` is called
+   * before each request and throws if there is to be none.
+   */
+  private async open(source: Source, sha256: string, goOn: () => void): Promise<Readable> {
     const base = new URL(`${source.url}/`);
     // With the token of the moment: it may have been changed since the run was claimed.
     const headers = (url: URL): Record<string, string> =>
       url.origin === base.origin && url.pathname.startsWith(base.pathname) ? { authorization: `Bearer ${this.ctx.store.getSource(source.id)!.token}` } : {};
     const signal = AbortSignal.any([this.stopping.signal, AbortSignal.timeout(FETCH_MS)]);
-    const answer: Answer = await this.outside.get(this.outside.url(text), (to) => (goOn(), headers(to)), signal);
+    const answer: Answer = await this.outside.get(this.outside.url(`${source.url}/artifacts/${sha256}`), (to) => (goOn(), headers(to)), signal);
     if (answer.statusCode === 200) return answer.body;
     await answer.body.dump();
     throw new Error(`the answer was ${answer.statusCode}`);
