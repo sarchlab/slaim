@@ -201,9 +201,13 @@ npm ci && npm run build &&
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.slaim.head.plist
 ```
 
-If a step after the stop fails, the rest is not run: the head stays stopped, and its data
-directory is as it was. Try again with another name for the copy, or check out and build the
-release that you had, and start the head. Running tasks go on meanwhile.
+If a step between the stop and the start fails, the rest is not run: the head stays stopped,
+and its data directory is as it was. Try again with another name for the copy, or check out
+and build the release that you had, and start the head. Running tasks go on meanwhile.
+
+After the start, look in the log for `slaim listens on`. If the new head does not get that
+far, it may have converted the database all the same, but it has sent no task: you can
+[go back](#go-back) with the copy.
 
 A newer slaim converts the database of any earlier release, back to v0.1.0, when it starts:
 in place, all of it or nothing. So you can skip releases. An older slaim cannot open the
@@ -216,7 +220,7 @@ Stop the head, move the data directory aside, put the copy in its place, check o
 the earlier release, and start the head. What was submitted since the copy was made is lost.
 
 This is safe only if **slaim has sent no task to a machine or to Slurm since the copy was
-made**, as when the new release does not start. Otherwise it is not supported yet: the head
+made**, as when the new head never came up. Otherwise it is not supported yet: the head
 of the copy does not know those tasks, which run all the same, and gives their numbers to new
 ones, which can then take an old task's files and exit code for their own
 ([issue 6](https://github.com/sarchlab/slaim/issues/6)).
