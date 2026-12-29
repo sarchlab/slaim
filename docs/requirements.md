@@ -67,6 +67,8 @@ Items under **Deferred** are agreed to be left out of the first version.
 - State lives in SQLite on the head. Tasks run detached on workers, so a head
   restart does not kill them; on start-up the head reconciles state from the
   pid and exit-code files on workers.
+- A newer slaim converts the database of any release since the first, v0.1.0, when
+  it starts: in place, all of it or nothing. An older one refuses it after that.
 
 ## Jobs and tasks
 
@@ -736,8 +738,6 @@ fetches it. The service implements three calls, which
 - Vercel AI SDK for the policy agent.
 - Tests: unit tests with a fake executor; integration tests in CI with
   Docker containers running sshd as workers, and Slurm.
-- First deployment: head on marin-2, workers marin-3, marin-4 and marin-5,
-  then manual testing.
 
 ## Deferred
 
@@ -759,7 +759,7 @@ fetches it. The service implements three calls, which
 - A separate URL for workers, for when the website is exposed through a
   tunnel while workers stay on the private network.
 - PostgreSQL as the database, and migrating existing deployments' data and
-  configuration, but for converting the database of the version before.
+  configuration, but for converting the database of earlier releases.
 - Abuse prevention.
 - Messages that reach users outside the website and the API: e-mail, webhooks.
 - Conversations about single tasks, and attachments.

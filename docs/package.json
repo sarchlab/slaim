@@ -1,0 +1,14 @@
+{
+  "name": "slaim-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "@fontsource/public-sans": "^5.3.1",
+    "vitepress": "1.6.4"
+  }
+}

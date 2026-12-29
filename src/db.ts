@@ -6,24 +6,33 @@ import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/eve
 import { nextDue, type Repeat } from "./recurrence.ts";
 import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
 
-/**
- * Raise this with a change of SCHEMA that a database made before it does not
- * get, or that the slaim from before could not work with: a database of
- * another version is refused, but for the one that FROM_BEFORE converts. A
- * new table or index alone is no such change: it is made when the database is
- * next opened, and the slaim from before leaves it alone. The version is kept
- * in the file as SQLite's `user_version`, which is 0 in those from before
- * versions were counted.
- */
-export const SCHEMA_VERSION = 15;
+/** The oldest version of the database that slaim still converts. The first release, v0.1.0, has version 15. */
+export const OLDEST_SCHEMA_VERSION = 14;
 
 /**
- * Makes a database of the version before this one what this one says of it; all rows of the tables stay.
+ * The steps that make a database of an earlier version what SCHEMA says: the
+ * first makes version 15 of OLDEST_SCHEMA_VERSION, each other one the next
+ * version of the one before it. All rows of the tables stay.
  *
- * How long Slurm is asked to let a task run is now also the policy agent's to
- * decide. It has decided it for none of the tasks that are there.
+ * A change of SCHEMA that an existing database does not get by itself, or that
+ * the slaim from before could not work with, needs a step at the end of this
+ * list, which also raises SCHEMA_VERSION. Never change or remove a step: with
+ * them all, any later slaim converts any database since the first release.
+ *
+ * A new table or index alone needs no step: SCHEMA runs after the steps, and
+ * whenever a database is opened, and the slaim from before leaves it alone. So a
+ * database may lack one that came that way. A step that alters such a table must
+ * therefore first make it if it is missing, as it was before the step; one that
+ * drops such an index must not fail if there is none.
  */
-const FROM_BEFORE = "ALTER TABLE tasks ADD COLUMN askMinutes INTEGER;";
+const STEPS = [
+  // To 15: how long Slurm is asked to let a task run is now also the policy
+  // agent's to decide. It has decided it for none of the tasks that are there.
+  "ALTER TABLE tasks ADD COLUMN askMinutes INTEGER;",
+];
+
+/** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
+export const SCHEMA_VERSION = OLDEST_SCHEMA_VERSION + STEPS.length;
 
 /** Why a task's state changed, as its history has it. */
 export const TASK_EVENT_REASONS = [
@@ -1327,25 +1336,26 @@ function resourceRange(rows: TasksInState[]): ResourceRange | null {
 export class SchemaVersionError extends Error {}
 
 /**
- * Refuses a database that is neither of this version nor of the one before;
- * a missing or empty one passes. Returns whether it is of the one before.
- * Reads only: opened for writing, SQLite might already change the file, by
- * moving what is left in its write-ahead log into it.
+ * The steps that the database still needs; none if it is of this version,
+ * missing or empty. Refuses one that is newer than this slaim or older than
+ * OLDEST_SCHEMA_VERSION. Reads only: opened for writing, SQLite might already
+ * change the file, by moving what is left in its write-ahead log into it.
  */
-function isFromBefore(path: string): boolean {
-  if (!existsSync(path)) return false;
+function stepsFor(path: string): string[] {
+  if (!existsSync(path)) return [];
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const { version, tables } = db
       .prepare("SELECT (SELECT user_version FROM pragma_user_version) AS version, (SELECT count(*) FROM sqlite_master) AS tables")
       .get() as { version: number; tables: number };
-    if (tables > 0 && version !== SCHEMA_VERSION && version !== SCHEMA_VERSION - 1) {
+    if (tables === 0) return [];
+    if (version < OLDEST_SCHEMA_VERSION || version > SCHEMA_VERSION) {
       throw new SchemaVersionError(
         `${path} was made by another version of slaim (its schema is version ${version}, this slaim needs ${SCHEMA_VERSION}), and slaim cannot convert it. ` +
           "Start slaim with a new data directory. The old one was not changed and still works with the version that made it.",
       );
     }
-    return tables > 0 && version !== SCHEMA_VERSION;
+    return STEPS.slice(version - OLDEST_SCHEMA_VERSION);
   } finally {
     db.close();
   }
@@ -1354,15 +1364,15 @@ function isFromBefore(path: string): boolean {
 export class Store {
   private db: DatabaseSync;
 
-  /** Converts a database of the version before in place; throws a `SchemaVersionError` for any other version. */
+  /** Converts a database of an earlier version in place; throws a `SchemaVersionError` if it cannot. */
   constructor(path: string) {
-    const fromBefore = isFromBefore(path);
+    const steps = stepsFor(path);
     this.db = new DatabaseSync(path);
     // The settings hold the policy agent's API key: the file is for the head's account only.
     chmodSync(path, 0o600);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     // Together, so that a head stopped in between leaves no tables without their version, nor a database half converted.
-    this.transaction(() => this.db.exec(`${fromBefore ? FROM_BEFORE : ""}${SCHEMA}; PRAGMA user_version = ${SCHEMA_VERSION};`));
+    this.transaction(() => this.db.exec([...steps, SCHEMA, `PRAGMA user_version = ${SCHEMA_VERSION}`].join(";\n")));
   }
 
   close(): void {

@@ -34,7 +34,7 @@ Four words are used all the time:
   One task has one run if all goes well, and more if some fail.
 
 There is a complete service in one short file, the
-[example](https://github.com/syifan/slaim/blob/main/examples/task-source.ts). You may
+[example](https://github.com/sarchlab/slaim/blob/main/examples/task-source.ts). You may
 copy it and start from there.
 
 ## 1. The life of a run
@@ -475,9 +475,9 @@ If slaim adds your service and then takes nothing: it asks for work only while i
 scheduling agent is on and works, and while less waits than its machines can use soon;
 ten runs of each source may always wait.
 
-To try a service on your own computer, use a slaim there with `devMode` on (see the
-[README](https://github.com/syifan/slaim#quick-start-development)): it also takes
-`http` addresses, and those of your own network.
+To try a service on your own computer, use a slaim there with `devMode` on (see
+[Development](https://github.com/sarchlab/slaim/blob/main/docs/development.md#quick-start)):
+it also takes `http` addresses, and those of your own network.
 
 ## 7. What it does not do
 
