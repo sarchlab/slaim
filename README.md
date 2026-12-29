@@ -32,26 +32,31 @@ This is the demo. Its machines and people are made up.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  U["Users' agents"] -- REST API --> G["Global queue"]
-  G -- "policy agent (LLM)" --> Q["A queue for each machine"]
-  Q -- dispatcher --> M["Machines over SSH"]
-  Q -- dispatcher --> S["Slurm partitions"]
+```text
+Users' agents
+   |  REST API
+   v
+Global queue               queued
+   |  policy agent, an LLM
+   v
+A queue for each machine   pending
+   |  dispatcher
+   v
+Machines over SSH,         running
+and Slurm partitions
 ```
 
-A job is a list of commands, and each command is a task. A task is `queued` in the global
-queue, `pending` in a machine's queue, then `running`, and at last `succeeded`, `failed` or
-`cancelled`. slaim puts its input files on the machine before it starts; its outputs stay
-there until somebody asks for them through the API. If its machine is lost, or slaim stops it
-because the machine runs short of memory, it is queued again, for the policy agent to place
-anew.
+A job is a list of commands, and each command is a task. On the right is the state of a task
+at each place; it ends as `succeeded`, `failed` or `cancelled`. slaim puts its input files on
+the machine before it starts; its outputs stay there until somebody asks for them through the
+API. If its machine is lost, or slaim stops it because the machine runs short of memory, it is
+queued again, for the policy agent to place anew.
 
 All of slaim is one Node.js process on one machine, the head, with a SQLite database.
 
 ## Try it
 
-With Node.js 24 or newer, and git:
+With Node.js 24 or newer, git and an SSH client:
 
 ```sh
 git clone --branch v0.1.0 https://github.com/sarchlab/slaim && cd slaim
@@ -67,8 +72,8 @@ workers and the agent's model are fakes.
 
 ## Install
 
-This is the short path, for a head on Linux with git, and Node.js 24 at `/usr/bin/node`.
-[docs/install.md](docs/install.md) explains each step, and what to do on macOS.
+This is the short path, for a head on Linux with git, an SSH client, and Node.js 24 at
+`/usr/bin/node`. [docs/install.md](docs/install.md) explains each step, and what to do on macOS.
 
 ```sh
 sudo install -d -o "$(id -un)" /opt/slaim

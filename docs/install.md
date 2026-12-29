@@ -13,16 +13,16 @@ the database, and any number of **machines** that run the tasks. To install it y
   new tasks stay in the global queue, and each run of the agent costs money.
 
 If you only want to look at slaim first, run [the demo](development.md#the-demo) on your
-own computer: it needs only Node.js and git.
+own computer: it needs only Node.js, git and an SSH client.
 
-## Node.js 24 and git
+## Node.js 24, git and SSH
 
 The head needs Node.js 24 or newer. Look at what there is with `node --version`: the
 packages of many Linux distributions are older. On Debian and Ubuntu, this installs git,
-and Node.js 24 from [NodeSource](https://github.com/nodesource/distributions):
+an SSH client, and Node.js 24 from [NodeSource](https://github.com/nodesource/distributions):
 
 ```sh
-sudo apt-get update && sudo apt-get install -y curl git
+sudo apt-get update && sudo apt-get install -y curl git openssh-client
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 ```
@@ -31,11 +31,11 @@ On Fedora, RHEL and its relatives:
 
 ```sh
 curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo -E bash -
-sudo dnf install -y nodejs git
+sudo dnf install -y nodejs git openssh-clients
 ```
 
-Both put Node.js at `/usr/bin/node`, where the systemd service below expects it. For macOS and other
-ways see <https://nodejs.org/en/download>.
+Both put Node.js at `/usr/bin/node`, where the systemd service below expects it. For macOS
+and other ways see <https://nodejs.org/en/download>.
 
 ## The head
 

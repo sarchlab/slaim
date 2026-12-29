@@ -2,7 +2,7 @@
 
 ## Quick start
 
-Requires Node.js 24 or newer.
+Requires Node.js 24 or newer, git and an SSH client.
 
 ```sh
 git clone https://github.com/sarchlab/slaim && cd slaim
@@ -29,7 +29,8 @@ website with hot reload.
 
 ## The demo
 
-It needs [Node.js](https://nodejs.org/en/download) 24 or newer and git, on Linux or macOS:
+It needs [Node.js](https://nodejs.org/en/download) 24 or newer, git and an SSH
+client, on Linux or macOS:
 
 ```sh
 git clone --branch v0.1.0 https://github.com/sarchlab/slaim && cd slaim
