@@ -60,9 +60,11 @@ describe("the directory of an attempt", () => {
     const { task, dir } = await head.start();
     expect([task.id, task.jobId, task.attempt]).toEqual([old.task.id, old.task.jobId, old.task.attempt]);
     expect(await head.poll()).toMatchObject({ state: "running", exitCode: null });
+    // The command may begin only after the poll, and is not to list `go`.
+    await vi.waitFor(() => expect(readFileSync(join(dir, "stdout"), "utf8")).toBe("stderr\nstdout\n"), 5_000);
     writeFileSync(join(dir, "go"), "");
     await vi.waitFor(async () => expect(await head.poll()).toMatchObject({ state: "succeeded", attempt: 0 }), 10_000);
-    expect(content(dir)).toMatchObject({ [join(dir, "stdout")]: "stderr\nstdout\n", [join(dir, "result")]: "new\n" });
+    expect(readFileSync(join(dir, "result"), "utf8")).toBe("new\n");
     expect(content(old.dir)).toEqual(left);
     await head.stop();
   });
@@ -86,9 +88,10 @@ describe("the directory of an attempt", () => {
     head.store.cancelTask(1);
     await head.poll();
     expect(head.store.pendingKills("m1")).toEqual([]);
-    for (const { dir } of [first, second]) writeFileSync(join(dir, "go"), "");
-    await vi.waitFor(() => expect(readFileSync(join(first.dir, "result"), "utf8")).toBe("done\n"), 10_000);
-    expect(readdirSync(second.dir)).not.toContain("result");
+    const pid = Number(readFileSync(join(second.dir, ".slaim/pid"), "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"), 5_000);
+    writeFileSync(join(first.dir, "go"), "");
+    await vi.waitFor(() => expect(readFileSync(join(first.dir, "result"), "utf8")).toBe("done\n"), 5_000);
     await head.stop();
   });
 
