@@ -216,7 +216,8 @@ describe("delivery of inputs", () => {
     const other = await submit(c, job(1));
     c.enqueue(id, "m1");
     c.enqueue(other, "m1");
-    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"])); // no poll was needed
+    // No poll was needed, but a pass after each that fails, and the monitor rests in between: seconds on a slow machine.
+    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]), 20_000);
     const why = "no input file bin/sim-linux-x86_64 was uploaded for the job";
     expect(tasksOf(c, id)).toMatchObject([1, 2, 3].map(() => ({ state: "failed", machine: null, exitCode: null, startedAt: null, stderrTail: null, errorLine: why, attempt: 0 })));
     expect(c.slaim.store.getMachine("m1")).toMatchObject({ status: "ready", error: null });
@@ -297,7 +298,8 @@ describe("while inputs are on their way", () => {
     expect(statesOf(c, other)).toEqual(["pending"]);
 
     await c.api("alice", "POST", "/api/tasks/1/cancel");
-    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]));
+    // Once the monitor has rested from the pass before: more than a second if that was held up.
+    await vi.waitFor(() => expect(statesOf(c, other)).toEqual(["running"]), 20_000);
     expect(c.slaim.store.pendingKills("m1")).toEqual([]);
     release();
     await c.tick();
