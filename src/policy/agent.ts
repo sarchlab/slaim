@@ -176,7 +176,7 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   given the session again, can ask its author to write it again in other words.
 - A rule that depends on time needs a wake-up at each change: apply it as it is now, and schedule
   the changes with schedule_wakeup, a repeating one for what recurs, e.g. every day at 22:00 and at
-  06:00. In its note write the rule and its hours, e.g. "session 3: nobody on marin-5 from 22:00
+  06:00. In its note write the rule and its hours, e.g. "session 3: nobody on epyc-020 from 22:00
   to 06:00", not just "start" or "stop". A wake-up can come late, past more than one change, e.g.
   after the head was down or while your provider failed: when one fires, work out from nowLocal
   what the rule says at this time, and change the queues to that.

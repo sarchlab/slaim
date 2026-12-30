@@ -2,7 +2,7 @@
 
 New tasks wait in a global queue. The policy agent, an LLM, reads what people want in
 their own words (the admins' global note, machines' notes, sessions such as "do not run
-my jobs on marin-5 between 8 am and 10 pm", the intents of jobs) and moves tasks in bulk
+my jobs on epyc-020 between 8 am and 10 pm", the intents of jobs) and moves tasks in bulk
 into the machines' queues, in the order they should start.
 On each machine a deterministic dispatcher starts the tasks of its queue as they fit.
 

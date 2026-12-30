@@ -964,7 +964,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
             days: z.array(z.enum(WEEKDAYS)).min(1).optional().describe("The weekdays; omit for every day."),
           })
           .optional(),
-        note: z.string().min(1).describe('The rule it is for, with its hours, e.g. "session 3: nobody on marin-5 from 22:00 to 06:00"; you will see it.'),
+        note: z.string().min(1).describe('The rule it is for, with its hours, e.g. "session 3: nobody on epyc-020 from 22:00 to 06:00"; you will see it.'),
         reason,
       }),
       execute: async ({ at: once, repeat: given, note: text, reason }) =>

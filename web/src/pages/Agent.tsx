@@ -186,7 +186,7 @@ export function Agent({ me, agentEnabled }: { me: User; agentEnabled: boolean })
             <Textarea
               w="100%"
               aria-label="What you need"
-              placeholder="e.g. Do not run my jobs on marin-5 between 8 am and 10 pm"
+              placeholder="e.g. Do not run my jobs on epyc-020 between 8 am and 10 pm"
               autosize
               minRows={2}
               maxLength={4000}

@@ -20,7 +20,7 @@ This is the demo. Its machines and people are made up.
   `llms.txt` that tells a user's agent how to submit jobs, upload inputs, watch them and
   fetch outputs. The website is there for people to look at.
 - **Wishes in plain words.** People say what matters: "urgent, paper deadline Friday", or
-  "do not run my jobs on marin-5 between 8 am and 10 pm". An LLM, the policy agent, reads
+  "do not run my jobs on epyc-020 between 8 am and 10 pm". An LLM, the policy agent, reads
   that and puts tasks in the machines' queues, in the order they should start.
 - **A plain program starts the tasks.** On each machine a deterministic dispatcher starts
   what fits, by cores, memory, GPUs and load. The LLM never runs a command.

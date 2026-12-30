@@ -321,7 +321,7 @@ only to hardware safety.
 - **Sessions**: everything people and the agent say to each other is said in
   a session, all of them kept alike. Every job has one, opened by its intent;
   users, their agents and admins can start others for anything not tied to
-  one job (e.g. "I need marin-3 exclusively for two days"). A session's first
+  one job (e.g. "I need epyc-020 exclusively for two days"). A session's first
   message is what it was started with. Its user, admins and the agent can
   write at any time while the job is unfinished or the session not over. It
   makes no difference whether a person writes on the website or an agent with

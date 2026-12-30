@@ -89,7 +89,7 @@ A task's command is a shell command line; this job needs no input files:
   e.g. Python 3.13, and no label there stands for it, say so in the intent.
 - \`intent\` is free text for slaim's policy agent, which decides when and
   where the job's tasks run: what matters for that, e.g. "urgent, paper
-  deadline Friday", "do not use marin-5 between 8 am and 10 pm" or "not
+  deadline Friday", "do not use epyc-020 between 8 am and 10 pm" or "not
   before Monday". What the job is belongs in \`name\`; there is no need to
   explain its code, which the agent does not review. Write it as your user
   would say it, with the time zone if it is not the cluster's. Leave it out if
@@ -312,14 +312,14 @@ This also works while the task is running.
 
 ## 6. Ask for something in plain language
 
-For wishes that are not about one job, e.g. "I need machine marin-3 to
-myself for two days" or "until Friday, do not run my jobs on marin-5 between
+For wishes that are not about one job, e.g. "I need machine epyc-020 to
+myself for two days" or "until Friday, do not run my jobs on epyc-020 between
 8 am and 10 pm", start a session with the policy agent. (What is about one
 unfinished job you can also write in the job's session, section 7.)
 
     curl -X POST ${url}/api/sessions \\
       -H "Authorization: Bearer $SLAIM_TOKEN" -H "Content-Type: application/json" \\
-      -d '{"text": "I need marin-3 exclusively until Friday 18:00 UTC for benchmarking"}'
+      -d '{"text": "I need epyc-020 exclusively until Friday 18:00 UTC for benchmarking"}'
 
 The text is the session's first message. The policy agent reads it and
 decides which tasks go into which machine's queue, in what order, and when;
