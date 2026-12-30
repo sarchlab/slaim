@@ -8,8 +8,8 @@ import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskSta
  * the tools of a stock Linux or macOS.
  *
  * Layout on a worker: a task attempt has the directory
- * `$HOME/<workDir>/users/<user>/jobs/<jobId>/<taskId>-<attempt>/` (the part
- * after the work directory is the attempt's `runDir`). In it:
+ * `$HOME/<workDir>/users/<user>/jobs/<jobId>/<taskId>-<attempt>-<runTag>/` (the
+ * part after the work directory is the attempt's `runDir`). In it:
  *   stdout, stderr    the task's output; the task's working directory is here
  *   .slaim/pid        the wrapper's pid
  *   .slaim/pgid       the process group of the wrapper and the task

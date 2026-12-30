@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSlaim, type Slaim } from "../../src/app.ts";
 import { parseConfig } from "../../src/config.ts";
-import { admits } from "../../src/db.ts";
+import { admits, runDir } from "../../src/db.ts";
 import { SshExecutor } from "../../src/executor/ssh.ts";
 import { ensureHeadKey } from "../../src/keys.ts";
 
@@ -103,6 +103,11 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
   const finished = (t: any) => ["succeeded", "failed"].includes(t.state);
   const sentBack = (t: any) => t.state === "queued";
   const lastReason = async (taskId: number) => (await api("admin", "GET", `/api/tasks/${taskId}/history`)).body.at(-1).reason;
+  /** Of the task's present attempt, under the work directory. */
+  const runDirOf = (taskId: number) => {
+    const task = slaim.store.getTask(taskId)!;
+    return runDir(slaim.store.getJob(task.jobId)!, task);
+  };
   const stdout = async (taskId: number) => (await api("admin", "GET", `/api/tasks/${taskId}/files/stdout`)).body;
 
   beforeAll(async () => {
@@ -231,7 +236,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
       await api(user, "POST", `/api/jobs/${job.id}/start`);
       const taskId = enqueue(job.id, "scratch");
       await waitFor(taskId, runs);
-      const dir = `/scratch/${user}/slaim/users/${user}/jobs/${job.id}/${taskId}-0`;
+      const dir = `/scratch/${user}/slaim/${runDirOf(taskId)}`;
       expect(await onHead("squeue --noheader --format='%u %j'")).toBe(`${user} ${dir}`);
       await vi.waitFor(async () => expect(await stdout(taskId)).toBe(`${dir}\n`), 10_000);
       expect((await api(user, "GET", `/api/tasks/${taskId}/files`)).body.map((f: any) => f.path)).toEqual(["in.txt", "out.txt", "stderr", "stdout"]);
@@ -342,9 +347,9 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await onHead("mkdir /opt/memory && printf '%s\\n' '#!/bin/sh' '/usr/bin/squeue \"$@\" | sed \"s/|COMPLETED|/|OUT_OF_MEMORY|/\"' > /opt/memory/squeue && chmod +x /opt/memory/squeue");
     expect(await addPartition("memory", "batch", "PATH=/opt/memory:$PATH")).toMatchObject({ status: "ready" });
     const [slow, large] = [await start("alice", "batch", "sleep 300"), await start("bob", "memory", "sleep 1; exit 137")];
-    const { jobId } = await waitFor(slow, runs);
+    await waitFor(slow, runs);
     // Slurm looks at the time every half a minute, and at its shortest gives a minute.
-    await onHead(`scontrol update JobName=slaim/users/alice/jobs/${jobId}/${slow}-0 EndTime=now+1`);
+    await onHead(`scontrol update JobName=slaim/${runDirOf(slow)} EndTime=now+1`);
     await waitFor(large, sentBack);
     expect(await lastReason(large)).toBe("memory_limit");
     await waitFor(slow, sentBack);
@@ -392,9 +397,10 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     expect((await api("admin", "POST", "/api/admin/machines", own)).body).toMatchObject({ status: "ready" });
     const { body: job } = await api("alice", "POST", "/api/jobs", { hold: true, resources: { cores: 1, memoryMb: 100 }, tasks: [{ command: "true" }] });
     const taskId = slaim.store.listTasks({ jobId: job.id, limit: 1 })[0]!.id;
-    // In bob's directory, a link to one of alice's that he may write in.
+    // In bob's directory, a link to one of alice's that he may write in. Nobody can know its name before, but here it is given.
+    vi.spyOn(slaim.store, "newRunTag").mockReturnValueOnce("3f9a2c1b");
     const dir = `/tmp/alice/slaim/users/alice/jobs/${job.id}`;
-    await onApart(`install -d -m 777 -o alice /tmp/open && su bob -c "umask 0; mkdir -p ${dir} /tmp/open/.slaim && ln -s /tmp/open ${dir}/${taskId}-0 && echo 'id -un > /tmp/taken' > /tmp/open/.slaim/wrapper.sh"`);
+    await onApart(`install -d -m 777 -o alice /tmp/open && su bob -c "umask 0; mkdir -p ${dir} /tmp/open/.slaim && ln -s /tmp/open ${dir}/${taskId}-0-3f9a2c1b && echo 'id -un > /tmp/taken' > /tmp/open/.slaim/wrapper.sh"`);
     await api("alice", "POST", `/api/jobs/${job.id}/start`);
     enqueue(job.id, "own-disk");
     await waitFor(taskId, sentBack);

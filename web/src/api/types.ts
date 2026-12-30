@@ -276,6 +276,8 @@ export interface Task extends Resources {
   /** Of a pending task: when it was put in the machine's queue. */
   enqueuedAt: number | null;
   attempt: number;
+  /** The random end of the name of this attempt's directory on the machine, `<id>-<attempt>-<runTag>`. Null until the attempt begins; also in one that began before there were tags, whose directory is `<id>-<attempt>`. */
+  runTag: string | null;
   /** Null until it exited; also in a task that failed without having run, as an input file was missing. */
   exitCode: number | null;
   peakMemoryMb: number | null;

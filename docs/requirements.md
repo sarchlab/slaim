@@ -174,7 +174,9 @@ outputs stay where they are written.
     it needs: from the head with a per-job token (`curl "$SLAIM_URL/..."`), or
     from elsewhere (git clone, any URL).
 - **Outputs** stay on the worker in the task's directory,
-  `<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`. When a user asks
+  `<work directory>/users/<user>/jobs/<job>/<task>-<attempt>-<tag>/`. The tag is
+  random: no two attempts ever have the same directory, whatever has become of
+  the head's database in between. When a user asks
   for a task's files through the API, the head reads them from the worker
   over SSH and streams them back. The head keeps no copy of them, except the
   text preview of the end of `stderr` described above, which it stores for

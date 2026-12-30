@@ -10,7 +10,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSlaim, type Slaim } from "../../src/app.ts";
 import { parseConfig } from "../../src/config.ts";
-import type { Store } from "../../src/db.ts";
+import { runDir, type Store } from "../../src/db.ts";
 import { SshExecutor } from "../../src/executor/ssh.ts";
 import { INPUTS_EXAMPLE, PULL_EXAMPLE } from "../../src/instructions.ts";
 import { ensureHeadKey } from "../../src/keys.ts";
@@ -432,7 +432,7 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
     expect(pgrep("^sleep 323$")).not.toBe(""); // the other task runs on
     expect((await api("GET", `/api/tasks/${first}/files/stdout`)).body).toBe("begun\n");
 
-    await docker("exec", workers[0]!.container, "sh", "-c", `touch /home/slaim/slaim/users/admin/jobs/${job.id}/${second}-0/go`);
+    await docker("exec", workers[0]!.container, "sh", "-c", `touch /home/slaim/slaim/${runDir(store.getJob(job.id)!, store.getTask(second)!)}/go`);
     expect(await waitFor(second, finished)).toMatchObject({ state: "succeeded", attempt: 0 });
     expect((await api("GET", `/api/tasks/${second}/files/out.txt`)).body).toBe("kept\n");
     expect((await api("GET", `/api/jobs/${job.id}`)).body).toMatchObject({ state: "idle", taskCounts: { succeeded: 1, cancelled: 2 } });

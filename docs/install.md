@@ -177,7 +177,7 @@ the machines' queues, and there is room.
 What is new in a release is on the
 [releases page](https://github.com/sarchlab/slaim/releases). To upgrade, stop the head, copy
 its data directory, build the new release, here `v0.2.0` as an example, and start the head.
-If you want to be sure that you can [go back](#go-back), drain every machine first. On Linux:
+If you may want to [go back](#go-back), it is best to drain every machine first. On Linux:
 
 ```sh
 sudo systemctl stop slaim &&
@@ -223,13 +223,12 @@ refused and left as it is.
 Stop the head, move the data directory aside, put the copy in its place, check out and build
 the earlier release, and start the head. What was submitted since the copy was made is lost.
 
-This is safe only if **Slaim has sent no task to a machine or to Slurm since the copy was
-made**. Otherwise it is not supported yet: the head of the copy does not know those tasks,
-which run all the same, and gives their numbers to new ones, which can then take an old
-task's files and exit code for their own
-([issue 6](https://github.com/sarchlab/slaim/issues/6)).
+The head of the copy does not know the tasks that Slaim has sent to a machine or to Slurm
+since the copy was made. They run on, but nothing watches them any more, and the head may run
+the same tasks again. The two do not get in each other's way, as each has a directory of its
+own, and in Slurm a job of its own.
 
-To be sure of that, [drain](machines.md#drain-a-machine) every machine, Slurm partitions too,
+To avoid this, [drain](machines.md#drain-a-machine) every machine, Slurm partitions too,
 before you stop the head for an upgrade, and undrain them when you are content with the new
 release.
 
@@ -240,8 +239,6 @@ stopped, as the database has some of its data in a second file while it is open.
 copy holds the head's SSH key and the API keys in plain text: keep it as private as the
 directory itself. What the tasks wrote is not in it, as that stays on the machines.
 
-A backup can be put back under the same condition as when you [go back](#go-back): that
-Slaim has sent no task to a machine or to Slurm since. If you begin again with an empty data
-directory, but with machines that an earlier head used, the numbers begin again too: set
-another work directory (Admin > SSH defaults) before you add the machines, and enter no old
-one by hand.
+When you put a backup back, the same holds for what was submitted and started since as when
+you [go back](#go-back). You can also begin again with an empty data directory and add
+machines that an earlier head used: its tasks run on there, and their files stay as they are.
