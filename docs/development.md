@@ -33,7 +33,7 @@ It needs [Node.js](https://nodejs.org/en/download) 24 or newer, git and an SSH
 client, on Linux or macOS:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/sarchlab/slaim && cd slaim
+git clone --branch v0.1.1 https://github.com/sarchlab/slaim && cd slaim
 npm ci
 npm run build
 npm run demo
