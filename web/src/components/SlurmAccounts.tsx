@@ -143,7 +143,7 @@ export function YourAccount({ machine }: { machine: string }) {
       hint={cluster && `Your tasks run here under your own account at ${cluster.address}. It is one account for all partitions of that cluster${others!.length ? `, so also for ${others!.join(", ")}` : ""}.`}
     >
       <QueryError error={slurm.error} updatedAt={slurm.dataUpdatedAt} />
-      {cluster && <AccountHere cluster={cluster} partition={cluster.partitions.find((p) => p.machine === machine)!} publicKey={slurm.data!.publicKey} />}
+      {cluster && <AccountHere key={cluster.address} cluster={cluster} partition={cluster.partitions.find((p) => p.machine === machine)!} publicKey={slurm.data!.publicKey} />}
       {/* A partition that was added just now is not in the list that was read before. */}
       {!cluster && !slurm.error && <Loader size="sm" aria-label="Loading" />}
     </Section>

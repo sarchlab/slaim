@@ -319,3 +319,17 @@ test.each([["a user", false], ["an admin", true]])("on a partition's page %s con
   await userEvent.click(screen.getByRole("button", { name: "Remove" }));
   expect(await screen.findByText(/can no longer start on any partition of this cluster \(cluster, bigmem\)/)).toBeTruthy();
 });
+
+test("what was typed for an account on one cluster is not kept for another that takes the partition's name", async () => {
+  let address = "login:22";
+  serveMachines([partition()], {
+    "GET /api/slurm": () => json({ publicKey: "ssh-ed25519 AAAA slaim:me", clusters: [{ address, username: "ada", account: null, partitions: [{ machine: "cluster", partition: "batch", works: false, error: "Permission denied (publickey).", checkedAt: Date.now() }] }] }),
+  });
+  const { queryClient } = renderApp(page(false, "cluster"), "/machines/cluster");
+  await userEvent.type(await screen.findByLabelText("Slurm account"), "lab-1");
+  address = "elsewhere:22";
+  await queryClient.refetchQueries({ queryKey: ["/api/slurm"] });
+  expect(await screen.findByText(/your own account at elsewhere:22/)).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("Slurm account").value).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>("Username there").value).toBe("ada");
+});
