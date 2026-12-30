@@ -225,8 +225,10 @@ the earlier release, and start the head. What was submitted since the copy was m
 
 The head of the copy does not know the tasks that Slaim has sent to a machine or to Slurm
 since the copy was made. They run on, but nothing watches them any more, and the head may run
-the same tasks again. The two do not get in each other's way, as each has a directory of its
-own, and in Slurm a job of its own.
+the same tasks again. Their files and exit codes are not mixed up, as each run has a directory
+of its own, and in Slurm a job of its own. But the head books nothing for tasks that it does
+not know, so on a machine others may use the same cores, memory and GPUs at the same time. And
+a command that writes somewhere else writes there twice.
 
 To avoid this, [drain](machines.md#drain-a-machine) every machine, Slurm partitions too,
 before you stop the head for an upgrade, and undrain them when you are content with the new
@@ -241,4 +243,5 @@ directory itself. What the tasks wrote is not in it, as that stays on the machin
 
 When you put a backup back, the same holds for what was submitted and started since as when
 you [go back](#go-back). You can also begin again with an empty data directory and add
-machines that an earlier head used: its tasks run on there, and their files stay as they are.
+machines that an earlier head used. The files of its tasks stay there as they are. Tasks of it
+that still run go on, and the new head books nothing for them either.
