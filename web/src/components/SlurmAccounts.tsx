@@ -65,7 +65,8 @@ function AccountForm({ cluster: { address, username, account, partitions } }: { 
             onClick={() =>
               confirmDestructive({
                 title: `Remove your account at ${address}?`,
-                message: `Your tasks can no longer start on any partition of this cluster (${partitions.map((p) => p.machine).join(", ")}), and the output of those that ran there can no longer be fetched here. Your files there stay.`,
+                // Without partitions, as an account outlives those of its cluster, no task can start there anyway.
+                message: `${partitions.length ? `Your tasks can no longer start on any partition of this cluster (${partitions.map((p) => p.machine).join(", ")}), and the` : "The"} output of your tasks that ran there can no longer be fetched here. Your files there stay.`,
                 confirmLabel: "Remove",
                 onConfirm: () => remove.mutate({ force: false }),
               })

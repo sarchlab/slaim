@@ -81,9 +81,17 @@ test("an account can be removed, also while kills are left if the cluster is gon
   });
   renderApp(<SlurmAccounts />);
   await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+  expect(await screen.findByText("Your tasks can no longer start on any partition of this cluster (cluster), and the output of your tasks that ran there can no longer be fetched here. Your files there stay.")).toBeTruthy();
   await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   await userEvent.click(await screen.findByRole("button", { name: "Force remove" }));
   expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
   expect(writes.map((w) => w.path)).toEqual([`DELETE ${PATH}`, `DELETE ${PATH}?force=true`]);
+});
+
+test("an account at a cluster that has no partition here any more can be removed too", async () => {
+  serveMachines([], { "GET /api/slurm": () => json({ ...connected(null), clusters: [{ address: "login:22", username: "ada", account: null, partitions: [] }] }) });
+  renderApp(<SlurmAccounts />);
+  await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+  expect(await screen.findByText("The output of your tasks that ran there can no longer be fetched here. Your files there stay.")).toBeTruthy();
 });

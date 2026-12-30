@@ -49,6 +49,7 @@ The Admin page, for admins only:
 | Tab | Settings |
 | --- | --- |
 | Users | Who may log in, who is an admin. Nobody can remove or demote themselves; another admin can. |
+| Machines | To add a [machine](machines.md) or a [partition of a Slurm cluster](slurm.md); all of them, with how much of each Slaim may use at most. |
 | Scheduler | The dispatcher's hardware safety: the share of each machine's memory that is kept free (0.1), load factor and tolerance. Admins only. |
 | Policy agent | The global note in plain language; the agent's models in the order it tries them, each with its provider, model, base URL, prices and API key or ChatGPT sign-in; maximum steps per run (20) and minutes between routine runs (10). |
 | Monitor | Poll interval (default 10 s) and the one for Slurm clusters (60 s), failed polls before a worker is unreachable and its tasks are requeued (3), minutes between probes of a machine in the `error` state, of partitions and of accounts that do not work (5), minutes a job waits before the agent is told (60). |
