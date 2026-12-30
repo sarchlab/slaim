@@ -21,7 +21,7 @@ for (const [net, prefix] of [
 /** Whether an IP address is not a public one: it is this computer, one in a private network, or nobody's. */
 export const isOwnNetwork = (address: string): boolean => (isIP(address) === 4 ? own4.check(address, "ipv4") : own6.check(address, "ipv6"));
 
-const notPublic = (host: string) => new Error(`${host} has no public address: slaim does not go into its own network for a user`);
+const notPublic = (host: string) => new Error(`${host} has no public address: Slaim does not go into its own network for a user`);
 
 /** Finds the addresses of a name, and fails if one of them is not public: what is checked here is what is connected to. */
 const publicLookup: LookupFunction = (host, options, callback) =>

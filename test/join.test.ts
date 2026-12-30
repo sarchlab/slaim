@@ -116,7 +116,7 @@ describe("a machine that asks to join", () => {
     expect(c.executor.hostKeys.size).toBe(0);
 
     const approved = await answer(c, code, "approve");
-    expect(approved).toMatchObject({ status: 200, body: { state: "joined", outcome: "This machine is registered as m1, and slaim can use it." } });
+    expect(approved).toMatchObject({ status: 200, body: { state: "joined", outcome: "This machine is registered as m1, and Slaim can use it." } });
     expect(await outcome(c, code)).toEqual({ status: 200, text: approved.body.outcome });
     expect(probe.mock.calls).toEqual([[{ host: "gate.lab", port: 2222, user: "runner", workDir: "work" }, HOSTKEY]]);
     expect((await c.api("alice", "GET", "/api/machines")).body).toMatchObject([
@@ -167,9 +167,9 @@ describe("a machine that asks to join", () => {
     const c = testCluster();
     const { text: first } = await ask(c);
     expect((await answer(c, first, "approve")).body).toMatchObject({
-      state: "failed", outcome: "slaim cannot use this machine, so nothing was changed.", reason: expect.stringContaining("cannot reach m1"), registered: false,
+      state: "failed", outcome: "Slaim cannot use this machine, so nothing was changed.", reason: expect.stringContaining("cannot reach m1"), registered: false,
     });
-    expect(await outcome(c, first)).toEqual({ status: 422, text: "slaim cannot use this machine, so nothing was changed." });
+    expect(await outcome(c, first)).toEqual({ status: 422, text: "Slaim cannot use this machine, so nothing was changed." });
     expect((await answer(c, first, "approve")).status).toBe(409); // one approval, one outcome
 
     const worker = c.executor.addWorker("m1", { missingTools: ["curl"] });
@@ -391,10 +391,10 @@ describe("the join script", () => {
     expect((await answer(m.c, code, "approve")).body.state).toBe("joined");
     const { code: exit, out, err } = await joining.done;
     expect([exit, err]).toEqual([0, ""]);
-    expect(out).toContain(`Account '${ACCOUNT}' is ready for slaim.\n`);
+    expect(out).toContain(`Account '${ACCOUNT}' is ready for Slaim.\n`);
     expect(out).toContain("To add this machine as m7 at 100.64.0.7, open this link and log in as an admin:");
     expect(out).toContain(`The machine's SSH host key is ${fingerprint(HOSTKEY)}\n`);
-    expect(out).toMatch(/\nThis machine is registered as m7, and slaim can use it\.\n$/);
+    expect(out).toMatch(/\nThis machine is registered as m7, and Slaim can use it\.\n$/);
     expect(m.c.slaim.store.getMachine("m7")).toMatchObject({ host: "100.64.0.7", port: 22, status: "ready" });
   });
 
@@ -421,7 +421,7 @@ describe("the join script", () => {
     const unusable = await m.run();
     await answer(m.c, await unusable.link(), "approve");
     expect(await unusable.done).toMatchObject({
-      code: 1, err: expect.stringMatching(/^slaim cannot use this machine, so nothing was changed\.\nAn admin can read the reason on the page behind the link\.\nIs the SSH server.* on.*--address HOST\[:PORT\]\nThen run the command again for a new link\.\n$/),
+      code: 1, err: expect.stringMatching(/^Slaim cannot use this machine, so nothing was changed\.\nAn admin can read the reason on the page behind the link\.\nIs the SSH server.* on.*--address HOST\[:PORT\]\nThen run the command again for a new link\.\n$/),
     });
 
     const orphan = await m.run();
@@ -449,7 +449,7 @@ describe("the join script", () => {
     const joining = await m.run();
     const code = await joining.link();
     const approved = await answer(m.c, code, "approve");
-    expect(await outcome(m.c, code)).toEqual({ status: 422, text: "slaim cannot use this machine, so nothing was changed." });
+    expect(await outcome(m.c, code)).toEqual({ status: 422, text: "Slaim cannot use this machine, so nothing was changed." });
     const { code: exit, out, err } = await joining.done;
     for (const leak of ["special", "Permission denied", "exit 255"]) expect(out + err).not.toContain(leak);
     expect(exit).toBe(1);
@@ -484,7 +484,7 @@ describe("the join script", () => {
   it("only prepares the account with --account-only", async () => {
     const m = await newMachine({ os: "Darwin" });
     const prepared = await (await m.run("--account-only")).done;
-    expect(prepared).toMatchObject({ code: 0, err: "", out: expect.stringMatching(/is ready for slaim\.\nReminder: turn on Remote Login[^]*Now register this machine on the slaim admin page\.\n$/) });
+    expect(prepared).toMatchObject({ code: 0, err: "", out: expect.stringMatching(/is ready for Slaim\.\nReminder: turn on Remote Login[^]*Now register this machine on the Slaim admin page\.\n$/) });
     expect(prepared.out).not.toContain("/join/");
   });
 

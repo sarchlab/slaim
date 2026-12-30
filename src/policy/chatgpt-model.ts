@@ -11,9 +11,9 @@ type Content = Generated["content"][number];
 const USAGE_PAGE = "https://chatgpt.com/settings/usage";
 /** What OpenAI refuses with these codes it will refuse again if it is asked again soon. */
 const LEAVE_ALONE = new Map<string, (param: string | null) => string>([
-  ["subscription_sharing_usage_limit_exceeded", () => `The limit of the ChatGPT subscription, or the limit set there for slaim, was reached: ${USAGE_PAGE} shows it.`],
-  ["subscription_sharing_user_not_eligible", () => "OpenAI does not let slaim use the ChatGPT subscription of this account: the subscription, its workspace or a policy does not allow it."],
-  ["subscription_sharing_unsupported_capability", (param) => `With a ChatGPT subscription OpenAI does not support something that slaim asks for${param ? `: it names "${param}"` : ", which may be the model"}.`],
+  ["subscription_sharing_usage_limit_exceeded", () => `The limit of the ChatGPT subscription, or the limit set there for Slaim, was reached: ${USAGE_PAGE} shows it.`],
+  ["subscription_sharing_user_not_eligible", () => "OpenAI does not let Slaim use the ChatGPT subscription of this account: the subscription, its workspace or a policy does not allow it."],
+  ["subscription_sharing_unsupported_capability", (param) => `With a ChatGPT subscription OpenAI does not support something that Slaim asks for${param ? `: it names "${param}"` : ", which may be the model"}.`],
 ]);
 const BROKE_OFF = "OpenAI's answer broke off before its end.";
 

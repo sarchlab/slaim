@@ -190,7 +190,7 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
 
     expect((await api("POST", `${first.path}/approve`)).body).toMatchObject({ state: "joined" });
     const { exit, output } = await first.done;
-    expect([exit, output]).toEqual([0, expect.stringContaining("This machine is registered as w2, and slaim can use it.\n")]);
+    expect([exit, output]).toEqual([0, expect.stringContaining("This machine is registered as w2, and Slaim can use it.\n")]);
     expect(output).toContain(`The machine's SSH host key is ${fingerprint}\n`);
     expect(trusted()).toBe(`* ${hostKey}\n`);
     expect((await api("GET", "/api/machines")).body).toMatchObject([{ name: "w2", host: "127.0.0.1", port: w.port, sshUser: "slaim", status: "ready", error: null, os: "linux" }]);
@@ -224,7 +224,7 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
         expect((await api("DELETE", "/api/admin/machines/early")).status).toBe(200);
       }
       // Twice: it is idempotent.
-      for (let i = 0; i < 2; i++) expect(await runJoin(w.container, accountCommand).done).toMatchObject({ exit: 0, output: expect.stringContaining("is ready for slaim") });
+      for (let i = 0; i < 2; i++) expect(await runJoin(w.container, accountCommand).done).toMatchObject({ exit: 0, output: expect.stringContaining("is ready for Slaim") });
       expect(await docker("exec", w.container, "sh", "-c", "wc -l < /home/slaim/.ssh/authorized_keys")).toBe("1");
 
       const added = await api("POST", "/api/admin/machines", { name: w.name, host: "127.0.0.1", port: w.port, labels: [w.name] });

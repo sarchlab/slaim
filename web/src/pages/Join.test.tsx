@@ -22,12 +22,12 @@ function open(request: () => Response, approve: () => Response = () => json({}, 
 }
 
 test("shows which machine asks, and adds it only when the button is pressed", async () => {
-  const { writes } = open(() => json(asks()), () => json(asks({ state: "joined", outcome: "This machine is registered as m7, and slaim can use it.", registered: true })));
+  const { writes } = open(() => json(asks()), () => json(asks({ state: "joined", outcome: "This machine is registered as m7, and Slaim can use it.", registered: true })));
   expect(await screen.findByText("100.64.0.7:22")).toBeTruthy();
   expect(screen.getByText("SHA256:abc")).toBeTruthy();
   expect(writes).toEqual([]);
   await userEvent.click(screen.getByRole("button", { name: "Add m7" }));
-  expect(await screen.findByText(/registered as m7, and slaim can use it/)).toBeTruthy();
+  expect(await screen.findByText(/registered as m7, and Slaim can use it/)).toBeTruthy();
   expect(screen.getByRole("link", { name: "Go to m7" }).getAttribute("href")).toBe("/machines/m7");
   // The answer counts at once, before the request is read again.
   expect(screen.queryByRole("button", { name: "Add m7" })).toBeNull();
@@ -35,7 +35,7 @@ test("shows which machine asks, and adds it only when the button is pressed", as
 });
 
 test("says why a machine could not be used", async () => {
-  open(() => json(asks()), () => json(asks({ state: "failed", outcome: "slaim cannot use this machine, so nothing was changed.", reason: "Connection refused" })));
+  open(() => json(asks()), () => json(asks({ state: "failed", outcome: "Slaim cannot use this machine, so nothing was changed.", reason: "Connection refused" })));
   await userEvent.click(await screen.findByRole("button", { name: "Add m7" }));
   expect(await screen.findByText(/nothing was changed\. The reason: Connection refused/)).toBeTruthy();
   for (const name of ["Add m7", "Refuse"]) expect(screen.queryByRole("button", { name })).toBeNull();

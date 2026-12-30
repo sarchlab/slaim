@@ -14,10 +14,10 @@ export const INPUTS_EXAMPLE = { inputs: { sim: "bin/sim-{os}-{arch}" }, command:
 export const PULL_EXAMPLE = `curl -fsS -H "Authorization: Bearer $SLAIM_JOB_TOKEN" -o in.txt "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/data/in.txt"`;
 
 export function instructions(url: string): string {
-  return `# slaim
+  return `# Slaim
 
-> slaim is a job scheduler for a small cluster. You submit jobs (lists of
-> shell commands) over a REST API; slaim runs each command as a task on a
+> Slaim is a job scheduler for a small cluster. You submit jobs (lists of
+> shell commands) over a REST API; Slaim runs each command as a task on a
 > worker machine (Linux or macOS) over SSH, or through Slurm on a cluster
 > where your user has an account. This page tells you, an AI agent working for
 > a team member, how to use it.
@@ -77,7 +77,7 @@ A task's command is a shell command line; this job needs no input files:
   of the input. If the job's tasks are alike, give it once for the job; if
   they differ much, give each its own, e.g.
   \`{"command": "./sim --size 10000", "estimateMinutes": 90}\`. Without a
-  basis leave it out rather than guess: slaim then goes by how long the same
+  basis leave it out rather than guess: Slaim then goes by how long the same
   program took before. It is used to decide how much work a machine's queue
   gets, and on a Slurm cluster for how long a task may run there (section 8).
   On other machines a wrong value never kills or limits a task.
@@ -87,9 +87,9 @@ A task's command is a shell command line; this job needs no input files:
   "x86_64" or "arm64", \`labels\` must all be present on the machine
   (see \`GET /api/machines\`). If the tasks need something else of a machine,
   e.g. Python 3.13, and no label there stands for it, say so in the intent.
-- \`intent\` is free text for slaim's policy agent, which decides when and
+- \`intent\` is free text for Slaim's policy agent, which decides when and
   where the job's tasks run: what matters for that, e.g. "urgent, paper
-  deadline Friday", "do not use marin-5 between 8 am and 10 pm" or "not
+  deadline Friday", "do not use epyc-020 between 8 am and 10 pm" or "not
   before Monday". What the job is belongs in \`name\`; there is no need to
   explain its code, which the agent does not review. Write it as your user
   would say it, with the time zone if it is not the cluster's. Leave it out if
@@ -169,7 +169,7 @@ dashboard.
 
 There is no shared file system. To run your own program, upload it (and any
 data) to the head as job inputs, and name in \`inputs\` what each task needs.
-slaim puts these files in the task's directory before its command runs:
+Slaim puts these files in the task's directory before its command runs:
 
 1. Submit the job with \`"hold": true\`, so that no task starts before the
    inputs are there; without it a job whose tasks have \`inputs\` is refused:
@@ -231,7 +231,7 @@ A task that can tell only while it runs which file it needs may fetch it itself:
 
 It may also fetch files from anywhere else (git clone, any URL). Workers
 have only standard tools: sh, curl, tar and the like. The nodes of a Slurm
-cluster may have no access to the internet or to slaim: name in \`inputs\` all
+cluster may have no access to the internet or to Slaim: name in \`inputs\` all
 that a task needs if it may run there.
 
 ## 4. Watch a job
@@ -289,12 +289,12 @@ differs in part: see section 8.
   returns it. A queued or pending task will not run; a running one is killed. The rest
   of the job goes on, and an open job still takes batches. Repeating it does
   no harm, and a finished task stays as it is: read \`state\` in the
-  response. A task that had just exited, but whose result slaim had not read
+  response. A task that had just exited, but whose result Slaim had not read
   yet, is recorded as cancelled too. What a task wrote before it was
   cancelled stays on the worker. A job ends as cancelled if all its tasks
   were cancelled; otherwise the other tasks decide.
 
-Poll at a calm pace (every 30 seconds or slower). slaim does not call you: look
+Poll at a calm pace (every 30 seconds or slower). Slaim does not call you: look
 for messages of its policy agent as section 7 says.
 
 ## 5. Fetch outputs
@@ -312,14 +312,14 @@ This also works while the task is running.
 
 ## 6. Ask for something in plain language
 
-For wishes that are not about one job, e.g. "I need machine marin-3 to
-myself for two days" or "until Friday, do not run my jobs on marin-5 between
+For wishes that are not about one job, e.g. "I need machine epyc-020 to
+myself for two days" or "until Friday, do not run my jobs on epyc-020 between
 8 am and 10 pm", start a session with the policy agent. (What is about one
 unfinished job you can also write in the job's session, section 7.)
 
     curl -X POST ${url}/api/sessions \\
       -H "Authorization: Bearer $SLAIM_TOKEN" -H "Content-Type: application/json" \\
-      -d '{"text": "I need marin-3 exclusively until Friday 18:00 UTC for benchmarking"}'
+      -d '{"text": "I need epyc-020 exclusively until Friday 18:00 UTC for benchmarking"}'
 
 The text is the session's first message. The policy agent reads it and
 decides which tasks go into which machine's queue, in what order, and when;
@@ -379,7 +379,7 @@ and \`awaitingReply\`. \`GET /api/sessions\` lists them, newest first, jobs' one
 \`user=<login>\`, \`kind=standalone\` or \`kind=job\`, \`status=<status>\`, \`awaitingReply=true\`.
 
 \`GET /api/messages\` lists messages, oldest first: \`id\`, \`sessionId\`,
-\`author\` (null for slaim's policy agent), \`token\` (the name
+\`author\` (null for Slaim's policy agent), \`token\` (the name
 of the API token it was sent with, if any), \`text\`, \`question\` and
 \`at\`. Filters: \`session=<id>\`, \`user=<login>\` (all of that user's sessions),
 \`after=<message id>\`.
@@ -421,7 +421,7 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
 ## 8. Slurm clusters
 
 A machine whose \`slurm\` in \`GET /api/machines\` is not null is one partition
-of a Slurm cluster. slaim runs your tasks there with \`sbatch\`, under your
+of a Slurm cluster. Slaim runs your tasks there with \`sbatch\`, under your
 user's own account on that cluster; without one, they run on the other machines
 only. To connect it:
 
@@ -437,7 +437,7 @@ only. To connect it:
     curl -X POST -H "Authorization: Bearer $SLAIM_TOKEN" ${url}/api/slurm/<address>/check
 
 Every answer lists the cluster's \`partitions\`: \`works\` says whether your
-tasks can start on it, and \`error\` why not. slaim logs in with a key that
+tasks can start on it, and \`error\` why not. Slaim logs in with a key that
 belongs to your user alone; the private half stays on the head. It keeps the
 tasks' files in that account, in the \`workDir\` of the machine: relative to the home
 directory, or an absolute path in which \`{user}\` stands for your username there.
@@ -448,14 +448,14 @@ nor changed while your tasks run there (status 409).
 
 What is different there:
 
-- slaim hands a task to Slurm, where it may wait for a free node. It is
-  \`running\` for slaim, with \`waitsInSlurm\` true, until Slurm has started it;
+- Slaim hands a task to Slurm, where it may wait for a free node. It is
+  \`running\` for Slaim, with \`waitsInSlurm\` true, until Slurm has started it;
   a job's \`waitingInSlurm\` counts such tasks. Until then \`slurmReason\` tells
   why it waits, in Slurm's words (e.g. \`Priority\`: others are ahead), and
   \`slurmStartsAt\` when Slurm expects to start it, both if Slurm says so;
   usually it is sooner. \`node\` then names the node.
 - The policy agent may decide how long Slurm is asked to let a task run
-  (\`askMinutes\` of the task). If it does not, slaim asks for three times the
+  (\`askMinutes\` of the task). If it does not, Slaim asks for three times the
   task's \`estimateMinutes\`, or three times as long as the program took before,
   but for an hour at least; for the partition's \`maxMinutes\`, the most there
   is, if nothing is known. The less that is, the sooner Slurm may start the
@@ -466,7 +466,7 @@ What is different there:
 - If the cluster enforces memory, Slurm also ends a task that uses more than is
   booked for it (\`memory_limit\`), also if its command ended with 0, as only
   one of its processes may have been killed. It is queued again and starts over.
-- If slaim could not reach the cluster for some minutes, the reason may be
+- If Slaim could not reach the cluster for some minutes, the reason may be
   lost: such a task is queued again as \`process_gone\`, or has ended with the
   exit code that was left behind, e.g. 137 or 143, or 0 although a process was
   killed.
@@ -505,7 +505,7 @@ What is different there:
   needs attention; \`GET /api/cluster/history?hours=24\`: use every 5 minutes
 - \`GET /api/machines/history?hours=24\`: each machine's use every 5 minutes, for
   one machine with \`&machine=<name>\`. \`at\` are the times; \`machines\` has by
-  name \`usedCores\` and \`scheduledMemoryMb\` (held by slaim's tasks), \`load1\`
+  name \`usedCores\` and \`scheduledMemoryMb\` (held by Slaim's tasks), \`load1\`
   and \`memoryInUseMb\` (measured on the whole machine), each a list in the order
   of the times, with null where there is no value; for a Slurm partition also
   \`partition\`, with \`waitingCores\` (of tasks that wait in Slurm) and
@@ -513,7 +513,7 @@ What is different there:
 - \`GET /api/memory\`: declared and observed memory by job, program and
   declared memory. \`scheduledMb\` is the most that is booked now for one of
   these tasks, null if none runs or is in a machine's queue
-- \`GET /api/sources\`: your user's task sources, i.e. services from which slaim
+- \`GET /api/sources\`: your user's task sources, i.e. services from which Slaim
   fetches work by itself; \`errors\` says which of its calls fail and why.
   ${url}/task-sources.md tells how to write such a service. To add one, use the
   Account page or \`POST /api/sources\` with \`name\`, \`url\` and \`token\`, but only

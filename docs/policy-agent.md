@@ -2,7 +2,7 @@
 
 New tasks wait in a global queue. The policy agent, an LLM, reads what people want in
 their own words (the admins' global note, machines' notes, sessions such as "do not run
-my jobs on marin-5 between 8 am and 10 pm", the intents of jobs) and moves tasks in bulk
+my jobs on epyc-020 between 8 am and 10 pm", the intents of jobs) and moves tasks in bulk
 into the machines' queues, in the order they should start.
 On each machine a deterministic dispatcher starts the tasks of its queue as they fit.
 
@@ -34,7 +34,7 @@ if all fail, it starts again at the top after a pause (see
 
 Every submission costs a run of the model, or a share of one, as a run is given all that
 came since the last. The Policy agent page shows what each run cost, at the prices of the
-time it ran. For `gpt-6.2-sol` at OpenAI slaim knows the list prices; for any other model,
+time it ran. For `gpt-6.2-sol` at OpenAI Slaim knows the list prices; for any other model,
 and for a server at a base URL, enter them with the model, in US dollars per
 million tokens. Without prices no cost is shown. A run on a ChatGPT subscription shows
 what the API would have charged: the subscription is not charged for each run.
@@ -45,7 +45,7 @@ An API key is write-only: the site shows only its last four characters, and
 none of a key shorter than 12 characters. With a change of the provider or
 base URL it must be entered again; to remove it, remove the model. It is
 stored in the database in plain text, so keep the data directory readable by
-the head's account only. slaim does not read `OPENAI_API_KEY` or
+the head's account only. Slaim does not read `OPENAI_API_KEY` or
 `ANTHROPIC_API_KEY` from the environment.
 
 ### A ChatGPT subscription instead of a key
@@ -53,14 +53,14 @@ the head's account only. slaim does not read `OPENAI_API_KEY` or
 With the provider "ChatGPT subscription" the runs are paid from the subscription of the
 person who signs in. They then share its limits with that person's own use of ChatGPT and
 Codex, and OpenAI's terms do not allow making an account available to others: this suits a
-slaim that one person uses. For a team, use an API key. To sign in is to add it,
+Slaim that one person uses. For a team, use an API key. To sign in is to add it,
 and to remove it is to sign out:
 
 1. Press "Add model", choose "ChatGPT subscription" and press "Continue with
-   ChatGPT". ChatGPT opens in a new tab; allow slaim there to use your plan.
+   ChatGPT". ChatGPT opens in a new tab; allow Slaim there to use your plan.
 2. The browser then goes to an address that begins with `http://127.0.0.1:18455/`,
    and shows that it cannot load it. That is expected: OpenAI sends the answer
-   only to the computer the browser runs on, and slaim is on another one. Copy
+   only to the computer the browser runs on, and Slaim is on another one. Copy
    the whole address, paste it on the Admin page and press "Finish signing in".
    There are 15 minutes for that. The subscription is then at the end of the
    list.
@@ -71,24 +71,24 @@ reached the next model in the list takes over. An account that you add twice doe
 not give you more: both share one limit, unless they are in different ChatGPT
 workspaces.
 
-Removing a subscription signs out of its account and of no other: slaim ends the
+Removing a subscription signs out of its account and of no other: Slaim ends the
 session at OpenAI and deletes the tokens, and a run that was using it uses no
 more answers. (Models from an earlier version may share an account, which is
-signed out with the last of them.) slaim remembers the account without a session,
+signed out with the last of them.) Slaim remembers the account without a session,
 and offers it when you add a subscription again.
 
 A model on a subscription has no key and no base URL: its tokens go to OpenAI
 only. The database holds, in plain text like a key, the access token (valid
 for an hour, renewed in time), the refresh token, the account's email and its
 IDs, for each account; the API returns none of the tokens. OpenAI ends a session that was
-not used for 30 days, or when you disconnect slaim in ChatGPT's settings: the
+not used for 30 days, or when you disconnect Slaim in ChatGPT's settings: the
 page and the failed runs then ask to sign in again. Who signed in or out is in
 the audit log.
 
-When the limit of a subscription is reached, or the one set for slaim at
-<https://chatgpt.com/settings/usage>, slaim leaves it alone for 30 minutes. It
+When the limit of a subscription is reached, or the one set for Slaim at
+<https://chatgpt.com/settings/usage>, Slaim leaves it alone for 30 minutes. It
 does the same when OpenAI says that this account's subscription may not be used
-by slaim, or that it does not support what slaim asks for, such as the model;
+by Slaim, or that it does not support what Slaim asks for, such as the model;
 the Admin page and the runs say which it was. Meanwhile the agent passes it over
 and works with its other models; if it has none, the runs fail and are tried
 again later. A successful "Test connection" or a new sign-in ends the pause.
@@ -118,11 +118,11 @@ The agent judges by how long the tasks take:
 by what the submission says (`estimateMinutes`, of a task or as the job's
 default), else by the last run of the same command with the same environment,
 else by the median of the same program's last 20 runs, of any job; only runs
-that succeeded count. slaim adds up the tasks that run on the machine and those in its
+that succeeded count. Slaim adds up the tasks that run on the machine and those in its
 queue, by their share of its cores, memory or GPUs, and shows the agent the
 minutes, and how many tasks nothing is known of. These are rough figures: no task
 is stopped or held back for taking longer, but on a Slurm cluster, where they
-tell how much time slaim asks for if the agent does not decide it (see
+tell how much time Slaim asks for if the agent does not decide it (see
 [The time limit](slurm.md#the-time-limit)).
 
 ### How much memory a task gets
@@ -139,8 +139,9 @@ submission order, optionally a range of indices, with the memory to book for
 each and, on a Slurm cluster, the time to ask for), take them back, move a job's
 tasks to the front or the back of a queue, query the state, a job, a machine or a
 session, write notes and messages, schedule wake-ups (once, or every day or some
-weekdays at a time of day), and cancel a job. It never writes SQL; the tools are
-fast also on a job of 100,000 tasks, and every change is logged with its reason.
+weekdays at a time of day), and cancel a job. It never runs a command on a
+machine, and never writes SQL; the tools are fast also on a job of 100,000 tasks,
+and every change is logged with its reason.
 Each entry of a put in a queue is its own transaction, with its own outcome; a take back
 or a move is one transaction. Free disk is checked when a task is about to start, not when
 it is put in a queue.
@@ -149,7 +150,7 @@ it is put in a queue.
 
 It cancels a job only if a session of the job's owner, a
 message, the global note or the job's own intent calls for it, which it names.
-slaim checks that this exists, that a session is the job owner's own and still
+Slaim checks that this exists, that a session is the job owner's own and still
 counts, that a message was written in a session of the owner's, and that in the
 job's session and in the one it names, no question of the agent's waits for a
 reply and there is no message that the run was not given, e.g. as it came while
@@ -188,7 +189,7 @@ is then marked as waiting for a reply, its user finds it at the top of the
 Policy agent page. Until the reply the agent writes nothing more there, does
 not answer the session, and cancels nothing because of it. The
 run that asked may still do what can be undone, e.g. put tasks in a queue; the
-reply wakes another run. slaim sends no e-mail: one has to look, or have one's agent wait
+reply wakes another run. Slaim sends no e-mail: one has to look, or have one's agent wait
 for messages (`GET /api/messages`).
 
 After 20 messages sent with personal API
@@ -203,7 +204,7 @@ A session can stay in force ("lasting"): the agent then sees it in every run
 until it ends, at a given time or because its user or an admin withdraws it
 on the Policy agent page. The agent itself ends it only for the global note, or for a
 later session of the same user or a message in one of that user's sessions.
-slaim checks these as for [cancelling](#when-it-cancels-a-job), also the session's own
+Slaim checks these as for [cancelling](#when-it-cancels-a-job), also the session's own
 messages (but the global note need not wait for a reply), and that the agent did not
 already have the message when it answered the session.
 
@@ -230,6 +231,10 @@ says otherwise; set `TZ` for the service if that is not the team's. A
 repeating wake-up keeps to the local time across changes of daylight saving
 time: a time that the clocks skip fires when they jump, one that occurs twice
 fires once. After the head was down it fires once, not once per missed time.
+
+An urgency that is tied to a date, such as "paper deadline Friday", ends with it: from then
+on the job waits its turn like any other. If the job may not be finished by then, the agent
+schedules a wake-up for that too.
 
 Times are not exact. When a wake-up is due, tasks already in a machine's
 queue may still start there until the agent has answered, which takes longer

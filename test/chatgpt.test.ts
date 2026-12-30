@@ -147,7 +147,7 @@ describe("signing in with ChatGPT", () => {
     ["no code", (a) => a.replace(/code=[^&]*&/, ""), /not complete/, false],
     ["no issued client ID", (a) => a.replace(/&client_id=[^&]*/, ""), /not complete/, false],
     ["the placeholder in place of a client ID", (a) => a.replace(/client_id=[^&]*/, "client_id=dynamic_agent_client"), /not complete/, false],
-    ["a refusal", (a) => a.replace(/code=[^&]*/, "error=access_denied"), /did not give slaim access/, true],
+    ["a refusal", (a) => a.replace(/code=[^&]*/, "error=access_denied"), /did not give Slaim access/, true],
     ["another error", (a) => a.replace(/code=[^&]*/, "error=server_error&error_description=Oops."), /did not sign you in: Oops. server_error/, true],
   ])("refuses %s without asking OpenAI, and the good address still works unless the sign-in is over", async (_, address, error, over) => {
     const c = cluster();
@@ -202,7 +202,7 @@ describe("signing in with ChatGPT", () => {
   it("without the permission to use the subscription is no use; the next sign-in asks for it again, also after a restart", async () => {
     const c = cluster();
     openai.scope = "openid profile email offline_access resource.invoke";
-    expect(await finish(c, openai.consent(await begin(c)))).toMatchObject({ status: 400, body: { error: expect.stringMatching(/did not allow slaim to use your ChatGPT subscription/) } });
+    expect(await finish(c, openai.consent(await begin(c)))).toMatchObject({ status: 400, body: { error: expect.stringMatching(/did not allow Slaim to use your ChatGPT subscription/) } });
     expect(await view(c)).toMatchObject({ state: "none", email: "ada@example.com" });
     expect(await models(c)).toEqual([]);
     await c.slaim.stop();
@@ -219,7 +219,7 @@ describe("signing in with ChatGPT", () => {
     const c = cluster();
     openai.scope = "openid profile email";
     openai.leftOut = leftOut;
-    expect((await finish(c, openai.consent(await begin(c)))).body.error).toMatch(/did not allow slaim to use your ChatGPT subscription/);
+    expect((await finish(c, openai.consent(await begin(c)))).body.error).toMatch(/did not allow Slaim to use your ChatGPT subscription/);
     const url = await begin(c);
     expect(Object.fromEntries(new URL(url).searchParams)).toMatchObject({ prompt: "consent", client_id: "client-1", login_hint: "ada@example.com" });
 
@@ -242,7 +242,7 @@ describe("signing in with ChatGPT", () => {
     pass(31 * DAY);
     const allowed = openai.scope;
     openai.scope = "openid profile email offline_access resource.invoke";
-    expect((await finish(c, openai.consent(await begin(c, theirs)))).body.error).toMatch(/did not allow slaim to use your ChatGPT subscription/);
+    expect((await finish(c, openai.consent(await begin(c, theirs)))).body.error).toMatch(/did not allow Slaim to use your ChatGPT subscription/);
     // Somebody still has to sign in again.
     expect((await chatgpt(c)).accounts).toMatchObject([{ id: "client-1", state: "none" }, { id: theirs, state: "expired" }]);
     expect(await models(c)).toHaveLength(1);
@@ -1133,8 +1133,8 @@ describe("the limit of the subscription", () => {
 
   const refused = (status: number, code: string, param: unknown) => () => json(status, { error: { code: `subscription_sharing_${code}`, message: "No.", param } });
   const refusals: [what: string, answer: () => Response, reason: RegExp][] = [
-    ["an account that may not use its subscription here", refused(403, "user_not_eligible", null), /^OpenAI does not let slaim use the ChatGPT subscription of this account: .*does not allow it\.$/],
-    ["a request that is not supported", refused(400, "unsupported_capability", "tools[0].type"), /^With a ChatGPT subscription OpenAI does not support something that slaim asks for: it names "tools\[0\]\.type"\.$/],
+    ["an account that may not use its subscription here", refused(403, "user_not_eligible", null), /^OpenAI does not let Slaim use the ChatGPT subscription of this account: .*does not allow it\.$/],
+    ["a request that is not supported", refused(400, "unsupported_capability", "tools[0].type"), /^With a ChatGPT subscription OpenAI does not support something that Slaim asks for: it names "tools\[0\]\.type"\.$/],
     ["a request that is not supported, with more than the name of a field", refused(400, "unsupported_capability", "you sent access-token-2"), /asks for, which may be the model\.$/],
   ];
 

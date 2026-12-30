@@ -226,7 +226,7 @@ export class Sources {
   /** The base address as it is stored. Throws, with the reason, if it can be none. */
   baseUrl(text: string): string {
     const url = this.outside.url(text);
-    if (url.search || url.hash) throw new Error("the address must not have a “?” or “#” in it: slaim adds /claim, /artifacts, /renew and /report to it");
+    if (url.search || url.hash) throw new Error("the address must not have a “?” or “#” in it: Slaim adds /claim, /artifacts, /renew and /report to it");
     return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
   }
 
@@ -321,7 +321,7 @@ export class Sources {
     // The text helps whoever writes the service, but the status counts, also if the text does not come to an end.
     const text = await readAll(answer.body, MAX_ANSWER_BYTES).catch(() => null);
     // Of the address only as much as cannot well have the token in it, encoded.
-    throw new Error(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
+    throw new Error(`it answered ${status}${location ? `, a redirect to ${String(location).split(/[?#]/, 1)[0]}, which Slaim does not follow` : ""}${text?.length ? `: ${shown(source, text.toString(), 300)}` : ""}`);
   }
 
   /** Calls the source for an answer in JSON. It may be as large as what was sent: to a renewal it can name every run again. */
@@ -342,12 +342,12 @@ export class Sources {
 
   private async claimRuns(source: Source, max: number): Promise<z.infer<typeof claimAnswer>> {
     const answer = await this.ask(source, "claim", { max, leaseSeconds: LEASE_SECONDS }, claimAnswer);
-    if (answer.runs.length > max) throw new Error(`it gave ${answer.runs.length} runs, though slaim asked for at most ${max}`);
+    if (answer.runs.length > max) throw new Error(`it gave ${answer.runs.length} runs, though Slaim asked for at most ${max}`);
     return answer;
   }
 
   private renewRuns(source: Pick<Source, "url" | "token">, runs: { id: string; state: string }[]): Promise<{ gone: string[] }> {
-    const answer = z.object({ gone: z.array(z.string()).max(runs.length, `more ids than the ${runs.length} that slaim named`) });
+    const answer = z.object({ gone: z.array(z.string()).max(runs.length, `more ids than the ${runs.length} that Slaim named`) });
     return this.ask(source, "renew", { leaseSeconds: LEASE_SECONDS, runs }, answer);
   }
 
@@ -465,7 +465,7 @@ export class Sources {
       if (e instanceof Refusal) refuse(runs, this.explain(source, e));
       else {
         if (!this.stopping.signal.aborted) console.error(`task source ${source.id}: runs could not be taken:`, e);
-        this.failed(source, "claim", new Error("slaim could not take the runs it was given, through no fault of theirs: an admin finds the reason in its log"));
+        this.failed(source, "claim", new Error("Slaim could not take the runs it was given, through no fault of theirs: an admin finds the reason in its log"));
       }
     } finally {
       for (const r of runs) this.fetching.get(source.id)?.delete(r.id);

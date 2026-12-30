@@ -66,7 +66,7 @@ function Limits({ machine: m, onClose }: { machine: Machine; onClose: () => void
     <Modal opened onClose={onClose} title={`Limits of ${m.name}`}>
       <form onSubmit={(e) => (e.preventDefault(), save.mutate(undefined, { onSuccess: onClose }))}>
         <Stack gap="sm" align="flex-start">
-          <Text size="sm">How much slaim may use of it at most. If you lower a limit, running tasks go on.</Text>
+          <Text size="sm">How much Slaim may use of it at most. If you lower a limit, running tasks go on.</Text>
           <SimpleGrid cols={2} spacing="sm" w="100%">
             <LimitFields slurm={m.slurm !== null} form={form} onChange={(change) => setForm({ ...form, ...change })} />
           </SimpleGrid>
@@ -299,7 +299,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
           {m.error && <Notice tone="bad">{m.error}</Notice>}
           {m.inSlurm?.accounts.working === 0 && (
             <Notice title="It waits for an account that works">
-              slaim uses a Slurm cluster through its users' own accounts, and none works on this partition now. Connect yours on the <Link href="/account">Account page</Link>.
+              Slaim uses a Slurm cluster through its users' own accounts, and none works on this partition now. Connect yours on the <Link href="/account">Account page</Link>.
             </Notice>
           )}
           <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">

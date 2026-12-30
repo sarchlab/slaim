@@ -38,7 +38,7 @@ The data directory holds:
 | `users/<user>/jobs/<job>/inputs/` | The input files uploaded for a job. `<user>` is the GitHub login in lower case. |
 | `staging/` | Uploads in progress, and files being fetched for task sources. |
 
-A newer slaim converts the database of an older one when it starts, and an older slaim
+A newer Slaim converts the database of an older one when it starts, and an older Slaim
 cannot open it after that: see [Upgrade](install.md#upgrade) and
 [Back up](install.md#back-up).
 

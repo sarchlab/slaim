@@ -250,7 +250,7 @@ export class ChatGPTAccount {
     const { rest } = this;
     if (state === "none") return "Nobody is signed in to this ChatGPT account.";
     if (state === "expired") return "The ChatGPT sign-in has ended: an admin must sign in again under Admin > Policy agent.";
-    return rest && `${rest.reason} slaim leaves the subscription alone until ${new Date(rest.until).toISOString()}.`;
+    return rest && `${rest.reason} Slaim leaves the subscription alone until ${new Date(rest.until).toISOString()}.`;
   }
 
   // ---- signing in and out
@@ -426,7 +426,7 @@ export class ChatGPT {
   startSignIn(admin: string, id: string | null): string {
     if (this.finishing) throw new SignInError(BUSY);
     const account = id === null ? null : this.accounts.get(id);
-    if (account === undefined) throw new SignInError("slaim does not know this ChatGPT account any more: look at the page again.");
+    if (account === undefined) throw new SignInError("Slaim does not know this ChatGPT account any more: look at the page again.");
     if (account) this.account(account.id).refuseIfTaken();
     const [state, nonce, verifier] = [random(), random(), random()];
     const url = `${AUTHORIZE_URL}?${new URLSearchParams({
@@ -477,13 +477,13 @@ export class ChatGPT {
     const refused = answer.get("error");
     if (refused) {
       this.attempts.delete(admin);
-      if (refused === "access_denied") throw new SignInError("ChatGPT did not give slaim access. Start again, and allow it there.");
+      if (refused === "access_denied") throw new SignInError("ChatGPT did not give Slaim access. Start again, and allow it there.");
       throw new SignInError(`ChatGPT did not sign you in: ${[answer.get("error_description"), refused].filter(Boolean).join(" ")}`.slice(0, 300));
     }
     const code = answer.get("code");
     const id = answer.get("client_id") ?? attempt.account;
     if (!code || !id || id === REGISTER) throw new SignInError("The address is not complete. Copy all of it.");
-    if (attempt.account && id !== attempt.account) throw new SignInError("OpenAI answered for another registration of slaim. Start again.");
+    if (attempt.account && id !== attempt.account) throw new SignInError("OpenAI answered for another registration of Slaim. Start again.");
     const account = this.account(id);
     // Before the code is used, which would begin a session.
     account.refuseIfTaken();
@@ -514,7 +514,7 @@ export class ChatGPT {
     if (!given.data.scope.split(" ").includes(PLAN_SCOPE)) {
       // The next sign-in is about this account. If its session had ended, somebody still has to sign in: `since` stays.
       this.accounts.save({ id, subject, email, since: before?.since, askAgain: true }, true);
-      throw new SignInError("You are signed in, but did not allow slaim to use your ChatGPT subscription. Start again, and allow it.");
+      throw new SignInError("You are signed in, but did not allow Slaim to use your ChatGPT subscription. Start again, and allow it.");
     }
     // Only now: without that permission OpenAI may leave out some of the tokens.
     const tokens = tokensSchema.safeParse(body);

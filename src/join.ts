@@ -86,7 +86,7 @@ export class JoinRequests {
  */
 export function joinScript(publicUrl: string, sshUser: string, publicKey: string): string {
   return `#!/bin/sh
-# slaim: prepare this machine as a worker and ask the head to let it join.
+# Slaim: prepare this machine as a worker and ask the head to let it join.
 # Arguments: [--name NAME] [--address HOST[:PORT]], or --account-only not to ask.
 set -eu
 head=${sq(publicUrl)}
@@ -136,7 +136,7 @@ fi
 
 if ! id "$account" > /dev/null 2>&1; then
   if [ "$os" = Darwin ]; then
-    sysadminctl -addUser "$account" -fullName "slaim service account" -shell /bin/sh \\
+    sysadminctl -addUser "$account" -fullName "Slaim service account" -shell /bin/sh \\
       -home "/Users/$account" -password "$(head -c 24 /dev/urandom | base64)"
     createhomedir -c -u "$account" > /dev/null
     dscl . -create "/Users/$account" IsHidden 1
@@ -157,7 +157,7 @@ chmod 700 "$home/.ssh"
 chmod 600 "$home/.ssh/authorized_keys"
 chown -R "$account" "$home/.ssh"
 
-echo "Account '$account' is ready for slaim."
+echo "Account '$account' is ready for Slaim."
 if [ "$os" = Darwin ]; then
   # If Remote Login is limited to some users, let the account in.
   dseditgroup -o edit -a "$account" -t user com.apple.access_ssh 2> /dev/null || true
@@ -167,7 +167,7 @@ if [ -n "$account_only" ]; then
     echo "Reminder: turn on $ssh_server"
     echo "and allow the '$account' user."
   fi
-  echo "Now register this machine on the slaim admin page."
+  echo "Now register this machine on the Slaim admin page."
   exit 0
 fi
 

@@ -1,18 +1,18 @@
-# Install slaim
+# Install Slaim
 
-slaim has one **head**, a Node.js process that serves the website and the API and holds
+Slaim has one **head**, a Node.js process that serves the website and the API and holds
 the database, and any number of **machines** that run the tasks. To install it you need:
 
 - a Linux or macOS machine for the head, which can reach the others over SSH. It can be a
   small one: the tasks do not run there;
 - at least one Linux or macOS machine for the tasks, with an SSH server;
 - a private network, e.g. a [Tailscale](https://tailscale.com) tailnet, through which
-  your team reaches the head. slaim does not belong on the open internet;
+  your team reaches the head. Slaim does not belong on the open internet;
 - a GitHub account for each member of the team, to log in with;
 - a model for the [policy agent](policy-agent.md#give-the-agent-a-model), usually by an API
   key of a provider. Without one new tasks stay in the global queue. Its use can cost money.
 
-If you only want to look at slaim first, run [the demo](development.md#the-demo) on your
+If you only want to look at Slaim first, run [the demo](development.md#the-demo) on your
 own computer: it needs only Node.js, git and an SSH client.
 
 ## Node.js 24, git and SSH
@@ -109,7 +109,7 @@ it starts.
 
 ## HTTPS
 
-slaim serves plain HTTP and should listen on 127.0.0.1. Put it on your
+Slaim serves plain HTTP and should listen on 127.0.0.1. Put it on your
 tailnet with HTTPS using [Tailscale Serve](https://tailscale.com/kb/1312/serve), on Linux
 with `sudo`:
 
@@ -120,7 +120,7 @@ tailscale serve --bg 8420
 This makes it reachable at `https://<head>.<tailnet>.ts.net` for devices on
 the tailnet only. Set `publicUrl` in `config.json` to that URL: it appears in
 the instructions and the join command, and tasks that fetch inputs themselves
-use it. A reverse proxy works as well. Do not expose slaim to the internet.
+use it. A reverse proxy works as well. Do not expose Slaim to the internet.
 
 Restart the head after a change of the file: `sudo systemctl restart slaim`, or on macOS
 `sudo launchctl kill SIGTERM system/com.slaim.head`, after which launchd starts it again.
@@ -128,7 +128,7 @@ Restart the head after a change of the file: `sudo systemctl restart slaim`, or 
 ## Log in
 
 Open that URL. Users log in with GitHub through the OAuth Device Flow: the site shows a
-code and the user enters it at github.com/login/device. slaim ships with the
+code and the user enters it at github.com/login/device. Slaim ships with the
 client ID of its own OAuth App, so there is nothing to set up. Only GitHub
 users that an admin has added (Admin > Users) can log in; the first admins are named in
 `config.json`.
@@ -154,17 +154,19 @@ limits, notes. For a cluster that Slurm runs, see [Slurm clusters](slurm.md).
 
 Nothing starts before the [policy agent](policy-agent.md) has put it in a machine's
 queue, so give the agent a model: Admin > Policy agent > Models, "Add model". Choose the
-provider, enter the API key, and press "Test connection". For a slaim that one person uses, a
+provider, enter the API key, and press "Test connection". For a Slaim that one person uses, a
 [ChatGPT subscription](policy-agent.md#a-chatgpt-subscription-instead-of-a-key) will do too.
 Every submission costs a run of that model, or a share of one; the Policy agent page shows
-[what a run cost](policy-agent.md#what-it-costs) if slaim knows the model's prices.
+[what a run cost](policy-agent.md#what-it-costs) if Slaim knows the model's prices.
 
 ## The first job
 
-Create an API token on the Account page and give it to your agent, with the address of the
-instructions that the head serves for agents, and say what you want to run:
+Create an API token on the Account page and give it to your agent in the environment
+variable `SLAIM_TOKEN`. The token has all your rights: keep it out of chats and repositories,
+and revoke it on the Account page when it is no longer needed. Then give your agent the address
+of the instructions that the head serves for agents, and say what you want to run:
 
-> Read `https://<head>/llms.txt`. My slaim token is in `SLAIM_TOKEN`. Submit a job of
+> Read `https://<head>/llms.txt`. My Slaim token is in `SLAIM_TOKEN`. Submit a job of
 > three tasks that each run `uname -a`, and show me what they print.
 
 The job is on the Jobs page at once. Its tasks start once the policy agent has put them in
@@ -207,13 +209,13 @@ If a step between the stop and the start fails, the rest is not run: the head st
 and its data directory is as it was. Try again with another name for the copy, or check out
 and build the release that you had, and start the head. Running tasks go on meanwhile.
 
-After the start, look in the log for `slaim listens on`. A new head that does not get that
+After the start, look in the log for `Slaim listens on`. A new head that does not get that
 far may all the same have converted the database, and even have started tasks: see
 [Go back](#go-back) before you use the copy.
 
-A newer slaim converts the database of any earlier release, back to v0.1.0, when it starts:
-in place, all of it or nothing. So you can skip releases. An older slaim cannot open the
-converted database, which is what the copy is for. A database that slaim cannot convert is
+A newer Slaim converts the database of any earlier release, back to v0.1.0, when it starts:
+in place, all of it or nothing. So you can skip releases. An older Slaim cannot open the
+converted database, which is what the copy is for. A database that Slaim cannot convert is
 refused and left as it is.
 
 ### Go back
@@ -221,7 +223,7 @@ refused and left as it is.
 Stop the head, move the data directory aside, put the copy in its place, check out and build
 the earlier release, and start the head. What was submitted since the copy was made is lost.
 
-This is safe only if **slaim has sent no task to a machine or to Slurm since the copy was
+This is safe only if **Slaim has sent no task to a machine or to Slurm since the copy was
 made**. Otherwise it is not supported yet: the head of the copy does not know those tasks,
 which run all the same, and gives their numbers to new ones, which can then take an old
 task's files and exit code for their own
@@ -239,7 +241,7 @@ copy holds the head's SSH key and the API keys in plain text: keep it as private
 directory itself. What the tasks wrote is not in it, as that stays on the machines.
 
 A backup can be put back under the same condition as when you [go back](#go-back): that
-slaim has sent no task to a machine or to Slurm since. If you begin again with an empty data
+Slaim has sent no task to a machine or to Slurm since. If you begin again with an empty data
 directory, but with machines that an earlier head used, the numbers begin again too: set
 another work directory (Admin > SSH defaults) before you add the machines, and enter no old
 one by hand.

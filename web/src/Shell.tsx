@@ -54,7 +54,7 @@ export function Shell({ me, onLogout, children }: { me: User; onLogout: () => vo
     <UserColors value={colors}>
       <header className="topbar">
         <Burger opened={opened} onClick={toggle} hiddenFrom="md" size="sm" aria-label="Menu" />
-        <Link href="/" className="wordmark">slaim</Link>
+        <Link href="/" className="wordmark">Slaim</Link>
         <Group visibleFrom="md" gap={0}>
           <Nav me={me} className="topnav" />
         </Group>
@@ -75,7 +75,7 @@ export function Shell({ me, onLogout, children }: { me: User; onLogout: () => vo
           </Menu>
         </Group>
       </header>
-      <Drawer opened={opened} onClose={close} size="xs" title="slaim">
+      <Drawer opened={opened} onClose={close} size="xs" title="Slaim">
         <Stack gap="md">
           <GoTo onDone={close} />
           <Nav me={me} className="drawer-nav" onNavigate={close} />

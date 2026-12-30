@@ -185,7 +185,7 @@ test("a partition's tile tells the cores that run or wait in Slurm, all that are
   ]);
   renderApp(<Machines me={user(false)} />, "/machines");
   const known = await tile("cluster");
-  expect(known.textContent).toBe("clusterslaim 12 / 64all 1,004 / 1,280");
+  expect(known.textContent).toBe("clusterSlaim 12 / 64all 1,004 / 1,280");
   expect(known.getAttribute("aria-label")).toBe("cluster, ready: 12 of 64 cores scheduled, 24.0 GB of 10 TB memory scheduled, 1,004 of all 1,280 cores of the partition taken, 3 running tasks (1 waiting in Slurm)");
   expect((await tile("open")).textContent).toMatch(/1,280starts now$/);
   expect((await tile("open")).getAttribute("aria-label")).toMatch(/, a new task of an hour starts now$/);

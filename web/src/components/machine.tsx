@@ -69,7 +69,7 @@ export function expectedStarts(m: Machine): { hour: number; longest: number | nu
 /** What the marks on a partition's two charts are (`chartsOf`). */
 export const PartitionKey = () => (
   <>
-    <CapacityKey line="slaim's cores" area="of these, running" />
+    <CapacityKey line="Slaim's cores" area="of these, running" />
     <span className="muted">second chart: cores taken by everybody, of the whole partition</span>
   </>
 );
@@ -125,9 +125,9 @@ export function chartsOf(m: Machine, history: MachineHistory | undefined, hours:
     charts = [
       {
         // Without "cores", which the legend says: with that, a tile is too narrow for a large partition.
-        caption: `slaim ${share}`,
+        caption: `Slaim ${share}`,
         data: { ...window, scheduled, measured: running, total: m.capacity.cores },
-        label: "slaim's cores, scheduled and running, over time",
+        label: "Slaim's cores, scheduled and running, over time",
         format: amount,
         read: (all, run) => said(all !== null && `${amount(all)} scheduled`, all !== null && run !== null && all > run && `${num(all - run)} of them waiting in Slurm`),
       },

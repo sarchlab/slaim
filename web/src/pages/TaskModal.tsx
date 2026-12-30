@@ -111,7 +111,7 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
       {inputs.length > 0 && (
         <div>
           <Title order={5} mb={4}>Input files</Title>
-          <Text size="xs" c="dimmed" mb={4}>By their names in the task's directory, where slaim puts them: their paths among the job's inputs.</Text>
+          <Text size="xs" c="dimmed" mb={4}>By their names in the task's directory, where Slaim puts them: their paths among the job's inputs.</Text>
           <Code block className="mono mono-block">{inputs.map(([name, path]) => `${name}: ${path}`).join("\n")}</Code>
         </div>
       )}

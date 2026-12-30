@@ -11,7 +11,7 @@ stopped or lost, and why.
 
 ## The task's directory
 
-All that slaim keeps on a machine is in its work directory. That is `slaim` by
+All that Slaim keeps on a machine is in its work directory. That is `slaim` by
 default, in the home of the account that the tasks run under; a partition of a Slurm
 cluster may have it outside of the homes.
 
@@ -34,7 +34,7 @@ through the API; the head keeps only a text preview of the end of an exited
 task's `stderr`, to group failures by their last line: up to the last 500 bytes,
 decoded as UTF-8, or nothing if `stderr` was empty or could not be read.
 
-slaim deletes no outputs, no uploads and nothing of a job's record by itself: that is left to
+Slaim deletes no outputs, no uploads and nothing of a job's record by itself: that is left to
 you for now.
 
 ## Memory
@@ -44,7 +44,7 @@ process group (VmHWM from `/proc` on Linux, RSS from `ps` on macOS). Memory
 limits are not enforced, except by Slurm on clusters set up for it; the measured
 peaks tell the policy agent what to book for similar tasks.
 
-A tenth of each machine's memory is kept free: if a poll finds less, slaim stops one task
+A tenth of each machine's memory is kept free: if a poll finds less, Slaim stops one task
 there, the one started last that uses enough, and puts it back in the global queue,
 where the agent places it anew
 (see [Memory](https://github.com/sarchlab/slaim/blob/main/docs/requirements.md#memory)
@@ -52,7 +52,7 @@ in the specification).
 
 ## GPUs
 
-GPUs are only counted. slaim does not pick GPU indices: every task on a machine sees all
+GPUs are only counted. Slaim does not pick GPU indices: every task on a machine sees all
 its GPUs, and the program decides which it uses.
 
 ## Cancelling

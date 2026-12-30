@@ -1,6 +1,6 @@
 ---
 layout: page
-title: slaim
+title: Slaim
 titleTemplate: Slurm in the AI era
 sidebar: false
 ---
@@ -10,40 +10,80 @@ sidebar: false
 <header class="hero">
 <h1>Slurm in the AI era</h1>
 
-slaim is a cluster job scheduler for teams whose members submit work through AI agents.
-People say in plain words what matters to them, and a policy agent, an LLM, turns that into
-a queue for each machine.
+<p class="lead">Your agents submit the work. Ours decides where it runs.</p>
+
+Slaim is a job scheduler for the machines of a team. People say in plain words what matters
+to them, and a policy agent, an LLM, turns that into a queue for each machine.
 
 <div class="actions">
 
-[Install slaim](./install.md)
+[Install Slaim](./install.md)
 [Try the demo](./development.md#the-demo)
 
 </div>
 </header>
 
 <figure class="screen">
-<img class="on-light" src="/cluster-light.webp" width="2720" height="2034" loading="lazy" alt="slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
-<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2034" loading="lazy" alt="slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-light" src="/cluster-light.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
 <figcaption>The Cluster page of the demo. Its machines and people are made up.</figcaption>
 </figure>
 
-<section class="wishes">
+<section>
+
+## Your agents submit the work
+
+[Generate a token](./install.md#the-first-job) for your agent, and it submits jobs on your behalf.
+
+<div class="exchange">
+<blockquote>
+<p>“Run the cache sweep on the cluster. <mark>I need it for Friday's paper deadline.</mark>”</p>
+<footer>You, to your own agent. The job is made up.</footer>
+</blockquote>
+<ol role="list">
+<li>It reads how Slaim works.<code>GET /llms.txt</code></li>
+<li>It submits 240 tasks that need the simulator, with your wish as the intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
+<li>It uploads the simulator and starts the job.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
+<li>It checks on progress and failures.<code>GET /api/jobs/412/summary</code></li>
+<li>It fetches the results.<code>GET /api/jobs/412/tasks<br>GET /api/tasks/51730/files/result.txt</code></li>
+</ol>
+<blockquote class="reply">
+<p>“237 of 240 runs are done, and the table is in sweep.csv. The other three stopped with ‘size must be a power of two’. Shall I correct the sizes and run them again?”</p>
+<footer>Your agent, to you</footer>
+</blockquote>
+</div>
+
+Slaim can also fetch work from [a service of yours](./task-sources.md).
+
+</section>
+
+<section>
 
 ## Say what you want in your own words
 
-The policy agent reads what people write, and what happened to their tasks, and decides which
-tasks go into which machine's queue, in what order, and with how much memory.
+Any weird requirement or demand? Just say it. The policy agent, an LLM, understands you, or asks.
 
 <div class="wish">
 <blockquote>
-<p>“Do not run my jobs on <span class="name">marin-5</span> between 8&nbsp;am and 10&nbsp;pm.”</p>
+<p>“I need <span class="name">epyc-021</span> to myself for two days, from Tuesday noon to Thursday noon.”</p>
 <footer>A user, in a session with the agent</footer>
+</blockquote>
+<div class="effect">
+<div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n >= 7 && n <= 14 ? 'marked' : 'task'"></i></div>
+<div class="scale" aria-hidden="true"><span v-for="(day, n) in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']" :style="{ left: `${n / 6 * 100}%` }">{{ day }}</span></div>
+<p>For those two days only that user's tasks go into its queue. What others have waiting there moves elsewhere.</p>
+</div>
+</div>
+
+<div class="wish">
+<blockquote>
+<p>“Do not run my jobs on <span class="name">epyc-020</span> between 8&nbsp;am and 10&nbsp;pm.”</p>
+<footer>Another user, in a session of their own</footer>
 </blockquote>
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="h in 24" :class="{ task: h <= 8 || h > 22 }"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">midnight</span><span style="left: 33.33%">8 am</span><span style="left: 91.66%" class="end">10 pm</span></div>
-<p>From about 8 am it keeps that user's tasks out of marin-5's queue: they go to another machine, or wait until one suits. From about 10 pm it uses marin-5 for them again. A task that already runs is left to finish.</p>
+<p>In those hours that user's tasks go elsewhere, or wait.</p>
 </div>
 </div>
 
@@ -55,7 +95,7 @@ tasks go into which machine's queue, in what order, and with how much memory.
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 5 ? 'marked' : 'task'"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">starts first</span><span style="left: 100%" class="end">starts last</span></div>
-<p>It puts the job's tasks at the front of the machines' queues, before a big sweep that was there first.</p>
+<p>The job's tasks move to the front, ahead of a big sweep. After Friday they wait their turn again.</p>
 </div>
 </div>
 
@@ -67,41 +107,30 @@ tasks go into which machine's queue, in what order, and with how much memory.
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="h in 24" class="task" :class="{ low: h <= 6 || h > 18 }"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">midnight</span><span style="left: 25%">6 am</span><span style="left: 75%">6 pm</span></div>
-<p>From about 6 pm it leaves no more in that machine's queue than two cores can take, whoever's tasks they are, and from about 6 am it fills the queue again. Here too, what already runs is left to finish.</p>
+<p>In those hours its queue gets only what two cores can take.</p>
 </div>
 </div>
 
-<div class="wish">
-<blockquote>
-<p>Stopped, as epyc-020 ran short of memory.</p>
-<footer>slaim itself, in the history of a task</footer>
-</blockquote>
-<div class="effect">
-<div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 15 ? 'marked' : n <= 23 ? 'task' : ''"></i></div>
-<div class="scale" aria-hidden="true"><span style="left: 0">0 GB</span><span style="left: 62.5%" class="end">used 58</span><span style="left: 95.8%" class="end">booked 90</span></div>
-<p>The task had been booked at 3 GB. The agent reads what happened to it, books clearly more than the 58 GB that it had used by then, and puts it in the queue of a machine that has the room.</p>
-</div>
-</div>
-
-The agent is a language model and needs a moment to answer, so
-[times are not exact](./policy-agent.md#rules-that-depend-on-the-time): a task that waits in
-a queue can still start after the hour. A bound that must not depend on the agent belongs in
-the machine's [limits](./machines.md#limits): the dispatcher starts a task only when the cores
-and GPUs that it declares, and the memory booked for it, fit within them.
+Tasks that already run are left to finish, so a machine may not be free right at noon. An LLM
+also takes a moment to answer: [times are not exact](./policy-agent.md#rules-that-depend-on-the-time).
 
 </section>
 
 <section class="record">
 <div>
 
-## Every decision is on record
+## It learns from what happened, and says why
 
-Each task has a history: which queue it was put in and why, where it ran, what it used, and
-how it ended. This is the one of the task above, in the demo.
+The policy agent sees how much memory similar tasks used and how they ended, and books accordingly.
 
-Every run of the agent is kept as well: what it was told, each step it took, what it changed,
-and what that cost if slaim knows the model's prices.
-[All users can read it](./policy-agent.md#the-record-of-every-run).
+<div class="effect">
+<div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 15 ? 'marked' : n <= 23 ? 'task' : ''"></i></div>
+<div class="scale" aria-hidden="true"><span style="left: 0">0 GB</span><span style="left: 62.5%" class="end">used 58</span><span style="left: 95.8%" class="end">booked 90</span></div>
+<p>In the demo, a task booked at 3 GB had used 58 when its machine ran short and it was stopped. The agent booked 90 GB for it elsewhere, and it finished.</p>
+</div>
+
+Every decision is on record with its reason, and so is
+[every run of the agent](./policy-agent.md#the-record-of-every-run), for all users to read.
 
 </div>
 <figure class="screen">
@@ -112,58 +141,135 @@ and what that cost if slaim knows the model's prices.
 
 <section>
 
-## How it works
+## All your machines in one place
 
-The policy agent decides, and a plain program does the rest. The agent never runs a command
-on a machine.
+Slaim works over SSH and needs no software of its own on them. A Linux or macOS machine
+[joins with one command](./machines.md#add-a-machine) and an admin's approval, and a
+[Slurm partition](./slurm.md) counts as a machine too.
 
-<ol class="flow">
-<li class="place"><strong>Global queue</strong><div class="cells" aria-hidden="true"><i v-for="n in 30" class="task"></i></div><span>Every new task waits here. Users' agents send them over a REST API, as <code>llms.txt</code> on the server tells them.</span></li>
-<li class="mover"><strong>Policy agent</strong><span>an LLM, fills the queues</span></li>
-<li class="place"><strong>A queue for each machine</strong><div class="queues" aria-hidden="true"><div><i v-for="n in 9" class="task"></i></div><div><i v-for="n in 4" class="task"></i></div><div><i v-for="n in 7" class="task"></i></div></div><span>In the order in which they should start, enough for the next half hour or so.</span></li>
-<li class="mover"><strong>Dispatcher</strong><span>a fixed rule, starts what fits</span></li>
-<li class="place"><strong>Machines</strong><div class="hosts" aria-hidden="true"><b>Linux</b><b>macOS</b><b>Slurm</b></div><span>Over SSH, with nothing to install on them. A partition of a Slurm cluster counts as a machine, where each user has their own account.</span></li>
-</ol>
+<figure class="fleet">
+<ul role="list">
+<li><i style="--columns: 1" aria-hidden="true"></i><strong>A Mac mini</strong>8 cores, macOS</li>
+<li><i style="--columns: 4" aria-hidden="true"></i><strong>A workstation</strong>32 cores, Linux</li>
+<li><i style="--columns: 16" aria-hidden="true"></i><strong>A server</strong>128 cores, Linux</li>
+<li><i aria-hidden="true"></i><strong>A Slurm partition</strong>512 cores</li>
+</ul>
+<figcaption>Each square is a core. These are examples.</figcaption>
+</figure>
 
 </section>
 
-<section class="terms">
+<section class="versus">
+
+## Slaim and Slurm
+
+Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves out GPUs.
+
+<table>
+<thead><tr><th scope="col">Slaim</th><th scope="col">Slurm</th></tr></thead>
+<tbody>
+<tr><th colspan="2" scope="rowgroup">What you write</th></tr>
+<tr>
+<td><div class="slip">“Urgent, paper deadline Friday.”</div><p>The intent of a job, in your words</p></td>
+<td><div class="sheet">#!/bin/sh<br>#SBATCH --qos=high<br>#SBATCH --time=240<br>#SBATCH --mem=8G<br>./sim --size 64</div><p>A <a href="https://slurm.schedmd.com/sbatch.html">batch script</a> with options</p></td>
+</tr>
+</tbody>
+<tbody>
+<tr><th colspan="2" scope="rowgroup">What goes first</th></tr>
+<tr>
+<td><div class="strip" aria-hidden="true"><i v-for="n in 12" :class="n <= 3 ? 'marked' : 'task'"></i></div><div class="scale"><span>until Friday</span></div><div class="strip" aria-hidden="true"><i v-for="n in 12" :class="n >= 6 && n <= 8 ? 'marked' : 'task'"></i></div><div class="scale"><span>after Friday</span></div><p>What an LLM moves to the front, for as long as it is urgent</p></td>
+<td><div class="sum"><span>age</span><span>fair share</span><span>partition</span></div><p>Factors, added up by <a href="https://slurm.schedmd.com/priority_multifactor.html">weights</a> that admins set</p></td>
+</tr>
+</tbody>
+<tbody>
+<tr><th colspan="2" scope="rowgroup">How it explains itself</th></tr>
+<tr>
+<td><div class="said">“Moved to the front: the paper is due on Friday.”</div><p>The agent's reason, on record</p></td>
+<td><div class="said"><code>(Priority)</code></div><p>A <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, in <code>squeue</code></p></td>
+</tr>
+</tbody>
+<tbody>
+<tr><th colspan="2" scope="rowgroup">What a machine needs</th></tr>
+<tr>
+<td><div class="box"><b>SSH server</b></div><p>No software of Slaim's</p></td>
+<td><div class="box"><b>slurmd</b><b>shared key</b></div><p>Slurm's <a href="https://slurm.schedmd.com/quickstart_admin.html">daemon</a>, and a key that all nodes have</p></td>
+</tr>
+</tbody>
+</table>
+
+<p class="note">Slurm as <a href="https://slurm.schedmd.com/documentation.html">its documentation</a> describes version 26.11.</p>
+
+<div class="columns choice">
 <div>
 
-## What it takes
+<div class="users" aria-hidden="true"><i v-for="n in 24" :class="`user-${[1, 2, 1, 3, 2, 3, 1, 2, 3, 1, 3, 2, 3, 1, 2, 2, 1, 3, 2, 3, 1, 3, 2, 1][n - 1]}`"></i></div>
 
-- One machine for the head: a Node.js process with a SQLite database.
-  [Install](./install.md) has the steps.
-- Linux or macOS machines with an SSH server, a shell and common tools. Each joins
-  [with one command](./machines.md#add-a-machine), and an admin approves it.
-- A private network, such as a Tailscale tailnet, and a GitHub account for each user.
-- A model for the policy agent, usually by an API key of a provider. Its use
-  [can cost money](./policy-agent.md#what-it-costs), and without it new tasks stay in the
-  global queue.
+### Choose Slaim if you want
+
+**Ease of use** Say it in a sentence, or let your agent do it.
+
+**Smooth collaboration** Everybody's wishes in one place, and a reason for each decision.
+
+**Less tuning** A rough guess at the memory will do: the agent learns from earlier tasks.
 
 </div>
 <div>
 
-## What it does not do
+<div class="users apart" aria-hidden="true"><b v-for="n in 3"><i v-for="m in 8"></i></b></div>
 
-- Keep users apart: each can run any program and
-  [read everybody's files](./policy-agent.md#what-it-does-not-do). It is for teams that trust
-  each other.
-- Run one task on several nodes.
-- [Assign GPUs](./how-tasks-run.md#gpus). It only counts them, and uses none on Slurm.
-- [Enforce memory limits](./how-tasks-run.md#memory), unless Slurm does.
-- [Delete old jobs](./how-tasks-run.md#outputs): records, uploads and outputs stay.
+### Choose Slurm if you want
 
-Support for [Slurm clusters](./slurm.md) is new. Where users must be kept apart, or a task
-needs several nodes, Slurm itself is the better choice.
+**Certainty** Fixed rules decide, and memory limits are [enforced](https://slurm.schedmd.com/cgroups.html).
+
+**Absolute control** Users are kept apart, and jobs get [GPUs of their own](https://slurm.schedmd.com/gres.html).
+
+Slurm's admins have to set that up. Slaim [keeps no users apart](./policy-agent.md#what-it-does-not-do),
+[enforces no memory limits](./how-tasks-run.md#memory) itself and [only counts GPUs](./how-tasks-run.md#gpus).
+A program that spans machines, as with MPI, needs Slurm.
 
 </div>
+</div>
+
+</section>
+
+<section>
+
+## Get started
+
+<div class="columns">
+<div>
+
+### What it takes
+
+- One machine for the head, with Node.js.
+- Linux or macOS machines with an SSH server and common tools.
+- A private network, and a GitHub account for each user.
+- A model for the policy agent. It [can cost money](./policy-agent.md#what-it-costs), and without
+  one new tasks wait.
+- Disk space: Slaim [deletes no old jobs](./how-tasks-run.md#outputs).
+
+</div>
+<div>
+
+### Install it, or look first
+
+The demo is a made-up cluster of 200 machines on your own computer, and needs no API key.
+
+<div class="actions">
+
+[Install Slaim](./install.md)
+[Try the demo](./development.md#the-demo)
+
+</div>
+</div>
+</div>
+
 </section>
 
 <footer class="lab">
 <a href="https://huscarl.studio"><img class="on-light" src="../web/src/assets/huscarl_lockup_light.svg" width="2250" height="445" loading="lazy" alt="HUSCARL"><img class="on-dark" src="../web/src/assets/huscarl_lockup_dark.svg" width="2250" height="445" loading="lazy" alt="HUSCARL"></a>
 
-slaim is developed at the Human-Centered System & Computer Architecture Lab at William & Mary.
+Slaim is developed at the Human-Centered System & Computer Architecture Lab at William & Mary.
 It is open source, under the [MIT license](https://github.com/sarchlab/slaim/blob/main/LICENSE).
 
 </footer>

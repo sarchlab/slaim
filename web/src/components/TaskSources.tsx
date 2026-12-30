@@ -20,7 +20,7 @@ function SourceForm({ saved, onClose }: { saved?: TaskSource; onClose: () => voi
       const { name, url, token } = form;
       return saved ? api<TaskSource>("PUT", `${SOURCES}/${saved.id}`, { name, token: token || undefined }) : api<TaskSource>("POST", SOURCES, { name, url, token });
     },
-    success: (source) => (saved ? `“${source.name}” saved` : `slaim now fetches work from “${source.name}”`),
+    success: (source) => (saved ? `“${source.name}” saved` : `Slaim now fetches work from “${source.name}”`),
     invalidates: CHANGED,
     onError: () => true, // shown below, next to what was not saved
   });
@@ -36,7 +36,7 @@ function SourceForm({ saved, onClose }: { saved?: TaskSource; onClose: () => voi
             />
           )}
           <PasswordInput
-            label="Token" placeholder={saved ? "leave empty to keep the current one" : "what the service knows slaim by"} value={form.token} autoComplete="off"
+            label="Token" placeholder={saved ? "leave empty to keep the current one" : "what the service knows Slaim by"} value={form.token} autoComplete="off"
             onChange={(e) => setForm({ ...form, token: e.currentTarget.value })}
           />
         </SimpleGrid>
@@ -58,12 +58,12 @@ function Source({ source }: { source: TaskSource }) {
     run: () => api<TaskSource>("POST", `${path}/check`),
     // It is asked for a renewal; what else had failed is not known to be mended before it is tried again, which slaim now does.
     success: ({ errors }) =>
-      errors.renew ? `“${name}” does not work: see why below` : Object.keys(errors).length > 0 ? `“${name}” answers: slaim now tries again what had failed` : `“${name}” answers as it should`,
+      errors.renew ? `“${name}” does not work: see why below` : Object.keys(errors).length > 0 ? `“${name}” answers: Slaim now tries again what had failed` : `“${name}” answers as it should`,
     invalidates: CHANGED,
   });
   const pause = useAction({
     run: () => api<TaskSource>("PUT", path, { paused: !paused }),
-    success: (now) => (now.paused ? `Nothing new is fetched from “${name}”` : `slaim fetches work from “${name}” again`),
+    success: (now) => (now.paused ? `Nothing new is fetched from “${name}”` : `Slaim fetches work from “${name}” again`),
     invalidates: CHANGED,
   });
   const remove = useAction({ run: () => api("DELETE", path), success: `“${name}” removed`, invalidates: CHANGED });
@@ -100,7 +100,7 @@ function Source({ source }: { source: TaskSource }) {
             onClick={() =>
               confirmDestructive({
                 title: `Remove “${name}”?`,
-                message: "What slaim has from it and has not finished is cancelled, and what has ended and is not reported yet is never reported. The service is not told: slaim does not talk to it again, so it finds out when it hears no more of those runs. If it is to get the results, pause it first, and remove it once no run waits, runs or is still to be reported.",
+                message: "What Slaim has from it and has not finished is cancelled, and what has ended and is not reported yet is never reported. The service is not told: Slaim does not talk to it again, so it finds out when it hears no more of those runs. If it is to get the results, pause it first, and remove it once no run waits, runs or is still to be reported.",
                 confirmLabel: "Remove",
                 onConfirm: () => remove.mutate(),
               })
@@ -118,7 +118,7 @@ export function TaskSources() {
   const sources = useApiQuery<TaskSource[]>(SOURCES);
   const [adding, setAdding] = useState(false);
   return (
-    <Section title="Task sources" hint="Services from which slaim fetches work by itself, as much as its machines can use. What they give runs as your tasks.">
+    <Section title="Task sources" hint="Services from which Slaim fetches work by itself, as much as its machines can use. What they give runs as your tasks.">
       <QueryError error={sources.error} updatedAt={sources.dataUpdatedAt} />
       {sources.data && sources.data.length > 0 && <div className="rule-list">{sources.data.map((s) => <Source key={s.id} source={s} />)}</div>}
       {adding ? (

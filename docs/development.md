@@ -16,7 +16,7 @@ npm start -- data         # http://127.0.0.1:8420, log in as "me"
 ```
 
 The argument is the [data directory](configuration.md#the-data-directory) (default: the
-current directory). It holds `config.json`, and slaim keeps everything else it stores
+current directory). It holds `config.json`, and Slaim keeps everything else it stores
 there too.
 
 `devMode` skips GitHub: anyone who can reach the server can log in as any
@@ -77,7 +77,7 @@ npm ci
 npm run dev               # or: npm run build
 ```
 
-`docs/requirements.md` is the specification of slaim. It is not on the site.
+`docs/requirements.md` is the specification of Slaim. It is not on the site.
 
 ## Source layout
 
@@ -90,7 +90,7 @@ npm run dev               # or: npm run build
 | `src/monitor.ts` | Polls workers, each on its own: finished and lost tasks, memory peaks, load. |
 | `src/partitions.ts` | The same for partitions of Slurm clusters, under each user's account; and whether these accounts work. |
 | `src/taskpolls.ts` | What both do with an answer: asks about tasks and records what became of them. |
-| `src/accounts.ts`, `src/keys.ts` | Under which account and with which SSH key slaim reaches a machine for a user. |
+| `src/accounts.ts`, `src/keys.ts` | Under which account and with which SSH key Slaim reaches a machine for a user. |
 | `src/executor/` | What the head does on workers: `SshExecutor`, the sh scripts it runs, those for Slurm (`slurm.ts`), `FakeExecutor`. |
 | `src/join.ts` | The join command's script, and the machines that ask to join. |
 | `src/policy/` | Events, when they start a run, batches and retries; the agent and its tools; how much work each machine has. |

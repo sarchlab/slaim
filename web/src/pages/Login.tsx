@@ -76,7 +76,7 @@ export function Login({ info }: { info: Info }) {
         <Paper withBorder p="xl">
           <Stack gap="md">
             <div>
-              <Title order={1}>slaim</Title>
+              <Title order={1}>Slaim</Title>
               <Text c="dimmed">Slurm in the AI era</Text>
             </div>
 

@@ -108,7 +108,7 @@ test("what happened to the task is told in plain words, with the memory and the 
   expect(enqueued!.textContent).toContain("2.0 GB booked");
   expect(enqueued!.textContent).toContain("similar tasks used 1.5 GB");
   expect(within(enqueued!).getByRole("link", { name: "run #12" }).getAttribute("href")).toBe("/agent/runs/12");
-  expect(started!.textContent).toContain("8.0 GB free on the machine when last measured, 2 other tasks of slaim's there");
+  expect(started!.textContent).toContain("8.0 GB free on the machine when last measured, 2 other tasks of Slaim's there");
   expect(stopped!.textContent).toContain("Stopped, as marin-1 ran short of memory; back in the global queue");
   expect(stopped!.textContent).toContain("used 3.0 GB at that moment, used 3.5 GB at most, 2.0 GB booked, 512 MB free on the machine when last measured");
   expect(stopped!.textContent).not.toContain("other task");
@@ -160,7 +160,7 @@ test("a task from before its history was kept says so", async () => {
 
 test("a task without any history says so", async () => {
   withHistory([]);
-  expect(await screen.findByText(/it is from before slaim kept this/)).toBeTruthy();
+  expect(await screen.findByText(/it is from before Slaim kept this/)).toBeTruthy();
 });
 
 test("a task on a Slurm cluster says that it waits there, then on which node it runs, and why Slurm ended it", async () => {

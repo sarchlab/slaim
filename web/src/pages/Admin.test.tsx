@@ -227,7 +227,7 @@ test("removing a model says what follows, above all if it is the last one", asyn
   const writes = await agentPage([OPENAI, PLAN], [ADA]);
   await click("Remove model 1");
   let dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/The policy agent goes on with the other models\. slaim forgets the API key \(\*\*\*\*abcd\)/)).toBeTruthy();
+  expect(dialog.getByText(/The policy agent goes on with the other models\. Slaim forgets the API key \(\*\*\*\*abcd\)/)).toBeTruthy();
   await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(listed()).toEqual(["1. ChatGPT subscription · gpt-6.2-sol"]));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -411,7 +411,7 @@ test("another ChatGPT subscription is added like the first one, with a sign-in o
   // To remove one is to sign out of that one.
   await click("Remove model 1");
   const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText("The policy agent goes on with the other models. slaim signs out of ChatGPT (ada@example.com).")).toBeTruthy();
+  expect(dialog.getByText("The policy agent goes on with the other models. Slaim signs out of ChatGPT (ada@example.com).")).toBeTruthy();
   await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(listed()).toHaveLength(1));
   expect(entries()[0]!.getByText("bob@example.com")).toBeTruthy();
@@ -446,7 +446,7 @@ test("of two models on the subscription of one account, the first can go without
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await click("Remove model 1");
   dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/slaim signs out of ChatGPT \(ada@example.com\)\.$/)).toBeTruthy();
+  expect(dialog.getByText(/Slaim signs out of ChatGPT \(ada@example.com\)\.$/)).toBeTruthy();
 });
 
 test("a sign-in that cannot begin closes the tab it opened", async () => {
@@ -472,16 +472,16 @@ test("no edit changes a model to a ChatGPT subscription or from it", async () =>
 });
 
 test("the subscription shows its account and use, and to remove it is to sign out", async () => {
-  const writes = await agentPage([PLAN], [{ ...ADA, restsUntil: Date.now() + 60_000, restReason: "OpenAI does not let slaim use this subscription." }], (settings) => ({
+  const writes = await agentPage([PLAN], [{ ...ADA, restsUntil: Date.now() + 60_000, restReason: "OpenAI does not let Slaim use this subscription." }], (settings) => ({
     [`DELETE ${MODELS}/3`]: () => ((settings.agentModels = []), json({ ...settings, revoked: false })),
   }));
   expect(screen.getByText("ada@example.com")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Manage usage" }).getAttribute("href")).toBe("https://chatgpt.com/settings/usage");
-  expect(screen.getByText(/OpenAI does not let slaim use this subscription\. slaim leaves it alone until/)).toBeTruthy();
+  expect(screen.getByText(/OpenAI does not let Slaim use this subscription\. Slaim leaves it alone until/)).toBeTruthy();
 
   await click("Remove model 1");
   const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.getByText(/The policy agent stops: .* slaim signs out of ChatGPT \(ada@example.com\)\.$/)).toBeTruthy();
+  expect(dialog.getByText(/The policy agent stops: .* Slaim signs out of ChatGPT \(ada@example.com\)\.$/)).toBeTruthy();
   await userEvent.click(dialog.getByRole("button", { name: "Remove" }));
   expect(await screen.findByText("OpenAI could not be told")).toBeTruthy();
   expect(screen.getByText(/The agent is off: it has no model/)).toBeTruthy();

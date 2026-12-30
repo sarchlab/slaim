@@ -19,9 +19,9 @@ describe("config", () => {
     for (const key of ["ssh", "monitor", "agent"]) {
       expect(() => parseConfig({ [key]: {} })).toThrow(new RegExp(`"${key}" is no longer supported: it is set in the Admin console now`));
     }
-    expect(() => parseConfig({ dataDir: "/var/lib/slaim" })).toThrow(/"dataDir" is no longer supported: the data directory is the directory slaim is started with/);
+    expect(() => parseConfig({ dataDir: "/var/lib/slaim" })).toThrow(/"dataDir" is no longer supported: the data directory is the directory Slaim is started with/);
     expect(() => parseConfig({ retentionDays: 365 })).toThrow(/"retentionDays" is no longer supported/);
-    expect(() => parseConfig({ auth: { githubClientId: "Iv1.custom" } })).toThrow(/"auth.githubClientId" is no longer supported: slaim always uses its built-in/);
+    expect(() => parseConfig({ auth: { githubClientId: "Iv1.custom" } })).toThrow(/"auth.githubClientId" is no longer supported: Slaim always uses its built-in/);
     // All of them are named at once.
     expect(() => parseConfig({ ssh: {}, agent: {} })).toThrow(/"ssh"[^]*"agent"/);
   });

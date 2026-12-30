@@ -16,7 +16,7 @@ const slugify = (heading: string) =>
   heading.trim().toLowerCase().replace(/[^\p{Letter}\p{Mark}\p{Number}\p{Connector_Punctuation}\- ]/gu, "").replaceAll(" ", "-");
 
 export default defineConfig({
-  title: "slaim",
+  title: "Slaim",
   description: "Slurm in the AI era: a lightweight cluster job scheduler for teams whose members submit work through AI agents.",
   lang: "en",
   base: "/slaim/",
@@ -37,7 +37,7 @@ export default defineConfig({
       { text: "Documentation", link: "/install", activeMatch: "^/(?!index)" },
     ],
     sidebar: [
-      { text: "Install slaim", link: "/install" },
+      { text: "Install Slaim", link: "/install" },
       {
         text: "Use and administer",
         items: [
@@ -50,7 +50,7 @@ export default defineConfig({
         ],
       },
       {
-        text: "Work on slaim",
+        text: "Work on Slaim",
         items: [
           { text: "Development", link: "/development" },
           { text: "Requirements (on GitHub)", link: "https://github.com/sarchlab/slaim/blob/main/docs/requirements.md" },

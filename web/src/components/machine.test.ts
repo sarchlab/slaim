@@ -42,7 +42,7 @@ test("a partition's cores are told by whether they run or wait in Slurm, and all
     const { cores, other: all } = over(partition(), history); // 12 of 64 cores, 4 of them waiting; 276 of 1280 free
     expect(cores.data).toMatchObject({ scheduled: [6, 8, 12], measured: [0, 6, 8], total: 64 });
     expect(all.data).toMatchObject({ scheduled: [null, null, null], measured: [null, 980, 1004], total: 1280 });
-    expect([cores.caption, all.caption]).toEqual(["slaim 12 / 64", "all 1,004 / 1,280"]);
+    expect([cores.caption, all.caption]).toEqual(["Slaim 12 / 64", "all 1,004 / 1,280"]);
     expect([cores.read(12, 8), cores.read(8, 8), cores.read(1, 0)]).toEqual(["12 cores scheduled, 4 of them waiting in Slurm", "8 cores scheduled", "1 core scheduled, 1 of them waiting in Slurm"]);
     expect([all.read(null, 1004), all.read(null, null)]).toEqual(["1,004 of 1,280 cores taken", "not known what was taken"]);
     // Out of reach, nothing is known of what is taken there, nor if Slurm does not say.

@@ -63,7 +63,7 @@ describe("adding a partition of a Slurm cluster", () => {
       expect(body.error).toMatch(why);
     };
     await refused({ sshUser: "slaim" }, /each user connects an account of their own/);
-    await refused({ capCores: undefined }, /how many cores slaim may take there/);
+    await refused({ capCores: undefined }, /how many cores Slaim may take there/);
     await refused({ capCores: 1.5 }, /whole cores only/);
     await refused({ capGpus: 1 }, /does not use the GPUs/);
     await refused({ slurm: { partition: "a b" } }, /not a partition's name/);
@@ -92,7 +92,7 @@ describe("adding a partition of a Slurm cluster", () => {
     expect((await added("p1", "gate")).slurm.jumpHost).toEqual({ user: "slaim", host: "gate", port: null });
     expect((await added("p2", "slaim@gate")).name).toBe("p2");
     for (const other of [undefined, "me@gate", "gate:2222", "gate2"]) {
-      expect((await added("p3", other)).error).toBe("for p1, slaim reaches login:22 through slaim@gate:22: it must be the same for all partitions at one address");
+      expect((await added("p3", other)).error).toBe("for p1, Slaim reaches login:22 through slaim@gate:22: it must be the same for all partitions at one address");
     }
     // Another port is another address.
     expect((await added("p4", "me.too@[fe80::1]:2222", { port: 2222 })).slurm.jumpHost).toEqual({ user: "me.too", host: "fe80::1", port: 2222 });
@@ -317,7 +317,7 @@ describe("a user's own account on a cluster", () => {
     await c.api("alice", "POST", "/api/jobs/2/cancel");
     await c.tick();
     expect((await remove()).error).toBe(
-      "cancelled or lost tasks of alice may still be running: 1 at login:22, 2 at second:22. slaim cancels them when it next gets there. Wait, or use ?force=true if all that is named here is gone for good.",
+      "cancelled or lost tasks of alice may still be running: 1 at login:22, 2 at second:22. Slaim cancels them when it next gets there. Wait, or use ?force=true if all that is named here is gone for good.",
     );
     expect(await remove("?force=true")).toEqual({ ok: true });
   });

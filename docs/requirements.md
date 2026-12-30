@@ -1,6 +1,6 @@
-# slaim requirements
+# Slaim requirements
 
-slaim is a lightweight cluster job scheduler for teams whose members mostly
+Slaim is a lightweight cluster job scheduler for teams whose members mostly
 submit work through AI agents. It schedules programs onto a set of bare-metal
 machines over SSH, and uses an LLM policy agent to turn what people say in
 natural language ("this is urgent", "I need machine X exclusively for two days")
@@ -11,9 +11,9 @@ Items under **Deferred** are agreed to be left out of the first version.
 ## Users and roles
 
 - **Users** are members of a team. They submit and query work through their
-  own agents, which call slaim's REST API. They and slaim's policy agent can
+  own agents, which call Slaim's REST API. They and Slaim's policy agent can
   write to each other in sessions, one per job and one for anything else a user
-  starts; slaim sends nothing by itself:
+  starts; Slaim sends nothing by itself:
   users and their agents look at the API and the website.
 - **Admins** (one or more) manage the cluster and write scheduling policy in
   natural language, in the global note, in machines' notes or in sessions, e.g. "use the x86 machines before the arm64 ones" or
@@ -21,7 +21,7 @@ Items under **Deferred** are agreed to be left out of the first version.
 - Identity is GitHub login through the **OAuth Device Flow** (as in
   `gh auth login`): the website shows a code, the user enters it at
   github.com/login/device. Device Flow needs only a public client ID, no
-  secret and no callback URL, so slaim ships a built-in client ID and a
+  secret and no callback URL, so Slaim ships a built-in client ID and a
   deployment needs no GitHub setup. The client ID is part of the package and
   cannot be configured.
 - After logging in, a user creates personal API tokens; their agent uses a
@@ -35,8 +35,8 @@ Items under **Deferred** are agreed to be left out of the first version.
 
 ## Deployment model
 
-- One **head node** runs the slaim server. Any machine can be the head; the
-  operator chooses. slaim is open source and must not assume a particular
+- One **head node** runs the Slaim server. Any machine can be the head; the
+  operator chooses. Slaim is open source and must not assume a particular
   machine or OS for the head.
 - **Workers** are reached from the head over SSH, on a LAN or a Tailscale
   network. Workers run bare metal and need **nothing installed** beyond SSH,
@@ -61,13 +61,13 @@ Items under **Deferred** are agreed to be left out of the first version.
 - The server is **one Node.js process**: REST API, static website, scheduler
   and policy agent. It runs as a system service (systemd unit on Linux,
   launchd on macOS) and restarts automatically.
-- slaim serves plain HTTP. HTTPS and access control at the network level come
+- Slaim serves plain HTTP. HTTPS and access control at the network level come
   from `tailscale serve` (or a reverse proxy), so only the private network
   can reach it for now.
 - State lives in SQLite on the head. Tasks run detached on workers, so a head
   restart does not kill them; on start-up the head reconciles state from the
   pid and exit-code files on workers.
-- A newer slaim converts the database of any release since the first, v0.1.0, when
+- A newer Slaim converts the database of any release since the first, v0.1.0, when
   it starts: in place, all of it or nothing. An older one refuses it after that.
 
 ## Jobs and tasks
@@ -100,7 +100,7 @@ Items under **Deferred** are agreed to be left out of the first version.
   queue holds, and tells how much time Slurm is asked for on its clusters.
   Elsewhere it never limits, stops or delays a task.
 - A job may have constraints (OS, arch, labels), which hold for all its tasks.
-- GPUs are only counted. slaim does not pick GPU indices; every task on a
+- GPUs are only counted. Slaim does not pick GPU indices; every task on a
   machine sees all its GPUs and the program decides.
 - A job has a short **name**, which is its title on the website. It may carry
   free-text **intent** ("urgent, paper deadline Friday") for the policy agent;
@@ -138,7 +138,7 @@ Items under **Deferred** are agreed to be left out of the first version.
 
 ## Files
 
-There is no shared file system and no automatic sync. slaim delivers inputs;
+There is no shared file system and no automatic sync. Slaim delivers inputs;
 outputs stay where they are written.
 
 - **Inputs**: a user uploads input files for a job to the head over HTTPS with
@@ -198,7 +198,8 @@ only to hardware safety.
   for the interval between its routine runs (30 minutes by default). Tasks beyond that stay
   in the global queue, from where they can still go to any machine. A small or
   urgent job does not wait behind a big one merely because the queues are
-  full: the agent then puts its tasks first.
+  full: the agent then puts its tasks first. An urgency that is tied to a date
+  ("paper deadline Friday") ends with it.
 - How much work a machine has is judged in minutes, of its running and
   pending tasks, by the resource that they need most of. How long a task
   takes is what its submission says; else the last successful run of the same
@@ -243,7 +244,7 @@ only to hardware safety.
   `available = capacity − Σ(what running tasks hold)`: what they declare,
   and of memory what is booked for them, or their peak if that is higher.
 - Before starting a task, checks the worker's measured load and free memory;
-  if the machine is actually full (e.g. someone uses it outside slaim), it
+  if the machine is actually full (e.g. someone uses it outside Slaim), it
   starts nothing there.
 - A pending task that its machine can never hold any more, e.g. as an admin
   raised the memory reserve or a probe found less memory, goes back to the
@@ -255,7 +256,7 @@ only to hardware safety.
 
 - Limits are **not enforced** (no cgroups on macOS), except by Slurm on clusters
   that are set up for it. On no Slurm cluster do the reserve and the stops below
-  apply. Instead slaim measures: the head records each task's peak memory, VmHWM
+  apply. Instead Slaim measures: the head records each task's peak memory, VmHWM
   from `/proc` on Linux, sampled RSS via `ps` on macOS.
 - **The policy agent decides** how much memory is booked for a task when it
   puts it in a machine's queue, above or below what the task declares, which
@@ -321,7 +322,7 @@ only to hardware safety.
 - **Sessions**: everything people and the agent say to each other is said in
   a session, all of them kept alike. Every job has one, opened by its intent;
   users, their agents and admins can start others for anything not tied to
-  one job (e.g. "I need marin-3 exclusively for two days"). A session's first
+  one job (e.g. "I need epyc-020 exclusively for two days"). A session's first
   message is what it was started with. Its user, admins and the agent can
   write at any time while the job is unfinished or the session not over. It
   makes no difference whether a person writes on the website or an agent with
@@ -390,7 +391,7 @@ only to hardware safety.
     owner's account on a Slurm cluster stopped working, such an account that
     works now if its user has queued tasks, tasks back in their queue instead
     of started, a machine's status changed (ready, draining, unreachable,
-    error, removed), an admin's change of how much of a machine slaim may use,
+    error, removed), an admin's change of how much of a machine Slaim may use,
     long-waiting jobs (also those with a task that has waited
     long in Slurm), and tasks added to an open job while
     the queue of a machine that takes tasks is empty.
@@ -467,7 +468,7 @@ only to hardware safety.
   head connects to the machine only after an approval, and tells nobody but
   admins whether a name or address is registered.
 - An approved machine is probed, accepting only the host key it reported. If
-  slaim can use it, it is registered with the SSH defaults and ready at once,
+  Slaim can use it, it is registered with the SSH defaults and ready at once,
   and that host key is the only one trusted at its address from then on, also
   if the extra ssh arguments switch the check off, and also after the machine
   is removed. If not, nothing is changed. The page says why; the command says
@@ -481,11 +482,11 @@ only to hardware safety.
 - An admin can also register a host by hand on the Machines page, after the
   join command has only set up the account (`--account-only`): hostname or
   address, SSH user, work directory, optional labels, and optionally how much
-  of the machine slaim may use (e.g. 6 of 8 cores). SSH user and work
+  of the machine Slaim may use (e.g. 6 of 8 cores). SSH user and work
   directory default to the admin console's SSH defaults.
 - A machine's SSH user and work directory can be changed only while no task
   runs on it (drain it first); the machine is then probed again.
-- How much of a machine slaim may use can be changed at any time, and counts at
+- How much of a machine Slaim may use can be changed at any time, and counts at
   once. A lower limit stops nothing: running tasks go on, and nothing new starts
   until there is room below it.
 - The head probes OS, arch, cores, memory, disk, GPUs and required tools, and
@@ -503,7 +504,7 @@ accounts there are personal.
   cluster are added one by one. What they have in common is the address of the
   login node: a user's account belongs to that address.
 - An admin adds it by hand: name, address and port of the login node,
-  partition, the most cores that slaim may have there at a time (required),
+  partition, the most cores that Slaim may have there at a time (required),
   optionally the most memory, work directory, labels, a jump host, a line of
   shell that makes Slurm's commands available, and further arguments for
   `sbatch`. Of these settings only the most cores and memory can be changed, like
@@ -521,15 +522,15 @@ accounts there are personal.
   for each such user and keeps the private half; the user puts the public half
   into their account. That the key opens an account proves that it is theirs, so
   nobody approves anything. For such a login only this key is offered, and a
-  connection is shared only by commands with the same key. What slaim keeps in
+  connection is shared only by commands with the same key. What Slaim keeps in
   the account, uploaded inputs included, is for its owner only.
 - The **work directory** of a partition is in each account's home, or outside of the
-  homes: then it is an absolute path that contains `{user}`, for which slaim puts in
+  homes: then it is an absolute path that contains `{user}`, for which Slaim puts in
   the username of the account. An admin sets it once, for storage that is larger than
   the homes; without `{user}` all accounts would share a directory, so that is refused.
   Others may be able to write in the directories above. So the first one with the
-  username in its name must belong to the account before slaim makes, reads or runs
-  anything below it; also a link there must be the account's or root's. slaim makes
+  username in its name must belong to the account before Slaim makes, reads or runs
+  anything below it; also a link there must be the account's or root's. Slaim makes
   that one if there is none, but none above it. If it cannot, or it is somebody
   else's, the account does not work on that partition, and its user is told why. A
   compute node may have another directory there, on a disk of its own: a job runs
@@ -555,7 +556,7 @@ accounts there are personal.
   partition's queue. It sees how long each job's tasks took on each machine, and how
   many ran out of time. There is no fixed rule for it: the agent judges by that, for the
   rest of a job as well as for a task that it places again. If it does not decide,
-  slaim asks for three times what the task can be expected to take (as for a
+  Slaim asks for three times what the task can be expected to take (as for a
   machine's work), but for at least an hour; for the longest that the partition
   allows if nothing is known, and from then on if an attempt has run into its limit.
   It never asks for more than that longest time. The partition's core limit holds
@@ -567,14 +568,14 @@ accounts there are personal.
 - **No task runs twice** because of a connection that breaks. A start has failed
   only if Slurm refused the task or the account did not take the key. If there is
   no answer, Slurm may have the task, now or later: it counts as running until
-  slaim can ask. An attempt that is cancelled or given up while its submission
+  Slaim can ask. An attempt that is cancelled or given up while its submission
   may still be on its way is marked, and does not run if it gets there later. It
   counts as stopped once Slurm, asked again after that, still does not know it.
 - **Taking back** what waits in Slurm is for the agent to decide, e.g. if another
   machine is free sooner. The task goes back to the global queue, and its job is
   taken out of Slurm. That goes only for a task of which Slurm's last answer was that
   it waits, no longer ago than twice the time between two polls: so for none while
-  slaim gets no answers, nor when they come again before one is about this task. If
+  Slaim gets no answers, nor when they come again before one is about this task. If
   Slurm has started it since, it is stopped and starts over, also if it was over
   already. It starts nowhere before Slurm has been told to drop the job. If the
   answers end before that, it waits until they come again, or until the owner
@@ -585,7 +586,7 @@ accounts there are personal.
   the global queue with that reason in its history; for memory also if its
   command ended with 0, as only one of its processes may have been killed. So a
   task has succeeded only once Slurm has said how its job ended. Slurm forgets a
-  job some minutes after its end. If slaim could not ask in that time, the reason
+  job some minutes after its end. If Slaim could not ask in that time, the reason
   is not known: the exit code that its end left counts, also 0, and without one
   the task goes back as lost.
 - Slurm hands out resources itself: load and free memory are not measured, and no
@@ -602,12 +603,12 @@ accounts there are personal.
   with nothing on it is asked for, as Slurm may name another user's otherwise. The
   time is usually too late, as others' tasks end before their time is up, and is
   always shown as such ("by 14:20"). How far off it is, the agent judges by the latest
-  starts of slaim's own tasks there: about ten of the last week, each with how long
-  it waited and was expected to. slaim draws no conclusion from them itself.
+  starts of Slaim's own tasks there: about ten of the last week, each with how long
+  it waited and was expected to. Slaim draws no conclusion from them itself.
 - What has become of the tasks is asked about once a minute, as each user who has
   some there, and at once if one is to be killed; what the partition is like,
   every few minutes, through the account of any user. An answer that Slurm does
-  not give is never taken for "no such job", and slaim overlooks no job because
+  not give is never taken for "no such job", and Slaim overlooks no job because
   its partition is hidden or the account's environment has `squeue` show less.
   How a task ended is in its files, which may take long to read where the shared
   storage is slow. So an answer may leave tasks out for lack of time: what is known
@@ -616,14 +617,14 @@ accounts there are personal.
   others, as they make room for new ones. That Slurm ended a task for its memory is
   never left out: no file is needed for it.
 - While the login node cannot be reached, tasks handed to Slurm **count as
-  running** and are not run again. A user about whose tasks slaim gets no answer
+  running** and are not run again. A user about whose tasks Slaim gets no answer
   has an account that does not work, so their pending tasks go back to the global
   queue; those of others stay, as on any unreachable machine, and the agent, which
   is told, may take them back. The partition is `unreachable`; before any account
   works it is `unprobed` and waits, which is no failure.
 - A finished job leaves its exit code in a file, which may be seen late on
   storage that nodes share: a task without one counts as lost, or as ended at a
-  limit, only about two minutes after slaim first found that Slurm does not run
+  limit, only about two minutes after Slaim first found that Slurm does not run
   it any more, or has no job of it.
 - That compute nodes do not see the work directory is found by the first task and
   told to its owner. No check can tell when that is mended, so the user's tasks
@@ -632,23 +633,23 @@ accounts there are personal.
 
 ## Task sources
 
-A service with work of its own cannot know how much of it slaim can use, so slaim
+A service with work of its own cannot know how much of it Slaim can use, so Slaim
 fetches it. The service implements four calls, which
 [task-sources.md](task-sources.md) describes for those who write one.
 
-- **slaim always asks**: it claims runs, renews their leases while it has them, and
-  reports each when it is over. The service needs no address of slaim, and no token
-  for it. Nothing in slaim is made for one service.
+- **Slaim always asks**: it claims runs, renews their leases while it has them, and
+  reports each when it is over. The service needs no address of Slaim, and no token
+  for it. Nothing in Slaim is made for one service.
 - A source belongs to **one user**, who adds it on the Account page with a name, a base
   address and a token. Its runs are that user's tasks: they run where the user's own
   may. Only that user sees the source, an admin neither; that a job came from it, and
   its name, is shown to all who see the job. The token is write-only.
-- A **run** is one try, and becomes one task. If it fails, slaim reports that, and the
-  source decides whether to offer another run. What slaim starts again by itself, it
+- A **run** is one try, and becomes one task. If it fails, Slaim reports that, and the
+  source decides whether to offer another run. What Slaim starts again by itself, it
   does for these tasks as for any.
-- The runs of one **job** of the source go into one open job, which slaim closes when a
+- The runs of one **job** of the source go into one open job, which Slaim closes when a
   day has passed without a run. To the policy agent it is a job like any other.
-- slaim asks for **as many runs as it can use**: what fits on the machines now, or as
+- Slaim asks for **as many runs as it can use**: what fits on the machines now, or as
   many tasks as ended in the last half hour if that is more, less all that waits
   already; but always so many that ten of a source wait, or the agent would not know
   of them. Sources that are asked at the same moment are each asked for that much, and
@@ -665,8 +666,8 @@ fetches it. The service implements four calls, which
 - What has ended stays to be reported until the source has taken it, also over a
   restart of the head. A run that the source does not want any more is cancelled.
 - When a **lease is over** the source may give the work out again, but until it says so
-  slaim goes on: if the source was away for an hour, its work is not thrown away. After
-  such an interruption, or its own, slaim renews what it has before it claims more, as
+  Slaim goes on: if the source was away for an hour, its work is not thrown away. After
+  such an interruption, or its own, Slaim renews what it has before it claims more, as
   most sources look for lost runs when they are asked for work.
 - **Safety**: only `https`, and no address in the head's own network, for the source
   as for files, nor by a redirect: the address that is really connected to counts. The
@@ -695,9 +696,9 @@ fetches it. The service implements four calls, which
     are, and a paged, filtered table of its tasks ("pending on m1").
   - **Machines**: small multiples, one small tile per machine, about three
     in a row on a phone: its state, and its cores and memory over the last
-    6 hours, scheduled and measured, against what slaim may use. Partitions
+    6 hours, scheduled and measured, against what Slaim may use. Partitions
     of Slurm clusters have a section of their own. Of these a tile shows
-    slaim's cores there, running and waiting in Slurm, against the limit; the
+    Slaim's cores there, running and waiting in Slurm, against the limit; the
     partition's cores that anybody has taken, against all; and the expected start
     of a new small task that asks for an hour. Sorted by name, status, cores, memory or queue;
     filtered by name or label.
@@ -753,7 +754,7 @@ fetches it. The service implements four calls, which
   editing what else is set for a partition: its address, name in Slurm, jump
   host, work directory, setup line and arguments for `sbatch`.
 - For task sources: results larger than 4 MB, a task's output while it runs, a
-  service that tells slaim that it has work, limits per source, a source of several
+  service that tells Slaim that it has work, limits per source, a source of several
   users, choosing runs by which machines are free, and sources in the head's own
   network.
 - GPU index assignment.
@@ -767,4 +768,4 @@ fetches it. The service implements four calls, which
 - Conversations about single tasks, and attachments.
 - Using a small model, instead of rules, to decide when to wake the policy
   agent.
-- Exposing slaim outside the private network.
+- Exposing Slaim outside the private network.

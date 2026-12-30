@@ -61,7 +61,7 @@ function Session({ token }: { token: string | null }) {
   const failed = info.error ?? (token ? me.error : null);
   if (failed && !(info.data && (!token || me.data))) {
     return (
-      <Message title="Cannot reach slaim">
+      <Message title="Cannot reach Slaim">
         <Stack align="flex-start" gap="sm">
           {failed.message}
           <Button variant="default" onClick={() => (void info.refetch(), token && void me.refetch())}>Try again</Button>

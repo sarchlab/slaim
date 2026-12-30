@@ -212,7 +212,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const outside = { name: "scratch", ...place(address), capCores: 4, workDir: "/scratch/{user}/slaim", slurm: { partition: "batch" } };
     expect((await api("admin", "POST", "/api/admin/machines", outside)).body).toMatchObject({ status: "ready", workDir: "/scratch/{user}/slaim" });
     expect(await access("alice", "scratch")).toMatchObject({ works: true, error: null });
-    const theirs = { works: false, error: expect.stringContaining("/scratch/bob must be a directory that belongs to this account, as slaim keeps its files in /scratch/bob/slaim: it is somebody else's") };
+    const theirs = { works: false, error: expect.stringContaining("/scratch/bob must be a directory that belongs to this account, as Slaim keeps its files in /scratch/bob/slaim: it is somebody else's") };
     expect(await access("bob", "scratch")).toMatchObject(theirs);
     // Nor a link of hers to a directory that is his. One that root made is the way the cluster has it.
     await onHead("rmdir /scratch/bob && install -d -m 700 -o bob -g bob /volume/bob && ln -s /volume/bob /scratch/bob && chown -h alice /scratch/bob");

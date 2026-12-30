@@ -67,7 +67,7 @@ describe("the database's schema version", () => {
     // Still open, as after a crash: the tables are only in the write-ahead log, which opening it for writing would move.
     const before = [digest(path), digest(`${path}-wal`)];
     expect(() => new Store(path)).toThrow(SchemaVersionError);
-    expect(() => new Store(path)).toThrow(/slaim\.db was made by another version.*Start slaim with a new data directory/);
+    expect(() => new Store(path)).toThrow(/slaim\.db was made by another version.*Start Slaim with a new data directory/);
     expect([digest(path), digest(`${path}-wal`)]).toEqual(before);
     old.close();
 

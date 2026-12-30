@@ -34,7 +34,7 @@ export function filesOn(store: Store, task: Pick<Task, "machine" | "state">, job
   const machine = task.machine && task.state !== "pending" ? store.getMachine(task.machine) : undefined;
   if (!machine) return "the task has no files: it has not started, or its machine was removed";
   if (machine.slurm && !store.getSlurmAccount(job.user, addressKey(machine))) {
-    return "the task's files are in an account on the cluster that its owner has disconnected from slaim";
+    return "the task's files are in an account on the cluster that its owner has disconnected from Slaim";
   }
   return machine;
 }
