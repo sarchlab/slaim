@@ -2534,7 +2534,7 @@ export class Store {
   }
 
   /** The `runTag` of an attempt that begins. Tests put one in its place that they know. */
-  newRunTag = (): string => randomBytes(4).toString("hex");
+  newRunTag = (): string => randomBytes(8).toString("hex");
 
   /** The dispatcher begins to start a pending task; one `forSlurm` is handed over later (`recordHandOver`). False if it is no longer pending. */
   startTask(id: number, forSlurm = false): boolean {

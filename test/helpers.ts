@@ -177,8 +177,8 @@ export async function turnAgent(c: TestCluster, on: boolean): Promise<void> {
   else for (const { id } of c.slaim.settings.agentModels()) await c.api("admin", "DELETE", `${MODELS}/${id}`);
 }
 
-/** The `runTag` of all attempts in a `testCluster`, where a real head makes one for each. It has digits only, as one in 40 does, and must not pass for a number. */
-const RUN_TAG = "12345678";
+/** The `runTag` of all attempts in a `testCluster`, where a real head makes one for each. It has digits only, as a real one can, and must not pass for a number. */
+const RUN_TAG = "1234567812345678";
 
 /** The run directory of a task attempt such as "1-0", by default of alice's job 1. */
 export const dir = (attempt: string, jobId = 1, user = "alice") => `users/${user}/jobs/${jobId}/${attempt}-${RUN_TAG}`;

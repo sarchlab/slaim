@@ -398,9 +398,9 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const { body: job } = await api("alice", "POST", "/api/jobs", { hold: true, resources: { cores: 1, memoryMb: 100 }, tasks: [{ command: "true" }] });
     const taskId = slaim.store.listTasks({ jobId: job.id, limit: 1 })[0]!.id;
     // In bob's directory, a link to one of alice's that he may write in. Nobody can know its name before, but here it is given.
-    vi.spyOn(slaim.store, "newRunTag").mockReturnValueOnce("3f9a2c1b");
+    vi.spyOn(slaim.store, "newRunTag").mockReturnValueOnce("3f9a2c1b5d7e8064");
     const dir = `/tmp/alice/slaim/users/alice/jobs/${job.id}`;
-    await onApart(`install -d -m 777 -o alice /tmp/open && su bob -c "umask 0; mkdir -p ${dir} /tmp/open/.slaim && ln -s /tmp/open ${dir}/${taskId}-0-3f9a2c1b && echo 'id -un > /tmp/taken' > /tmp/open/.slaim/wrapper.sh"`);
+    await onApart(`install -d -m 777 -o alice /tmp/open && su bob -c "umask 0; mkdir -p ${dir} /tmp/open/.slaim && ln -s /tmp/open ${dir}/${taskId}-0-3f9a2c1b5d7e8064 && echo 'id -un > /tmp/taken' > /tmp/open/.slaim/wrapper.sh"`);
     await api("alice", "POST", `/api/jobs/${job.id}/start`);
     enqueue(job.id, "own-disk");
     await waitFor(taskId, sentBack);

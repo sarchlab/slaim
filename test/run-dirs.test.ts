@@ -101,7 +101,7 @@ describe("the directory of an attempt", () => {
     const tags = new Set<string | null>();
     const started = () => {
       const { attempt, runTag } = task();
-      expect(runTag).toMatch(/^[0-9a-f]{8}$/);
+      expect(runTag).toMatch(/^[0-9a-f]{16}$/);
       expect(runDir(store.getJob(1)!, task())).toBe(`users/alice/jobs/1/1-${attempt}-${runTag}`);
       tags.add(runTag);
     };
