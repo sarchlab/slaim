@@ -230,7 +230,10 @@ const usernameOf = (user: string) => `hpc_${user}`;
 /** The fake cluster that goes with the seeded partitions: it takes the keys (their paths) of the users whose accounts work somewhere. */
 export function addSlurmCluster(executor: FakeExecutor, keyPath: (user: string) => string) {
   const cluster = executor.addCluster(LOGIN_NODE, Object.fromEntries(PARTITIONS.map((p) => [p.partition, p.size])));
-  for (const a of ACCOUNTS) if (!a.error || a.on) cluster.slurm.keys.set(usernameOf(a.user), [keyPath(a.user)]);
+  for (const a of ACCOUNTS) {
+    const key = keyPath(a.user); // made here, also where the cluster does not know it
+    if (!a.error || a.on) cluster.slurm.keys.set(usernameOf(a.user), [key]);
+  }
   return cluster;
 }
 

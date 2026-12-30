@@ -36,6 +36,7 @@ export function serveMachines(machines: Machine[] | (() => Machine[]), routes: R
     if (key === "GET /api/machines") return json(typeof machines === "function" ? machines() : machines);
     if (key.startsWith("GET /api/machines/history?")) return json({ at: [], machines: {} });
     if (key === "GET /api/memory") return json([]);
+    if (key === "GET /api/slurm") return json({ publicKey: null, clusters: [] });
     if (key === "GET /api/admin/join") return json({ publicKey: "ssh-ed25519 AAAA", sshUser: "slaim", workDir: "slaim", command: "curl | sudo sh", accountCommand: "curl | sudo sh -s -- --account-only" });
     return json({ error: "not found" }, 404);
   });

@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { useLocation } from "wouter";
-import type { MachineHistory } from "../api/types.ts";
+import type { MachineHistory, SlurmView } from "../api/types.ts";
 import { clock } from "../format.ts";
 import { busy, json, machine, partition, serveMachines, user } from "../test/machines.ts";
 import { renderApp } from "../test/render.tsx";
@@ -35,6 +35,21 @@ test("a machine's page shows what is scheduled, what it measured, its queue and 
   expect(screen.getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
   // Not an admin: nothing to change here.
   expect(screen.queryByRole("button", { name: "Actions for marin-1" })).toBeNull();
+});
+
+test("everybody sees how much of a machine slaim may use at most; admins can change it beside that", async () => {
+  serveMachines([machine({ capCores: 1, capMemoryMb: 4096, capGpus: 0 }), machine({ id: 2, name: "marin-2" }), partition()]);
+  const limit = async (isAdmin: boolean, name: string) => {
+    const { unmount } = renderApp(page(isAdmin, name), `/machines/${name}`);
+    const text = (await fact("Limit")).textContent;
+    const change = screen.queryByRole("button", { name: `Change the limits of ${name}` });
+    unmount();
+    return [text, change !== null];
+  };
+  expect(await limit(false, "marin-1")).toEqual(["1 core, 4.0 GB memory, 0 GPUs", false]);
+  expect(await limit(false, "marin-2")).toEqual(["none, all of the machine", false]);
+  expect(await limit(false, "cluster")).toEqual(["64 cores", false]);
+  expect(await limit(true, "marin-1")).toEqual(["1 core, 4.0 GB memory, 0 GPUsChange", true]);
 });
 
 test.each(["unreachable", "unprobed"] as const)("an %s machine shows why, and nothing it measured before", async (status) => {
@@ -104,7 +119,7 @@ test("an admin changes a machine's limits, of which those there are now are fill
   let refuse = true;
   const writes = serveMachines([limited], { "PUT /api/admin/machines/marin-1/limits": () => (refuse ? json({ error: "expected number, received string" }, 400) : json(limited)) });
   renderApp(page(true), "/machines/marin-1");
-  await openAction("Limits");
+  await userEvent.click(await screen.findByRole("button", { name: "Change the limits of marin-1" }));
   const dialog = within(await screen.findByRole("dialog"));
   const fields = ["Max cores", "Max memory (GB)", "Max GPUs"].map((label) => dialog.getByLabelText(label) as HTMLInputElement);
   expect(fields.map((f) => f.value)).toEqual(["6", "4.8828125", ""]);
@@ -129,7 +144,7 @@ test("an admin changes a machine's limits, of which those there are now are fill
 test("a partition's limits are its cores, which must be given, and its memory", async () => {
   const writes = serveMachines([partition({ name: "marin-1" })], { "PUT /api/admin/machines/marin-1/limits": () => json(partition()) });
   renderApp(page(true), "/machines/marin-1");
-  await openAction("Limits");
+  await userEvent.click(await screen.findByRole("button", { name: "Change the limits of marin-1" }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.queryByLabelText("Max GPUs")).toBeNull();
   const max = dialog.getByLabelText("Max cores") as HTMLInputElement;
@@ -219,11 +234,11 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   expect((await fact("Work directory")).textContent).toBe("/scratch/{user}/slaim");
   expect(screen.getByRole("img", { name: "Slaim's cores, scheduled and running, over time" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "The partition's cores that are taken, by anybody, over time" })).toBeTruthy();
-  expect(screen.queryByRole("heading", { name: "Accounts" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "All users' accounts" })).toBeNull();
   unmount();
 
   renderApp(page(true, "cluster"), "/machines/cluster");
-  const list = (await screen.findByRole("heading", { name: "Accounts" })).closest("section")!;
+  const list = (await screen.findByRole("heading", { name: "All users' accounts" })).closest("section")!;
   expect(await within(list).findByText("ada")).toBeTruthy();
   expect(within(list).getByText("Permission denied (publickey).")).toBeTruthy();
   // What it is cannot be changed, only removed and added again.
@@ -252,9 +267,69 @@ test("a partition's page tells when a new task starts, for the longest run too i
   }
 });
 
-test("a partition without an account that works says what it waits for", async () => {
-  serveMachines([partition({ status: "unprobed", inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } })]);
-  renderApp(page(false, "cluster"), "/machines/cluster");
-  expect(await screen.findByText("It waits for an account that works")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Account page" }).getAttribute("href")).toBe("/account");
+test.each([["a user", false], ["an admin", true]])("on a partition's page %s connects their own account, which holds for the whole cluster", async (_, isAdmin) => {
+  const PATH = "/api/slurm/login%3A22";
+  /** The user's accounts, as the server tells them: what is wrong on this partition and on the other one. */
+  const account = (username: string | null, here: string | null, there: string | null = null): SlurmView => ({
+    publicKey: username === null ? null : "ssh-ed25519 AAAA slaim:me",
+    clusters: [
+      { address: "other:22", username: "someone", account: null, partitions: [{ machine: "elsewhere", partition: "batch", works: true, error: null, checkedAt: 1 }] },
+      {
+        address: "login:22", username, account: null,
+        partitions: [["cluster", here], ["bigmem", there]].map(([name, error]) => ({ machine: name!, partition: name!, works: username !== null && error === null, error: error ?? null, checkedAt: username === null ? null : Date.now() })),
+      },
+    ],
+  });
+  let view = account(null, null);
+  const writes = serveMachines([partition({ status: "unprobed", inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } })], {
+    "GET /api/slurm": () => json(view),
+    "GET /api/admin/machines/cluster/accounts": () => {
+      const { username, account, partitions } = view.clusters[1]!;
+      return json(username === null ? [] : [{ user: "me", address: "login:22", username, account, error: partitions[0]!.error, checkedAt: partitions[0]!.checkedAt }]);
+    },
+    [`PUT ${PATH}`]: () => json((view = account("ada", "Permission denied (publickey).", "Permission denied (publickey)."))),
+    [`POST ${PATH}/check`]: () => json((view = account("ada", null, "Invalid account"))),
+  });
+  const { unmount } = renderApp(page(isAdmin, "cluster"), "/machines/cluster");
+  const mine = within((await screen.findByRole("heading", { name: "Your account" })).closest("section")!);
+  // An admin has everybody's accounts on the same page, which must not say otherwise.
+  const all = isAdmin ? within((await screen.findByRole("heading", { name: "All users' accounts" })).closest("section")!) : null;
+  if (all) expect(await all.findByText("Nobody has connected an account.")).toBeTruthy();
+  expect(await mine.findByText("not connected: your tasks cannot start here")).toBeTruthy();
+  expect(mine.getByText("Your tasks run here under your own account at login:22. It is one account for all partitions of that cluster, so also for bigmem.")).toBeTruthy();
+  expect(screen.getByText(/none works on this partition now\. Connect yours below\./)).toBeTruthy();
+  await userEvent.type(mine.getByLabelText("Username there"), "ada");
+  await userEvent.click(mine.getByRole("button", { name: "Connect" }));
+  expect(await mine.findByText("Permission denied (publickey).")).toBeTruthy(); // of this partition only
+  expect(mine.getByText("ssh-ed25519 AAAA slaim:me")).toBeTruthy();
+  if (all) expect(await all.findByText("Permission denied (publickey).")).toBeTruthy();
+  await userEvent.click(mine.getByRole("button", { name: "Check again" }));
+  expect(await mine.findByText("works")).toBeTruthy();
+  if (all) expect(await all.findByText("works")).toBeTruthy();
+  expect(mine.queryByText("Invalid account")).toBeNull(); // that is of the other partition
+  expect(await screen.findByText("Your account at login:22 works on 1 of 2 partitions")).toBeTruthy();
+  expect(writes.map((w) => w.path)).toEqual([`PUT ${PATH}`, `POST ${PATH}/check`]);
+  unmount();
+
+  // Once it works there is nothing to do, so the fields are out of the way until asked for.
+  renderApp(page(isAdmin, "cluster"), "/machines/cluster");
+  expect(await screen.findByText("works")).toBeTruthy();
+  expect(screen.queryByLabelText("Username there")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Change" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+  expect(await screen.findByText(/can no longer start on any partition of this cluster \(cluster, bigmem\)/)).toBeTruthy();
+});
+
+test("what was typed for an account on one cluster is not kept for another that takes the partition's name", async () => {
+  let address = "login:22";
+  serveMachines([partition()], {
+    "GET /api/slurm": () => json({ publicKey: "ssh-ed25519 AAAA slaim:me", clusters: [{ address, username: "ada", account: null, partitions: [{ machine: "cluster", partition: "batch", works: false, error: "Permission denied (publickey).", checkedAt: Date.now() }] }] }),
+  });
+  const { queryClient } = renderApp(page(false, "cluster"), "/machines/cluster");
+  await userEvent.type(await screen.findByLabelText("Slurm account"), "lab-1");
+  address = "elsewhere:22";
+  await queryClient.refetchQueries({ queryKey: ["/api/slurm"] });
+  expect(await screen.findByText(/your own account at elsewhere:22/)).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("Slurm account").value).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>("Username there").value).toBe("ada");
 });

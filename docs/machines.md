@@ -8,7 +8,7 @@ queue as they fit. A partition of a Slurm cluster can be a machine as well: see
 
 ## Add a machine
 
-Run the join command, which the Machines page shows too, on each new machine.
+Run the join command, which Admin > Machines shows too, on each new machine.
 Its SSH server must be on; on macOS that is Remote Login (System Settings >
 General > Sharing).
 
@@ -54,8 +54,8 @@ and authorise the head's public key for it first.
 
 To give a machine labels, or to limit from the start how much of it Slaim may use,
 add it by hand. Run the command with `--account-only`, which creates the account and
-does not ask to join, then fill in the form under "Add it by hand" on the Machines
-page. The head trusts the host key that such a machine shows at the first
+does not ask to join, then fill in the form under "Add it by hand" in Admin >
+Machines. The head trusts the host key that such a machine shows at the first
 connection, unless it has a key on record for the address from an earlier join:
 then only that one is accepted, and only the join command replaces it.
 
@@ -69,8 +69,8 @@ values; files of earlier tasks stay where they were written.
 
 ## Limits
 
-How much Slaim may use of a machine can be changed at any time, with "Limits" on
-the machine's page (`PUT /api/admin/machines/<name>/limits` with `capCores`,
+Every user sees on a machine's page how much of it Slaim may use. An admin can change
+that at any time, there or in Admin > Machines (`PUT /api/admin/machines/<name>/limits` with `capCores`,
 `capMemoryMb` and `capGpus`, each a number, or null for all there is). It counts
 at once, and the policy agent is told. A task starts only if the cores and GPUs that it
 declares and the memory that is booked for it fit within the limits, whatever the agent

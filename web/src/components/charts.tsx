@@ -1,8 +1,9 @@
 /**
  * The charts of the at-scale pages, as plain SVG: cores in use over a day,
- * stacked by user; a job's finished tasks per interval; and a machine's cores
- * or memory over time. Each shows the values under the pointer in a line
- * above it, except the small plots of many machines side by side.
+ * stacked by user, with the tasks waiting; a job's finished tasks per
+ * interval; and a machine's cores or memory over time. Each shows the values
+ * under the pointer in a line above it, except the small plots of many
+ * machines side by side.
  */
 import { useState, type ReactNode } from "react";
 import { clock, cores, count, duration } from "../format.ts";
@@ -44,19 +45,22 @@ function runsOf(times: number[], sampleMs: number): number[][] {
   return runs;
 }
 
+/** Where the two plots of a `UseChart` lie, in pixels from its top, and how far above each its name begins. */
+const USE = { top: 20, bottom: 180 };
+const WAITING = { top: 216, bottom: 268 };
+const NAME = 20;
+
 /**
- * Areas stacked from the bottom, one per series, against the left axis; and
- * a dashed line against the right axis, e.g. tasks waiting. Samples sit at
- * their time within the window from `from` to `to`; where none were taken
- * (the head was down), the chart is left empty. A legend below names the
- * series.
+ * Two plots, one above the other on one time axis: the cores in use, as areas
+ * stacked from the bottom, one per series; and the tasks waiting. Samples sit
+ * at their time within the window from `from` to `to`; where none were taken
+ * (the head was down), both are left empty. A legend names the series.
  */
-export function StackedArea({ times, series, line, lineLabel, capacity, empty, from, to, sampleMs }: {
+export function UseChart({ times, series, waiting, capacity, empty, from, to, sampleMs }: {
   times: number[];
   series: Series[];
-  line: number[];
-  lineLabel: string;
-  /** The top of the left axis at least, e.g. the cluster's cores. */
+  waiting: number[];
+  /** The top of the upper plot at least: the cluster's cores. */
   capacity: number;
   empty: string;
   /** The window shown; `to` is now. */
@@ -67,40 +71,32 @@ export function StackedArea({ times, series, line, lineLabel, capacity, empty, f
 }) {
   // The time of the sample under the pointer: its place in the list changes as old samples leave the window.
   const [hoverAt, setHoverAt] = useState<number | null>(null);
-  const H = 180;
   const n = times.length;
   if (n < 2) return <p className="sub">{empty}</p>;
   const totals = times.map((_, i) => series.reduce((sum, s) => sum + (s.values[i] ?? 0), 0));
   const top = niceMax(Math.max(capacity, ...totals));
-  const lineTop = niceMax(Math.max(...line, 1));
-  const inner = W - LEFT - RIGHT;
-  const x = (t: number) => LEFT + (Math.min(Math.max(t, from), to) - from) / (to - from) * inner;
-  const y = (v: number) => H - (v / top) * H;
-  const yLine = (v: number) => H - (v / lineTop) * H;
+  const waitingTop = niceMax(Math.max(...waiting, 1));
+  const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * 1000;
+  const y = (v: number) => USE.bottom - (v / top) * (USE.bottom - USE.top);
+  const yWaiting = (v: number) => WAITING.bottom - (v / waitingTop) * (WAITING.bottom - WAITING.top);
   const runs = runsOf(times, sampleMs);
-  const at = (i: number) => x(times[i]!).toFixed(1);
+  /** A line through these heights, and an area between two such lines: one of each per run of samples. */
+  const lineOf = (run: number[], height: (i: number) => number) => run.map((i, k) => `${k ? "L" : "M"}${x(times[i]!).toFixed(1)},${height(i).toFixed(1)}`).join("");
+  const areaOf = (upper: (i: number) => number, lower: (i: number) => number) =>
+    runs.map((run) => `${lineOf(run, upper)}${lineOf([...run].reverse(), lower).replace("M", "L")}Z`).join("");
 
-  // Each series' area is one path of a shape per run of samples.
   let base = new Array<number>(n).fill(0);
   const areas = series.map((s) => {
+    const lower = base;
     const upper = base.map((b, i) => b + (s.values[i] ?? 0));
-    const d = runs
-      .map((run) =>
-        run.map((i, k) => `${k ? "L" : "M"}${at(i)},${y(upper[i]!).toFixed(1)}`).join("") +
-        [...run].reverse().map((i) => `L${at(i)},${y(base[i]!).toFixed(1)}`).join("") +
-        "Z",
-      )
-      .join("");
     base = upper;
-    return <path key={s.key} d={d} fill={s.color} />;
+    return <path key={s.key} d={areaOf((i) => y(upper[i]!), (i) => y(lower[i]!))} fill={s.color} />;
   });
-  const lineD = runs.map((run) => run.map((i, k) => `${k ? "L" : "M"}${at(i)},${yLine(line[i]!).toFixed(1)}`).join("")).join("");
-  const ticks = [0, 0.25, 0.5, 0.75, 1];
 
   // The pointer reads the sample nearest in time, if one is near.
-  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const onPointer = (e: React.PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
-    const t = from + (((e.clientX - box.left) / box.width) * W - LEFT) / inner * (to - from);
+    const t = from + ((e.clientX - box.left) / box.width) * (to - from);
     let nearest = 0;
     times.forEach((ti, i) => Math.abs(ti - t) < Math.abs(times[nearest]! - t) && (nearest = i));
     setHoverAt(Math.abs(times[nearest]! - t) <= sampleMs ? times[nearest]! : null);
@@ -109,30 +105,37 @@ export function StackedArea({ times, series, line, lineLabel, capacity, empty, f
   // Always with its time: even the latest sample is minutes old, and use may have moved since.
   const read = hover >= 0 ? hover : n - 1;
 
+  const amounts = [
+    ...[0, 0.5, 1].map((f) => ({ at: y(f * top), text: short(f * top) })),
+    ...[0, 1].map((f) => ({ at: yWaiting(f * waitingTop), text: short(f * waitingTop) })),
+  ];
   return (
     <div>
       <Readout>
-        At {clock(times[read]!)}: {cores(totals[read]!)} cores in use, {count(line[read]!)} {lineLabel}
+        At {clock(times[read]!)}: {cores(totals[read]!)} cores in use, {count(waiting[read]!)} tasks waiting
       </Readout>
-      <svg className="chart" viewBox={`0 -8 ${W} ${H + 30}`} width="100%" role="img" aria-label="Cores in use by user over time" onPointerMove={onMove} onPointerLeave={() => setHoverAt(null)}>
-        {[0, 0.5, 1].map((f) => (
-          <g key={f}>
-            <line className="grid" x1={LEFT} x2={W - RIGHT} y1={H - f * H} y2={H - f * H} />
-            <text x={0} y={H - f * H + 4}>{short(f * top)}</text>
-            <text x={W - RIGHT + 6} y={H - f * H + 4}>{short(f * lineTop)}</text>
-          </g>
-        ))}
-        {areas}
-        <path d={lineD} fill="none" stroke="var(--s-text)" strokeWidth={1.5} strokeDasharray="4 3" data-testid="line" />
-        {hover >= 0 && <line x1={x(times[hover]!)} x2={x(times[hover]!)} y1={0} y2={H} stroke="var(--s-text)" strokeWidth={1} />}
-        {ticks.map((f) => (
-          <text key={f} x={LEFT + f * inner} y={H + 20} textAnchor={f === 0 ? "start" : f === 1 ? "end" : "middle"}>
-            {f === 1 ? "now" : `${duration((to - from) * (1 - f))} ago`}
-          </text>
-        ))}
-      </svg>
-      <div className="keys" role="group" aria-label="Users in the chart">
+      <div className="keys" style={{ margin: "0 0 12px" }} role="group" aria-label="Users in the chart">
         {series.map((s) => <span key={s.key}><i className="swatch" style={{ background: s.color }} />{s.label}</span>)}
+      </div>
+      <div className="use-chart">
+        <svg viewBox={`0 0 1000 ${WAITING.bottom}`} height={WAITING.bottom} preserveAspectRatio="none" role="img" aria-label="Cores in use by user, and tasks waiting, over time" onPointerDown={onPointer} onPointerMove={onPointer} onPointerLeave={() => setHoverAt(null)}>
+          {amounts.map(({ at }) => <line key={at} className="grid" x1={0} x2={1000} y1={at} y2={at} vectorEffect="non-scaling-stroke" />)}
+          {areas}
+          <path d={areaOf((i) => yWaiting(waiting[i]!), () => WAITING.bottom)} fill={TONE_COLOR.neutral} />
+          {/* A line on top, so that none waiting looks different from no samples. */}
+          <path data-testid="waiting" d={runs.map((run) => lineOf(run, (i) => yWaiting(waiting[i]!))).join("")} fill="none" stroke="var(--s-text)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          {hover >= 0 && <line data-testid="pointer" x1={x(times[hover]!)} x2={x(times[hover]!)} y1={USE.top} y2={WAITING.bottom} stroke="var(--s-text)" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+        </svg>
+        <span className="name" style={{ top: USE.top - NAME }}>Cores in use, by user</span>
+        <span className="name" style={{ top: WAITING.top - NAME }}>Tasks waiting</span>
+        <div aria-hidden>
+          {amounts.map(({ at, text }) => <span key={at} className="amount" style={{ top: at }}>{text}</span>)}
+          {[1, 0.75, 0.5, 0.25, 0].map((f) => (
+            <span key={f} className={f % 0.5 ? "between" : undefined} style={{ top: WAITING.bottom + 8, left: `${(1 - f) * 100}%`, transform: `translateX(${f === 1 ? 0 : f === 0 ? -100 : -50}%)` }}>
+              {f ? `${duration((to - from) * f)} ago` : "now"}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -230,7 +233,7 @@ export function CapacityChart({ label, format, read, ...data }: CapacityData & {
   read: (scheduled: number | null, measured: number | null) => string;
 }) {
   const { times, scheduled, measured, total, from, to, sampleMs } = data;
-  // The time of the sample under the pointer, as in StackedArea.
+  // The time of the sample under the pointer, as in UseChart.
   const [hoverAt, setHoverAt] = useState<number | null>(null);
   const H = 120;
   const onPointer = (e: React.PointerEvent<SVGSVGElement>) => {

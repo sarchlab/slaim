@@ -1,12 +1,16 @@
 import { Button, Group, SimpleGrid, Stack, Tabs, Text, Textarea, TextInput } from "@mantine/core";
 import { useState } from "react";
+import { Link } from "wouter";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
-import type { AuditEntry, SchedulerParams, Settings, User } from "../api/types.ts";
+import type { AuditEntry, Machine, SchedulerParams, Settings, User } from "../api/types.ts";
+import { AddMachine } from "../components/AddMachine.tsx";
 import { AgentModels } from "../components/AgentModels.tsx";
-import { NumberField, Page, QueryError, Section } from "../components/bits.tsx";
+import { NumberField, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
+import { byName, machinePath, MACHINES, statusOf, statusText } from "../components/machine.tsx";
+import { ChangeLimits, limitText, sizeText } from "../components/MachineLimits.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
 import { when } from "../format.ts";
 import { useQueryParams } from "../useQueryParams.ts";
@@ -125,6 +129,29 @@ const PARAM_LABELS: Record<keyof SchedulerParams, string> = {
   loadToleranceCores: "Load tolerance: measured load, in cores, a machine may carry beyond that limit",
 };
 
+/** Every machine with how much slaim may use of it, which can be changed here. */
+function MachineList() {
+  const machines = useApiQuery<Machine[]>(MACHINES);
+  return (
+    <Section title="All machines" hint="The limit is how much Slaim may use of a machine at most. To probe, drain or remove one, or to change its note, open its page.">
+      <DataTable
+        rows={machines.data}
+        error={machines.error} updatedAt={machines.dataUpdatedAt}
+        rowKey={(m) => m.id}
+        empty="No machines yet."
+        defaultSort={{ by: "Name", descending: false }}
+        columns={[
+          { header: "Name", title: true, cell: (m) => <Link href={machinePath(m.name)}>{m.name}</Link>, sort: byName },
+          { header: "State", nowrap: true, cell: (m) => <StateChip state={statusOf(m)} label={statusText(m)} />, sort: (a, b) => statusText(a).localeCompare(statusText(b)) },
+          { header: "Size", cell: (m) => sizeText(m) ?? <span className="muted">not known</span> },
+          { header: "Limit", cell: (m) => limitText(m) ?? <span className="muted">none</span> },
+          { header: "", cell: (m) => <ChangeLimits machine={m} /> },
+        ]}
+      />
+    </Section>
+  );
+}
+
 function Params() {
   const params = useApiQuery<SchedulerParams>(PARAMS, { poll: POLL.slow });
   const set = useAction({
@@ -238,7 +265,7 @@ function SshDefaults() {
 function AuditLog() {
   const entries = useApiQuery<AuditEntry[]>(AUDIT, { poll: POLL.slow });
   return (
-    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor and SSH defaults, to the global note, and to a machine's SSH settings and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
+    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor and SSH defaults, to the global note, and to a machine's SSH settings, limits and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
       <DataTable
         rows={entries.data}
         error={entries.error} updatedAt={entries.dataUpdatedAt}
@@ -257,6 +284,7 @@ function AuditLog() {
 
 const TABS = [
   { value: "users", label: "Users", content: <Users /> },
+  { value: "machines", label: "Machines", content: <><AddMachine /><MachineList /></> },
   { value: "scheduler", label: "Scheduler", content: <Params /> },
   { value: "agent", label: "Policy agent", content: <><GlobalNote /><Models /><Runs /></> },
   { value: "monitor", label: "Monitor", content: <Monitor /> },

@@ -145,32 +145,21 @@ test("the memory section names the job and not its command", async () => {
   expect(screen.queryByText("./sim _")).toBeNull();
 });
 
-test("admins get the join command at once, and the form to add a machine by hand below it", async () => {
-  const added = machine({ id: 9, name: "m9" });
-  let list: ReturnType<typeof machine>[] = [];
-  const writes = serveMachines(() => list, { "POST /api/admin/machines": () => ((list = [added]), json(added, 201)) });
-  const { queryClient } = renderApp(<Machines me={user(true)} />, "/machines");
-  expect(await screen.findByText("curl | sudo sh")).toBeTruthy();
-  expect(screen.getByText(/shows a link: open it on any device/)).toBeTruthy();
-  const byHand = screen.getByText(/^Add it by hand/).closest("details")!;
-  expect(byHand.open).toBe(false);
-  expect(within(byHand).getByText("curl | sudo sh -s -- --account-only")).toBeTruthy();
-  await userEvent.type(within(byHand).getByLabelText("Name"), "m9");
-  await userEvent.type(within(byHand).getByLabelText("Labels"), "gpu, fast");
-  await userEvent.click(within(byHand).getByText("Add and probe"));
-  await tile("m9");
-  expect(writes).toMatchObject([{ path: "POST /api/admin/machines", body: { name: "m9", labels: ["gpu", "fast"] } }]);
-  // A machine that joins by its link appears when the list is read again, as it is every few seconds.
-  list = [added, machine({ id: 10, name: "m10" })];
-  await queryClient.refetchQueries({ queryKey: ["/api/machines"] });
-  await tile("m10");
-});
-
-test("other users see no way to add a machine", async () => {
-  serveMachines([machine()]);
-  renderApp(<Machines me={user(false)} />, "/machines");
+test("the page only shows machines; without any, an admin is led to where they are added", async () => {
+  let list = [machine()];
+  serveMachines(() => list);
+  const admin = renderApp(<Machines me={user(true)} />, "/machines");
   await tile("marin-1");
+  expect(screen.queryByRole("link", { name: "Add one" })).toBeNull();
   expect(screen.queryByText("Add a machine")).toBeNull();
+  list = [];
+  await admin.queryClient.refetchQueries({ queryKey: ["/api/machines"] });
+  expect((await screen.findByRole("link", { name: "Add one" })).getAttribute("href")).toBe("/admin?tab=machines");
+  admin.unmount();
+
+  renderApp(<Machines me={user(false)} />, "/machines");
+  expect(await screen.findByText("No machines yet.")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Add one" })).toBeNull();
 });
 
 test("a partition's tile tells the cores that run or wait in Slurm, all that are taken, and when a new task starts", async () => {
@@ -233,23 +222,4 @@ test("machines over SSH and Slurm partitions stand in sections of their own, onc
   filter("gpu");
   expect(headings()).toEqual([]);
   expect(screen.getByText("No machine matches.")).toBeTruthy();
-});
-
-test("admins can add a partition of a Slurm cluster, which has fields of its own", async () => {
-  const added = partition({ status: "unprobed" });
-  const writes = serveMachines([], { "POST /api/admin/machines": () => json(added, 201) });
-  renderApp(<Machines me={user(true)} />, "/machines");
-  await userEvent.click(await screen.findByLabelText("Partition of a Slurm cluster"));
-  expect(screen.queryByText("curl | sudo sh")).toBeNull();
-  expect(screen.queryByLabelText("SSH user")).toBeNull();
-  const button = screen.getByRole("button", { name: "Add partition" }) as HTMLButtonElement;
-  for (const [label, text] of [["Name", "cluster"], ["Login node", "login"], ["Port", "2222"], ["Partition", "batch"]] as const) await userEvent.type(screen.getByLabelText(label), text);
-  expect(button.disabled).toBe(true); // it must be said how much of it slaim may take
-  await userEvent.type(screen.getByLabelText("Max cores"), "64");
-  await userEvent.type(screen.getByLabelText("Work directory"), "/scratch/{{user}/slaim"); // a brace is typed as two
-  await userEvent.type(screen.getByLabelText(/^Jump host/), "gate:2222");
-  await userEvent.type(screen.getByLabelText(/^Setup line/), "module load slurm");
-  await userEvent.click(button);
-  expect(await screen.findByText("cluster added. It is ready once a user has connected an account that works there")).toBeTruthy();
-  expect(writes).toEqual([{ path: "POST /api/admin/machines", body: { name: "cluster", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", labels: [], capCores: 64, slurm: { partition: "batch", jumpHost: "gate:2222", setup: "module load slurm" } } }]);
 });

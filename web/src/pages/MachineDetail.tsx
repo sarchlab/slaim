@@ -9,10 +9,11 @@ import { Fact, Notice, Page, QueryError, Section, StateChip } from "../component
 import { CapacityChart, CapacityKey } from "../components/charts.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
-import { chartsOf, currentUse, expectedStarts, LimitFields, limitsOf, MACHINE_CHANGED, MACHINES, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { chartsOf, currentUse, expectedStarts, MACHINE_CHANGED, MACHINES, PartitionKey, statusOf, useMachineHistory } from "../components/machine.tsx";
+import { ChangeLimits, limitText } from "../components/MachineLimits.tsx";
 import { SegmentBar } from "../components/marks.tsx";
-import { AccessState } from "../components/SlurmAccounts.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
+import { AccessState, YourAccount } from "../components/SlurmAccounts.tsx";
 import { ago, by, cores, count, duration, memory, num, plural, size } from "../format.ts";
 import { TONE_COLOR } from "../theme.ts";
 
@@ -44,33 +45,6 @@ function SshSettings({ machine: m, onClose }: { machine: Machine; onClose: () =>
             onChange={(e) => setForm({ ...form, workDir: e.currentTarget.value })}
           />
           <Button type="submit" loading={save.isPending} disabled={!form.sshUser.trim() || !form.workDir.trim()}>Save and probe</Button>
-        </Stack>
-      </form>
-    </Modal>
-  );
-}
-
-/** Changes how much slaim may use of a machine. */
-function Limits({ machine: m, onClose }: { machine: Machine; onClose: () => void }) {
-  const shown = (n: number | null) => (n === null ? "" : String(n));
-  const [form, setForm] = useState({ capCores: shown(m.capCores), capMemoryGb: shown(m.capMemoryMb && m.capMemoryMb / 1024), capGpus: shown(m.capGpus) });
-  const save = useAction({
-    run: () => {
-      const { capCores = null, capMemoryMb = null, capGpus = null } = limitsOf(form);
-      return api<Machine>("PUT", `${ADMIN}/${m.name}/limits`, { capCores, capMemoryMb, capGpus });
-    },
-    success: `Limits of ${m.name} saved`,
-    invalidates: [...MACHINE_CHANGED, "/api/admin/audit"],
-  });
-  return (
-    <Modal opened onClose={onClose} title={`Limits of ${m.name}`}>
-      <form onSubmit={(e) => (e.preventDefault(), save.mutate(undefined, { onSuccess: onClose }))}>
-        <Stack gap="sm" align="flex-start">
-          <Text size="sm">How much Slaim may use of it at most. If you lower a limit, running tasks go on.</Text>
-          <SimpleGrid cols={2} spacing="sm" w="100%">
-            <LimitFields slurm={m.slurm !== null} form={form} onChange={(change) => setForm({ ...form, ...change })} />
-          </SimpleGrid>
-          <Button type="submit" loading={save.isPending} disabled={m.slurm !== null && !form.capCores.trim()}>Save</Button>
         </Stack>
       </form>
     </Modal>
@@ -109,13 +83,11 @@ function MachineActions({ machine: m }: { machine: Machine }) {
   // Its page is gone with it, also for the back button.
   const removeMachine = (force: boolean) => remove.mutate({ force }, { onSuccess: () => navigate("/machines", { replace: true }) });
   const busy = post.isPending || remove.isPending;
-  const [editingLimits, setEditingLimits] = useState(false);
   const [editingSsh, setEditingSsh] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
 
   return (
     <>
-      {editingLimits && <Limits machine={m} onClose={() => setEditingLimits(false)} />}
       {editingSsh && <SshSettings machine={m} onClose={() => setEditingSsh(false)} />}
       {editingNote && <MachineNote machine={m} onClose={() => setEditingNote(false)} />}
       <Menu position="bottom-end" withinPortal>
@@ -131,7 +103,6 @@ function MachineActions({ machine: m }: { machine: Machine }) {
             {m.draining ? "Undrain" : "Drain"}
           </Menu.Item>
           <Menu.Item onClick={() => setEditingNote(true)}>Note</Menu.Item>
-          <Menu.Item onClick={() => setEditingLimits(true)}>Limits</Menu.Item>
           {!m.slurm && <Menu.Item onClick={() => setEditingSsh(true)}>SSH settings</Menu.Item>}
           <Menu.Divider />
           <Menu.Item
@@ -257,10 +228,10 @@ function PartitionFacts({ slurm: { partition, jumpHost, setup, sbatchArgs, size:
 }
 
 /** For admins: whose tasks can start on a partition, and why not those of others. */
-function Accounts({ machine: m }: { machine: Machine }) {
+function AllAccounts({ machine: m }: { machine: Machine }) {
   const accounts = useApiQuery<SlurmAccess[]>(`${ADMIN}/${m.name}/accounts`, { poll: POLL.slow });
   return (
-    <Section title="Accounts" hint="Users connect their own accounts on the Account page. One that does not work is tried again every few minutes; but if the compute nodes did not see a task's directory, only when its user checks again.">
+    <Section title="All users' accounts" hint="Users connect their own. An account that does not work is tried again every few minutes; but if the compute nodes did not see a task's directory, only when its user checks again.">
       <DataTable
         rows={accounts.data}
         error={accounts.error} updatedAt={accounts.dataUpdatedAt}
@@ -299,9 +270,10 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
           {m.error && <Notice tone="bad">{m.error}</Notice>}
           {m.inSlurm?.accounts.working === 0 && (
             <Notice title="It waits for an account that works">
-              Slaim uses a Slurm cluster through its users' own accounts, and none works on this partition now. Connect yours on the <Link href="/account">Account page</Link>.
+              Slaim uses a Slurm cluster through its users' own accounts, and none works on this partition now. Connect yours below.
             </Notice>
           )}
+          {m.slurm && <YourAccount machine={m.name} />}
           <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">
             <Fact
               label="Cores"
@@ -310,6 +282,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
             <Fact label="Memory" value={<Use scheduled={m.scheduledMemoryMb} measured={now.memoryInUseMb} measuredAs="in use" total={m.capacity.memoryMb} format={memory} warnWhenFull />} />
           </SimpleGrid>
           <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
+            <Fact label="Limit" value={<Group gap="xs">{limitText(m) ?? "none, all of the machine"}{me.isAdmin && <ChangeLimits machine={m} />}</Group>} />
             <Fact label="Running tasks" value={`${count(m.runningTasks)}${m.inSlurm?.waitingTasks ? `, ${count(m.inSlurm.waitingTasks)} of them waiting in Slurm` : ""}`} />
             <Fact label="Queue" value={<Queue machine={m} />} />
             {m.capacity.gpus > 0 && <Fact label="GPUs" value={`${count(m.usedGpus)} / ${count(m.capacity.gpus)} in use`} />}
@@ -323,7 +296,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
           </SimpleGrid>
           {m.note && <Fact label="Note" value={<span style={{ whiteSpace: "pre-wrap" }}>{m.note}</span>} />}
           <History machine={m} />
-          {m.slurm && me.isAdmin && <Accounts machine={m} />}
+          {m.slurm && me.isAdmin && <AllAccounts machine={m} />}
           {me.isAdmin && (
             <p className="sub">
               To remove the machine: drain it, wait for its tasks to finish, then remove it; tasks still in its queue go back to the global queue.

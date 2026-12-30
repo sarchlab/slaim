@@ -6,7 +6,7 @@ import { POLL, SAMPLE_MS, useApiQuery } from "../api/hooks.ts";
 import type { Attention, ClusterSummary, Machine, UsageSample, UserUsage } from "../api/types.ts";
 import { sessionPath } from "../components/agent.tsx";
 import { QueryError } from "../components/bits.tsx";
-import { StackedArea, type Series } from "../components/charts.tsx";
+import { UseChart, type Series } from "../components/charts.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { machinePath } from "../components/machine.tsx";
 import { Kpi, SegmentBar, colorOfUser, USER_COLOR_COUNT, UserColors, UserName, userSlotsLike, type UserSlots } from "../components/marks.tsx";
@@ -249,13 +249,11 @@ export function Cluster() {
       <div className="columns">
         <div>
           <section className="section">
-            <h2>Cores in use, last 24 hours</h2>
-            <p className="sub">By user. The dashed line is tasks waiting (right axis).</p>
-            <StackedArea
+            <h2>Last 24 hours</h2>
+            <UseChart
               times={samples.map((x) => x.at)}
               series={series}
-              line={samples.map((x) => x.waiting)}
-              lineLabel="tasks waiting"
+              waiting={samples.map((x) => x.waiting)}
               capacity={s.cores.capacity}
               from={now - DAY}
               to={now}
