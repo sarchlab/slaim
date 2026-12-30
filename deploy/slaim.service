@@ -14,7 +14,7 @@
 #
 # Adjust the paths below to where you put Slaim and its data.
 [Unit]
-Description=slaim head (cluster job scheduler)
+Description=Slaim head (cluster job scheduler)
 After=network-online.target
 Wants=network-online.target
 

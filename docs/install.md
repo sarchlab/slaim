@@ -161,8 +161,10 @@ Every submission costs a run of that model, or a share of one; the Policy agent 
 
 ## The first job
 
-Create an API token on the Account page and give it to your agent, with the address of the
-instructions that the head serves for agents, and say what you want to run:
+Create an API token on the Account page and give it to your agent in the environment
+variable `SLAIM_TOKEN`. The token has all your rights: keep it out of chats and repositories,
+and revoke it on the Account page when it is no longer needed. Then give your agent the address
+of the instructions that the head serves for agents, and say what you want to run:
 
 > Read `https://<head>/llms.txt`. My Slaim token is in `SLAIM_TOKEN`. Submit a job of
 > three tasks that each run `uname -a`, and show me what they print.

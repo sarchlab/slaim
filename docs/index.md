@@ -33,8 +33,7 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 
 ## Your agents submit the work
 
-Make your agent a token of its own on the Account page: with it the agent acts as you, until
-you revoke it. The rest it learns from `llms.txt`.
+[Generate a token](./install.md#the-first-job) for your agent, and it submits jobs on your behalf.
 
 <div class="exchange">
 <blockquote>
@@ -62,7 +61,7 @@ Slaim can also fetch work from [a service of yours](./task-sources.md).
 
 ## Say what you want in your own words
 
-The policy agent, an LLM, reads it and fills the machines' queues.
+Any weird requirement or demand? Just say it. The policy agent, an LLM, understands you, or asks.
 
 <div class="wish">
 <blockquote>
@@ -96,7 +95,7 @@ The policy agent, an LLM, reads it and fills the machines' queues.
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 5 ? 'marked' : 'task'"></i></div>
 <div class="scale" aria-hidden="true"><span style="left: 0">starts first</span><span style="left: 100%" class="end">starts last</span></div>
-<p>The job's tasks move to the front, ahead of a big sweep.</p>
+<p>The job's tasks move to the front, ahead of a big sweep. After Friday they wait their turn again.</p>
 </div>
 </div>
 
@@ -178,14 +177,14 @@ Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What goes first</th></tr>
 <tr>
-<td><div class="strip" aria-hidden="true"><i v-for="n in 12" :class="n <= 3 ? 'marked' : 'task'"></i></div><div class="scale"><span>due Friday</span></div><p>What an LLM moves to the front</p></td>
+<td><div class="strip" aria-hidden="true"><i v-for="n in 12" :class="n <= 3 ? 'marked' : 'task'"></i></div><div class="scale"><span>until Friday</span></div><div class="strip" aria-hidden="true"><i v-for="n in 12" :class="n >= 6 && n <= 8 ? 'marked' : 'task'"></i></div><div class="scale"><span>after Friday</span></div><p>What an LLM moves to the front, for as long as it is urgent</p></td>
 <td><div class="sum"><span>age</span><span>fair share</span><span>partition</span></div><p>Factors, added up by <a href="https://slurm.schedmd.com/priority_multifactor.html">weights</a> that admins set</p></td>
 </tr>
 </tbody>
 <tbody>
-<tr><th colspan="2" scope="rowgroup">Why a task waits</th></tr>
+<tr><th colspan="2" scope="rowgroup">How it explains itself</th></tr>
 <tr>
-<td><div class="said">“After the paper runs, which are due on Friday.”</div><p>The agent's reason, in the task's history</p></td>
+<td><div class="said">“Moved to the front: the paper is due on Friday.”</div><p>The agent's reason, on record</p></td>
 <td><div class="said"><code>(Priority)</code></div><p>A <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, in <code>squeue</code></p></td>
 </tr>
 </tbody>
@@ -200,28 +199,33 @@ Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 
 <p class="note">Slurm as <a href="https://slurm.schedmd.com/documentation.html">its documentation</a> describes version 26.11.</p>
 
-<div class="columns">
+<div class="columns choice">
 <div>
 
-### Choose Slaim if
+<div class="users" aria-hidden="true"><i v-for="n in 24" :class="`user-${[1, 2, 1, 3, 2, 3, 1, 2, 3, 1, 3, 2, 3, 1, 2, 2, 1, 3, 2, 3, 1, 3, 2, 1][n - 1]}`"></i></div>
 
-- Your team works through AI agents.
-- What matters changes from day to day.
-- Your machines are a mix, from Macs to Slurm partitions.
-- Everybody on the team trusts the others.
+### Choose Slaim if you want
+
+**Ease of use** Say it in a sentence, or let your agent do it.
+
+**Smooth collaboration** Everybody's wishes in one place, and a reason for each decision.
+
+**Less tuning** A rough guess at the memory will do: the agent learns from earlier tasks.
 
 </div>
 <div>
 
-### Choose Slurm if
+<div class="users apart" aria-hidden="true"><b v-for="n in 3"><i v-for="m in 8"></i></b></div>
 
-- Users must be kept apart. In Slaim [they are not](./policy-agent.md#what-it-does-not-do).
-- One program must run on several machines at once.
-- Jobs must get [GPUs of their own](https://slurm.schedmd.com/gres.html). Slaim [only counts them](./how-tasks-run.md#gpus).
-- Memory limits must be [enforced](https://slurm.schedmd.com/cgroups.html). Slaim itself [does not](./how-tasks-run.md#memory).
-- Priorities and [user limits](https://slurm.schedmd.com/resource_limits.html) must follow fixed rules.
+### Choose Slurm if you want
 
-<p class="note">Slurm does the last three once its admins have set it up for them.</p>
+**Certainty** Fixed rules decide, and memory limits are [enforced](https://slurm.schedmd.com/cgroups.html).
+
+**Absolute control** Users are kept apart, and jobs get [GPUs of their own](https://slurm.schedmd.com/gres.html).
+
+Slurm's admins have to set that up. Slaim [keeps no users apart](./policy-agent.md#what-it-does-not-do),
+[enforces no memory limits](./how-tasks-run.md#memory) itself and [only counts GPUs](./how-tasks-run.md#gpus).
+A program that spans machines, as with MPI, needs Slurm.
 
 </div>
 </div>

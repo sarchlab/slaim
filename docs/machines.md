@@ -72,8 +72,10 @@ values; files of earlier tasks stay where they were written.
 How much Slaim may use of a machine can be changed at any time, with "Limits" on
 the machine's page (`PUT /api/admin/machines/<name>/limits` with `capCores`,
 `capMemoryMb` and `capGpus`, each a number, or null for all there is). It counts
-at once, and the policy agent is told. A task starts only if it fits within the limits,
-whatever the agent decides, so a bound that must not depend on an LLM belongs here.
+at once, and the policy agent is told. A task starts only if the cores and GPUs that it
+declares and the memory that is booked for it fit within the limits, whatever the agent
+decides, so a bound that must not depend on an LLM belongs here. What a running program
+really takes is not bound by them.
 A lower limit stops nothing: running tasks go on, and new ones start once there is room
 below it. Pending tasks that are too large for it go back to the global queue.
 

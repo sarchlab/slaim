@@ -131,14 +131,15 @@
 .versus tbody th { padding: 14px 0 10px; border-top: 1px solid var(--vp-c-divider); color: var(--vp-c-text-2); font-size: 15px; font-weight: 500; }
 .versus td { padding-bottom: 28px; }
 .versus tr > :first-child:not(:only-child) { padding-right: clamp(8px, 3vw, 44px); }
-.versus tr > :last-child:not(:only-child) { padding-left: clamp(8px, 3vw, 44px); } /* In line with the two lists below. */
+.versus tr > :last-child:not(:only-child) { padding-left: clamp(8px, 3vw, 44px); } /* In line with the two columns below. */
 .versus td p { margin-top: 10px; font-size: 16px; line-height: 1.45; }
 .home .versus .note { margin-top: 0; padding-top: 14px; border-top: 1px solid var(--vp-c-divider); max-width: none; color: var(--vp-c-text-2); font-size: 14px; }
 
 .slip, .sheet { height: clamp(124px, 17vw, 212px); padding: clamp(10px, 2.2vw, 28px); border-radius: 4px; }
 .slip { background: var(--brand-accent); color: #023047; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 1.6rem), calc(100% - 1.6rem) 100%, 0 100%); font-size: clamp(21px, 3.9vw, 50px); font-weight: 600; line-height: 1.1; letter-spacing: -0.03em; text-wrap: balance; }
 .sheet { border: 1px solid var(--vp-c-border); font-family: var(--vp-font-family-mono); font-size: clamp(14px, 1.6vw, 19px); line-height: 1.6; white-space: nowrap; }
-.versus .strip { grid-template-columns: repeat(12, 1fr); }
+.versus .strip { grid-template-columns: repeat(12, 1fr); height: 26px; }
+.versus .scale + .strip { margin-top: 12px; }
 .sum { display: grid; grid-template-columns: 2fr 5fr 5fr; gap: 3px; color: var(--vp-c-text-2); font-size: clamp(13px, 1.4vw, 14px); line-height: 20px; }
 .sum span::before { content: ""; display: block; height: 40px; margin-bottom: 6px; background: var(--vp-c-border); border-radius: 2px; }
 .said { font-size: clamp(17px, 2vw, 24px); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
@@ -147,7 +148,18 @@
 td:first-child .box { border-color: var(--brand-mark); }
 td:first-child .box b { background: var(--vp-c-brand-soft); }
 
-/* ---- two lists side by side, and the lab */
+/* Three users' tasks: mixed in one row, or behind walls. */
+.users { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; margin-bottom: 24px; padding: 8px; border: 1px solid var(--brand-mark); border-radius: 4px; }
+.users i { height: 28px; background: var(--vp-c-border); border-radius: 2px; }
+.users .user-1 { background: var(--brand-mark); }
+.users .user-2 { background: var(--brand-accent); }
+.users .user-3 { background: var(--vp-c-text-1); }
+.users.apart { grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 0; border: 0; }
+.users b { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 8px; border: 1px solid var(--vp-c-text-2); border-radius: 4px; }
+.choice p, .choice h3 + p { margin-top: 24px; }
+.choice strong { display: block; margin-bottom: 4px; font-size: clamp(26px, 2.8vw, 34px); font-weight: 700; line-height: 1.15; letter-spacing: -0.03em; }
+
+/* ---- two columns, and the lab */
 
 .columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px clamp(32px, 6vw, 88px); margin-top: clamp(40px, 5vw, 64px); }
 .columns ul { margin-top: 16px; padding: 0; list-style: none; }
