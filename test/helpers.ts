@@ -103,6 +103,7 @@ export function testCluster(
     fetch: options.fetch,
   });
   if (options.monitor || slaim.store.getParam("monitor") === undefined) slaim.store.setParam("monitor", options.monitor ?? { unreachableAfterPolls: 2 });
+  slaim.store.newRunTag = () => RUN_TAG;
   slaim.store.upsertUser("alice", false);
   slaim.store.upsertUser("bob", false);
 
@@ -176,8 +177,11 @@ export async function turnAgent(c: TestCluster, on: boolean): Promise<void> {
   else for (const { id } of c.slaim.settings.agentModels()) await c.api("admin", "DELETE", `${MODELS}/${id}`);
 }
 
+/** The `runTag` of all attempts in a `testCluster`, where a real head makes one for each. It has digits only, as a real one can, and must not pass for a number. */
+const RUN_TAG = "1234567812345678";
+
 /** The run directory of a task attempt such as "1-0", by default of alice's job 1. */
-export const dir = (attempt: string, jobId = 1, user = "alice") => `users/${user}/jobs/${jobId}/${attempt}`;
+export const dir = (attempt: string, jobId = 1, user = "alice") => `users/${user}/jobs/${jobId}/${attempt}-${RUN_TAG}`;
 
 /** A job of `n` tasks, each `./sim --seed <i>`, declaring 1 core and 1000 MB unless overridden. */
 export const job = (n: number, overrides: Record<string, unknown> = {}) => ({

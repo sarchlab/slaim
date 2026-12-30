@@ -15,6 +15,12 @@ describe("config", () => {
     expect(() => parseConfig({ auth: { admins: ["../escape"] } })).toThrow(/not a GitHub username/);
   });
 
+  it("takes the public URL without a slash at its end, as paths are put after it", () => {
+    for (const url of ["https://head.example.ts.net", "https://example.com/slaim"]) {
+      for (const end of ["", "/", "//"]) expect(parseConfig({ publicUrl: url + end }).publicUrl).toBe(url);
+    }
+  });
+
   it("refuses the keys that have left the config file, and says where they went", () => {
     for (const key of ["ssh", "monitor", "agent"]) {
       expect(() => parseConfig({ [key]: {} })).toThrow(new RegExp(`"${key}" is no longer supported: it is set in the Admin console now`));

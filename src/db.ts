@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { addressKey, type Login, type PartitionSize } from "./executor/types.ts";
@@ -29,6 +29,9 @@ const STEPS = [
   // To 15: how long Slurm is asked to let a task run is now also the policy
   // agent's to decide. It has decided it for none of the tasks that are there.
   "ALTER TABLE tasks ADD COLUMN askMinutes INTEGER;",
+  // To 16: the name of an attempt's directory ends in a random tag. Those that
+  // are there have none, and keep their names.
+  "ALTER TABLE tasks ADD COLUMN runTag TEXT;",
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
@@ -160,6 +163,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   queuePos INTEGER,                -- pending: its place in the machine's queue, the lowest first, its own (queue_ends); running: the place it had, until the start is sent
   enqueuedAt INTEGER,              -- pending: since when
   attempt INTEGER NOT NULL DEFAULT 0,
+  runTag TEXT,                     -- the random part of the name of this attempt's directory (runDir); null: it has not begun, or did so before version 16
   exitCode INTEGER,
   peakMemoryMb REAL,
   placedAt INTEGER,                -- the dispatcher began to start it; on a partition: it was sent to Slurm
@@ -614,6 +618,8 @@ export interface Task extends Resources {
   /** Of a pending task: when it was put in the machine's queue. */
   enqueuedAt: number | null;
   attempt: number;
+  /** The random end of the name of this attempt's directory on the machine, `<id>-<attempt>-<runTag>`. Null until the attempt begins; also in one that began before there were tags, whose directory is `<id>-<attempt>`. */
+  runTag: string | null;
   /** Null until it exited; also in a task that failed without having run, as an input file was missing. */
   exitCode: number | null;
   peakMemoryMb: number | null;
@@ -1214,13 +1220,19 @@ export const admits = (m: Machine, params: Pick<SchedulerParams, "memoryReserve"
  */
 export const jobDir = (job: Pick<Job, "id" | "user">) => `users/${userKey(job.user)}/jobs/${job.id}`;
 
-/** Where a task attempt lives on its worker, under the work directory. It also identifies the attempt. */
-export const runDir = (job: Pick<Job, "id" | "user">, t: { id: number; attempt: number }) => `${jobDir(job)}/${t.id}-${t.attempt}`;
+/**
+ * Where a task attempt lives on its worker, under the work directory. It also
+ * identifies the attempt, once that has begun. No other one ever gets the same,
+ * not even from another database: a new one, or a copy that was put back,
+ * counts its tasks through the same numbers again.
+ */
+export const runDir = (job: Pick<Job, "id" | "user">, t: Pick<Task, "id" | "attempt" | "runTag">) =>
+  `${jobDir(job)}/${t.id}-${t.attempt}${t.runTag === null ? "" : `-${t.runTag}`}`;
 
 /** Whose task attempt a run directory is, as a `userKey`. */
 export const ownerOf = (dir: string): string => dir.split("/")[1]!;
 /** Of which task it is one, by id. */
-const taskOf = (dir: string): number => Number(/(\d+)-\d+$/.exec(dir)![1]);
+const taskOf = (dir: string): number => Number.parseInt(dir.split("/").at(-1)!);
 
 /** Of a task: it is on a partition, and Slurm has not been seen to start it. */
 const WAITS_IN_SLURM = "(state = 'running' AND startedAt IS NULL AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL))";
@@ -2521,13 +2533,16 @@ export class Store {
     return { tasks, runs, tasksNotShown, next: tasksNotShown ? next : null };
   }
 
+  /** The `runTag` of an attempt that begins. Tests put one in its place that they know. */
+  newRunTag = (): string => randomBytes(8).toString("hex");
+
   /** The dispatcher begins to start a pending task; one `forSlurm` is handed over later (`recordHandOver`). False if it is no longer pending. */
   startTask(id: number, forSlurm = false): boolean {
     return this.transaction(() => {
       const now = Date.now();
       const started = this.run(
-        "UPDATE tasks SET state = 'running', placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL, takeBackUntil = NULL WHERE id = ? AND state = 'pending'",
-        forSlurm ? null : now, id,
+        "UPDATE tasks SET state = 'running', runTag = ?, placedAt = ?, startedAt = NULL, peakMemoryMb = NULL, slurmReason = NULL, slurmStartsAt = NULL, takeBackUntil = NULL WHERE id = ? AND state = 'pending'",
+        this.newRunTag(), forSlurm ? null : now, id,
       ).changes > 0;
       if (!started) return false;
       if (!forSlurm) this.record("running", "started", "t.id = ?", [id]);
@@ -2661,7 +2676,7 @@ export class Store {
   private requeue(t: Task, kill: boolean): void {
     if (kill) this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
     this.run(
-      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, askMinutes = NULL, attempt = attempt + 1, placedAt = NULL, startedAt = NULL, node = NULL WHERE id = ?",
+      "UPDATE tasks SET state = 'queued', machine = NULL, queuePos = NULL, enqueuedAt = NULL, bookedMemoryMb = NULL, askMinutes = NULL, attempt = attempt + 1, runTag = NULL, placedAt = NULL, startedAt = NULL, node = NULL WHERE id = ?",
       t.id,
     );
   }
@@ -2678,7 +2693,7 @@ export class Store {
       const t = this.stillRunning(attempt);
       if (!t) return false;
       this.record("pending", "start_not_sent", "t.id = ?", [t.id]);
-      this.run("UPDATE tasks SET state = 'pending', attempt = attempt + 1, placedAt = NULL, startedAt = NULL WHERE id = ?", t.id);
+      this.run("UPDATE tasks SET state = 'pending', attempt = attempt + 1, runTag = NULL, placedAt = NULL, startedAt = NULL WHERE id = ?", t.id);
       return true;
     });
   }

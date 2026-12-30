@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { OLDEST_SCHEMA_VERSION, SCHEMA_VERSION, SchemaVersionError, Store } from "../src/db.ts";
+import { FakeExecutor } from "../src/executor/fake.ts";
 import { snapshot } from "../src/policy/tools.ts";
-import { tempDir } from "./helpers.ts";
+import { dir, tempDir, testCluster } from "./helpers.ts";
 
 const versionOf = (path: string) => {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -235,5 +236,50 @@ describe("the database's schema version", () => {
       store.close();
       db.close();
     });
+  });
+
+  /** Version 15, of v0.1.0: the directory of an attempt was named only by the task and the attempt. */
+  it("of version 15 is converted, and what is on the machines is found where it is", async () => {
+    const dataDir = tempDir();
+    const db = new DatabaseSync(join(dataDir, "slaim.db"));
+    db.exec(schemaOf("77cfddf"));
+    // Tasks: one succeeded, one runs, one was lost and waits in m1's queue again, and one was taken back from Slurm.
+    db.exec(`
+      INSERT INTO users (login, createdAt) VALUES ('alice', 1);
+      INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, gpus, createdAt) VALUES ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 0, 1);
+      INSERT INTO machines (name, host, slurm, workDir, createdAt) VALUES ('cluster', 'login', '{"partition":"batch","jumpHost":null,"setup":null,"sbatchArgs":null,"size":null}', 'slaim', 1);
+      INSERT INTO sessions (user, openingId, createdAt) VALUES ('alice', 1, 1);
+      INSERT INTO messages (sessionId, author, text, at) VALUES (1, 'alice', '', 1);
+      INSERT INTO jobs (user, sessionId, token, defaultResources, waitingSince, createdAt) VALUES ('alice', 1, 't', '{}', 1, 1);
+      INSERT INTO tasks (jobId, idx, command, cores, memoryMb, gpus, diskMb, fingerprint, commandKey, state, machine, queuePos, enqueuedAt, attempt, exitCode, placedAt, startedAt, finishedAt, bookedMemoryMb) VALUES
+        (1, 0, './x 0', 1, 100, 0, 0, './x _', 'a', 'succeeded', 'm1', NULL, 1, 1, 0, 2, 2, 3, 100),
+        (1, 1, './x 1', 1, 100, 0, 0, './x _', 'b', 'running', 'm1', NULL, 1, 0, NULL, 2, 2, NULL, 100),
+        (1, 2, './x 2', 1, 100, 0, 0, './x _', 'c', 'pending', 'm1', 1, 1, 1, NULL, NULL, NULL, NULL, 100),
+        (1, 3, './x 3', 1, 100, 0, 0, './x _', 'd', 'queued', NULL, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL);
+      INSERT INTO pending_kills VALUES ('m1', 'users/alice/jobs/1/3-0'), ('cluster', 'users/alice/jobs/1/4-0');
+      PRAGMA user_version = 15;
+    `);
+    db.close();
+    const executor = new FakeExecutor();
+    const old = (attempt: string) => `users/alice/jobs/1/${attempt}`;
+    const { tasks, killed } = executor.addWorker("m1");
+    for (const attempt of ["1-1", "2-0", "3-0"]) {
+      tasks.set(old(attempt), { spec: { runDir: old(attempt), command: "", env: {} }, status: { state: "running", peakMemoryMb: null, memoryMb: null }, files: new Map([["result", `of ${attempt}`]]) });
+    }
+
+    const c = testCluster({ dataDir, executor });
+    expect(versionOf(join(dataDir, "slaim.db"))).toBe(SCHEMA_VERSION);
+    expect(c.slaim.store.awaitingKill()).toEqual(new Map([[4, "cluster"]]));
+    await c.tick();
+    expect(killed).toEqual([old("3-0")]);
+    expect((await c.api("alice", "GET", "/api/tasks/1/files/result")).body).toBe("of 1-1");
+    executor.finish(old("2-0"), 0);
+    await c.tick();
+    expect((await c.api("alice", "GET", "/api/tasks/2")).body).toMatchObject({ state: "succeeded", attempt: 0, runTag: null });
+    expect((await c.api("alice", "GET", "/api/tasks/2/files/result")).body).toBe("of 2-0");
+    // The first attempt since then has a directory of the new kind.
+    expect((await c.api("alice", "GET", "/api/tasks/3")).body).toMatchObject({ state: "running", attempt: 1 });
+    expect([...tasks.keys()]).toEqual([old("1-1"), old("2-0"), old("3-0"), dir("3-1")]);
+    await c.slaim.stop();
   });
 });

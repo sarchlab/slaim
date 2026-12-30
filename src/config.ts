@@ -19,8 +19,8 @@ export const GITHUB_LOGIN = /^[A-Za-z0-9-]+$/;
 const configSchema = z.strictObject({
   /** Address and port the HTTP server binds to. */
   listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().default(8420) }).prefault({}),
-  /** URL at which workers and users reach this server; given to tasks as SLAIM_URL. */
-  publicUrl: z.string().default("http://127.0.0.1:8420"),
+  /** URL at which workers and users reach this server, without a slash at its end; given to tasks as SLAIM_URL. */
+  publicUrl: z.string().default("http://127.0.0.1:8420").transform((url) => url.replace(/\/+$/, "")),
   auth: z
     .strictObject({
       /** GitHub usernames made admins at every start-up. */

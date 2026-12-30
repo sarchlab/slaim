@@ -16,9 +16,11 @@ default, in the home of the account that the tasks run under; a partition of a S
 cluster may have it outside of the homes.
 
 Each task runs as `sh` in its own directory on a worker,
-`<work directory>/users/<user>/jobs/<job>/<task>-<attempt>/`, with `stdout` and
-`stderr` captured there. On a Slurm cluster a task runs under the account of its owner,
-and its job in Slurm is named after its directory.
+`<work directory>/users/<user>/jobs/<job>/<task>-<attempt>-<tag>/`, with `stdout` and
+`stderr` captured there. The tag is random, so that no attempt ever gets the directory of
+another: a head whose database is new, or was put back from a copy, gives the same numbers
+again. The API has it as the task's `runTag`. On a Slurm cluster a task runs under the
+account of its owner, and its job in Slurm is named after its directory.
 
 ## Input files
 
