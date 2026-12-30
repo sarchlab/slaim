@@ -43,9 +43,9 @@ and fetch what comes out.
 <p>“Run the cache sweep on the cluster. <mark>I need it for Friday's paper deadline.</mark>”</p>
 <footer>You, to your own agent. The job is made up.</footer>
 </blockquote>
-<ol>
+<ol role="list">
 <li>It reads how this slaim works.<code>GET /llms.txt</code></li>
-<li>It submits a job of 240 tasks, and passes your wish on as its intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
+<li>It submits a job of 240 tasks with the simulator as their input, and passes your wish on as its intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
 <li>It uploads the simulator, and lets the job start.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
 <li>It looks now and then how far the job is, and what failed.<code>GET /api/jobs/412/summary</code></li>
 <li>It looks up the job's tasks, and fetches the result of each.<code>GET /api/jobs/412/tasks<br>GET /api/tasks/51730/files/result.txt</code></li>
@@ -61,7 +61,7 @@ Work can also come without being submitted: slaim fetches it from
 
 </section>
 
-<section class="wishes">
+<section>
 
 ## Say what you want in your own words
 
@@ -159,7 +159,7 @@ machine [joins with one command](./machines.md#add-a-machine), and an admin appr
 run under their own account.
 
 <figure class="fleet">
-<ul>
+<ul role="list">
 <li><i style="--columns: 1" aria-hidden="true"></i><strong>A Mac mini</strong>8 cores, macOS</li>
 <li><i style="--columns: 4" aria-hidden="true"></i><strong>A workstation</strong>32 cores, Linux</li>
 <li><i style="--columns: 16" aria-hidden="true"></i><strong>A server</strong>128 cores, Linux</li>
@@ -180,7 +180,7 @@ dispatcher starts a task only when the cores and GPUs that it declares, and the 
 it, fit within the machine's [limits](./machines.md#limits), so a bound that must not depend on
 the LLM belongs there. While the agent is away, machines go on starting what is in their queues.
 
-<ol class="flow">
+<ol class="flow" role="list">
 <li class="place"><strong>Global queue</strong><div class="cells" aria-hidden="true"><i v-for="n in 30" class="task"></i></div><span>Every new task waits here.</span></li>
 <li class="mover"><strong>Policy agent</strong><span>an LLM, fills the queues</span></li>
 <li class="place"><strong>A queue for each machine</strong><div class="queues" aria-hidden="true"><div><i v-for="n in 9" class="task"></i></div><div><i v-for="n in 4" class="task"></i></div><div><i v-for="n in 7" class="task"></i></div></div><span>In the order in which they should start, enough for the next half hour or so.</span></li>
@@ -201,7 +201,7 @@ machines, though its support for that is new.
 <thead><tr><th scope="col">slaim</th><th scope="col">Slurm</th></tr></thead>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">How work comes in</th></tr>
-<tr><td>Over a REST API, which agents learn from <code>llms.txt</code>. The website shows people what goes on.</td><td>By <code>sbatch</code>, <code>srun</code> and <code>salloc</code> on the command line, or over a <a href="https://slurm.schedmd.com/rest.html">REST API</a> if the site runs its daemon.</td></tr>
+<tr><td>Over a REST API, which agents learn from <code>llms.txt</code>. The website shows people what goes on.</td><td>By <code>sbatch</code>, <code>srun</code> and <code>salloc</code> on the command line, or over a <a href="https://slurm.schedmd.com/rest.html">REST API</a> if the site runs one.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What goes first</th></tr>
@@ -209,15 +209,15 @@ machines, though its support for that is new.
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">Memory and time</th></tr>
-<tr><td>The job declares its memory, and the agent books more or less by what similar tasks used. There is a time limit only on Slurm.</td><td>The job <a href="https://slurm.schedmd.com/sbatch.html">asks for both</a>, or gets the site's defaults. At its time limit it is ended, unless the site allows it more.</td></tr>
+<tr><td>The job declares its memory, and the agent decides what to book, by what similar tasks used. There is a time limit only on Slurm.</td><td>The job <a href="https://slurm.schedmd.com/sbatch.html">asks for both</a>, or gets the site's defaults.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">How a decision is explained</th></tr>
-<tr><td>In a sentence of the agent's, in the history of the task.</td><td>By a <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, such as <code>Priority</code> or <code>Resources</code>. If the site uses backfill scheduling, there is an <a href="https://slurm.schedmd.com/squeue.html">expected start</a> too.</td></tr>
+<tr><td>In a sentence of the agent's, in the history of the task.</td><td>By a <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, such as <code>Priority</code> or <code>Resources</code>.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What a machine needs</th></tr>
-<tr><td>An SSH server, a shell and common tools.</td><td><a href="https://slurm.schedmd.com/quickstart_admin.html">Slurm's daemon</a>, a key that all nodes share, and the same users and groups as the others.</td></tr>
+<tr><td>An SSH server, a shell and common tools.</td><td><a href="https://slurm.schedmd.com/quickstart_admin.html">Slurm's daemon</a>, and a key that all nodes share.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">Where it runs</th></tr>
@@ -250,7 +250,8 @@ machines, though its support for that is new.
   [only counts them](./how-tasks-run.md#gpus), and uses none on Slurm.
 - Memory limits must be [enforced](https://slurm.schedmd.com/cgroups.html). slaim
   [does not do that](./how-tasks-run.md#memory), unless Slurm does.
-- Shares and [limits](https://slurm.schedmd.com/resource_limits.html) must follow exact rules, not an LLM's judgment.
+- Priorities, and [limits](https://slurm.schedmd.com/resource_limits.html) for each user, must
+  follow fixed rules, not an LLM's judgment.
 
 <p class="note">Slurm does the last three once its admins have set it up for them.</p>
 
