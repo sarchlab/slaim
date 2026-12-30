@@ -1,6 +1,6 @@
 # Machines
 
-A machine is a Linux or macOS computer that slaim reaches over SSH. It needs nothing
+A machine is a Linux or macOS computer that Slaim reaches over SSH. It needs nothing
 installed beyond sshd, a POSIX shell and common tools (curl, ps, tar). Each machine has
 a queue, which the [policy agent](policy-agent.md) fills, and starts the tasks of that
 queue as they fit. A partition of a Slurm cluster can be a machine as well: see
@@ -19,7 +19,7 @@ curl -fsSL https://<head>/join.sh | sudo sh
 It creates the service account (default `slaim`), installs the head's public
 key, shows a link and waits. Open the link on any device, log in as an admin,
 compare the SSH host key with the one in the terminal, and approve. The head
-then connects to the machine and probes it. If slaim can use it, it is
+then connects to the machine and probes it. If Slaim can use it, it is
 registered and ready at once; if not, nothing is changed, and the page says
 why. The command says only that it failed, as the reason can tell how a machine
 is registered. Run it again for a new link then. A link works for an hour, and
@@ -52,7 +52,7 @@ and authorise the head's public key for it first.
 
 ### Add a machine by hand
 
-To give a machine labels, or to limit from the start how much of it slaim may use,
+To give a machine labels, or to limit from the start how much of it Slaim may use,
 add it by hand. Run the command with `--account-only`, which creates the account and
 does not ask to join, then fill in the form under "Add it by hand" on the Machines
 page. The head trusts the host key that such a machine shows at the first
@@ -69,7 +69,7 @@ values; files of earlier tasks stay where they were written.
 
 ## Limits
 
-How much slaim may use of a machine can be changed at any time, with "Limits" on
+How much Slaim may use of a machine can be changed at any time, with "Limits" on
 the machine's page (`PUT /api/admin/machines/<name>/limits` with `capCores`,
 `capMemoryMb` and `capGpus`, each a number, or null for all there is). It counts
 at once, and the policy agent is told. A task starts only if it fits within the limits,
@@ -100,7 +100,7 @@ shows its queue: its tasks, the cores they declare, and how long the oldest has 
 ## How busy the machines are
 
 The Machines page shows all machines side by side, each with its cores and
-memory over the last six hours: what slaim scheduled there and what the whole
+memory over the last six hours: what Slaim scheduled there and what the whole
 machine measured, other processes included. A machine's page shows the last
 day. The head records these every 5 minutes and keeps them for 7 days
 (`GET /api/machines/history`).
@@ -139,7 +139,7 @@ for a new attempt, and the agent is told.
 
 ## Remove a machine
 
-Drain it on its page, wait for its tasks, remove it. slaim refuses while it still has
+Drain it on its page, wait for its tasks, remove it. Slaim refuses while it still has
 cancelled or requeued tasks to kill there (it does so when it next reaches the machine);
 for a machine that is gone for good, the page then offers to force the removal
 (`DELETE /api/admin/machines/<name>?force=true`).

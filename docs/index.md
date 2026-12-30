@@ -1,6 +1,6 @@
 ---
 layout: page
-title: slaim
+title: Slaim
 titleTemplate: Slurm in the AI era
 sidebar: false
 ---
@@ -12,20 +12,20 @@ sidebar: false
 
 <p class="lead">Your agents submit the work. Ours decides where it runs.</p>
 
-slaim is a job scheduler for the machines of a team. People say in plain words what matters
+Slaim is a job scheduler for the machines of a team. People say in plain words what matters
 to them, and a policy agent, an LLM, turns that into a queue for each machine.
 
 <div class="actions">
 
-[Install slaim](./install.md)
+[Install Slaim](./install.md)
 [Try the demo](./development.md#the-demo)
 
 </div>
 </header>
 
 <figure class="screen">
-<img class="on-light" src="/cluster-light.webp" width="2720" height="2034" loading="lazy" alt="slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
-<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2034" loading="lazy" alt="slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-light" src="/cluster-light.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
 <figcaption>The Cluster page of the demo. Its machines and people are made up.</figcaption>
 </figure>
 
@@ -42,7 +42,7 @@ you revoke it. The rest it learns from `llms.txt`.
 <footer>You, to your own agent. The job is made up.</footer>
 </blockquote>
 <ol role="list">
-<li>It reads how slaim works.<code>GET /llms.txt</code></li>
+<li>It reads how Slaim works.<code>GET /llms.txt</code></li>
 <li>It submits 240 tasks that need the simulator, with your wish as the intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
 <li>It uploads the simulator and starts the job.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
 <li>It checks on progress and failures.<code>GET /api/jobs/412/summary</code></li>
@@ -54,7 +54,7 @@ you revoke it. The rest it learns from `llms.txt`.
 </blockquote>
 </div>
 
-slaim can also fetch work from [a service of yours](./task-sources.md).
+Slaim can also fetch work from [a service of yours](./task-sources.md).
 
 </section>
 
@@ -144,7 +144,7 @@ Every decision is on record with its reason, and so is
 
 ## All your machines in one place
 
-slaim works over SSH and needs no software of its own on them. A Linux or macOS machine
+Slaim works over SSH and needs no software of its own on them. A Linux or macOS machine
 [joins with one command](./machines.md#add-a-machine) and an admin's approval, and a
 [Slurm partition](./slurm.md) counts as a machine too.
 
@@ -162,12 +162,12 @@ slaim works over SSH and needs no software of its own on them. A Linux or macOS 
 
 <section class="versus">
 
-## slaim and Slurm
+## Slaim and Slurm
 
-slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves out GPUs.
+Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves out GPUs.
 
 <table>
-<thead><tr><th scope="col">slaim</th><th scope="col">Slurm</th></tr></thead>
+<thead><tr><th scope="col">Slaim</th><th scope="col">Slurm</th></tr></thead>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What you write</th></tr>
 <tr>
@@ -192,7 +192,7 @@ slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What a machine needs</th></tr>
 <tr>
-<td><div class="box"><b>SSH server</b></div><p>No software of slaim's</p></td>
+<td><div class="box"><b>SSH server</b></div><p>No software of Slaim's</p></td>
 <td><div class="box"><b>slurmd</b><b>shared key</b></div><p>Slurm's <a href="https://slurm.schedmd.com/quickstart_admin.html">daemon</a>, and a key that all nodes have</p></td>
 </tr>
 </tbody>
@@ -203,7 +203,7 @@ slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 <div class="columns">
 <div>
 
-### Choose slaim if
+### Choose Slaim if
 
 - Your team works through AI agents.
 - What matters changes from day to day.
@@ -215,10 +215,10 @@ slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 
 ### Choose Slurm if
 
-- Users must be kept apart. In slaim [they are not](./policy-agent.md#what-it-does-not-do).
+- Users must be kept apart. In Slaim [they are not](./policy-agent.md#what-it-does-not-do).
 - One program must run on several machines at once.
-- Jobs must get [GPUs of their own](https://slurm.schedmd.com/gres.html). slaim [only counts them](./how-tasks-run.md#gpus).
-- Memory limits must be [enforced](https://slurm.schedmd.com/cgroups.html). slaim itself [does not](./how-tasks-run.md#memory).
+- Jobs must get [GPUs of their own](https://slurm.schedmd.com/gres.html). Slaim [only counts them](./how-tasks-run.md#gpus).
+- Memory limits must be [enforced](https://slurm.schedmd.com/cgroups.html). Slaim itself [does not](./how-tasks-run.md#memory).
 - Priorities and [user limits](https://slurm.schedmd.com/resource_limits.html) must follow fixed rules.
 
 <p class="note">Slurm does the last three once its admins have set it up for them.</p>
@@ -242,7 +242,7 @@ slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves
 - A private network, and a GitHub account for each user.
 - A model for the policy agent. It [can cost money](./policy-agent.md#what-it-costs), and without
   one new tasks wait.
-- Disk space: slaim [deletes no old jobs](./how-tasks-run.md#outputs).
+- Disk space: Slaim [deletes no old jobs](./how-tasks-run.md#outputs).
 
 </div>
 <div>
@@ -253,7 +253,7 @@ The demo is a made-up cluster of 200 machines on your own computer, and needs no
 
 <div class="actions">
 
-[Install slaim](./install.md)
+[Install Slaim](./install.md)
 [Try the demo](./development.md#the-demo)
 
 </div>
@@ -265,7 +265,7 @@ The demo is a made-up cluster of 200 machines on your own computer, and needs no
 <footer class="lab">
 <a href="https://huscarl.studio"><img class="on-light" src="../web/src/assets/huscarl_lockup_light.svg" width="2250" height="445" loading="lazy" alt="HUSCARL"><img class="on-dark" src="../web/src/assets/huscarl_lockup_dark.svg" width="2250" height="445" loading="lazy" alt="HUSCARL"></a>
 
-slaim is developed at the Human-Centered System & Computer Architecture Lab at William & Mary.
+Slaim is developed at the Human-Centered System & Computer Architecture Lab at William & Mary.
 It is open source, under the [MIT license](https://github.com/sarchlab/slaim/blob/main/LICENSE).
 
 </footer>

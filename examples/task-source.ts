@@ -1,5 +1,5 @@
 /**
- * A task source in one file: a pool of tasks from which slaim fetches work.
+ * A task source in one file: a pool of tasks from which Slaim fetches work.
  * docs/task-sources.md says what the four calls are and what matters in them.
  *
  *     TOKEN=a-long-random-secret node examples/task-source.ts    # http://127.0.0.1:8421
@@ -11,7 +11,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
-/** How often a task is tried before it counts as failed. slaim never tries a failed run again: that is up to the source. */
+/** How often a task is tried before it counts as failed. Slaim never tries a failed run again: that is up to the source. */
 const MAX_TRIES = 3;
 
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
@@ -39,7 +39,7 @@ const JOBS = {
 /** The files that the jobs name, by SHA-256. */
 const ARTIFACTS = { [sha256(PROGRAM)]: PROGRAM };
 
-/** What a task is to do, as slaim is told in a run. */
+/** What a task is to do, as Slaim is told in a run. */
 interface Work {
   command: string;
   resources: { cores: number; memoryMb: number };
@@ -66,16 +66,16 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
       id INTEGER PRIMARY KEY,
       job TEXT NOT NULL,                  -- a key of jobs
       work TEXT NOT NULL,                 -- JSON: Work
-      state TEXT NOT NULL DEFAULT 'open', -- 'running' while slaim has a run of it; at last 'done', 'failed' or 'cancelled'
+      state TEXT NOT NULL DEFAULT 'open', -- 'running' while Slaim has a run of it; at last 'done', 'failed' or 'cancelled'
       result TEXT                         -- JSON: the content of each file that came back
     );
     CREATE TABLE IF NOT EXISTS run (      -- one try at a task
       id TEXT PRIMARY KEY,                -- never used again
       task INTEGER NOT NULL REFERENCES task(id),
-      state TEXT NOT NULL,                -- 'claimed' while slaim has it; then the report's outcome, or 'lost'
+      state TEXT NOT NULL,                -- 'claimed' while Slaim has it; then the report's outcome, or 'lost'
       leaseUntil INTEGER NOT NULL,
       error TEXT,
-      url TEXT                            -- the task's page in slaim
+      url TEXT                            -- the task's page in Slaim
     );
     CREATE INDEX IF NOT EXISTS run_task ON run(task);
   `);
@@ -99,7 +99,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
   }
 
   const calls = {
-    /** Gives out open tasks, each as a new run. Before that, it marks the runs as lost whose lease is over: only from then on they are not slaim's any more. */
+    /** Gives out open tasks, each as a new run. Before that, it marks the runs as lost whose lease is over: only from then on they are not Slaim's any more. */
     claim({ max, leaseSeconds }: { max: number; leaseSeconds: number }) {
       const now = Date.now();
       const lost = db.prepare("UPDATE run SET state = 'lost' WHERE state = 'claimed' AND leaseUntil < ? RETURNING task").all(now) as { task: number }[];
@@ -114,7 +114,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
       return { status: 200, body: { jobs: Object.fromEntries(runs.map(({ job }) => [job, jobs[job]])), runs } };
     },
 
-    /** Keeps runs for slaim, and names those that are not slaim's any more. One whose lease is over is still slaim's, as long as `claim` has not marked it as lost: why throw its work away? */
+    /** Keeps runs for Slaim, and names those that are not Slaim's any more. One whose lease is over is still Slaim's, as long as `claim` has not marked it as lost: why throw its work away? */
     renew({ leaseSeconds, runs }: { leaseSeconds: number; runs: { id: string }[] }) {
       const keep = db.prepare("UPDATE run SET leaseUntil = ? WHERE id = ? AND state = 'claimed'");
       const gone = runs.filter(({ id }) => keep.run(Date.now() + leaseSeconds * 1000, id).changes === 0).map(({ id }) => id);
@@ -124,7 +124,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
     /** Takes what came of a run. */
     report({ id, outcome, error, url, files, missing }: Report) {
       const run = db.prepare("SELECT task, state FROM run WHERE id = ?").get(id) as { task: number; state: string } | undefined;
-      // slaim did not get the answer the last time, and tells it again.
+      // Slaim did not get the answer the last time, and tells it again.
       if (run?.state === outcome) return { status: 200, body: {} };
       if (run?.state !== "claimed") return { status: 409, body: { error: "this run is not yours any more" } };
       const lacks = Object.entries(missing).map(([name, why]) => `${name}: ${why}`).join("\n");
@@ -134,7 +134,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
         const result = Object.fromEntries(Object.entries(files).map(([name, base64]) => [name, Buffer.from(base64, "base64").toString()]));
         db.prepare("UPDATE task SET state = 'done', result = ? WHERE id = ?").run(JSON.stringify(result), run.task);
       } else if (outcome === "cancelled") {
-        // Somebody cancelled it in slaim: another run would only undo that.
+        // Somebody cancelled it in Slaim: another run would only undo that.
         db.prepare("UPDATE task SET state = 'cancelled' WHERE id = ?").run(run.task);
       } else openAgain(run.task);
       return { status: 200, body: {} };
@@ -171,7 +171,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
     server,
     db,
     add: (job: string, work: Work) => Number(db.prepare("INSERT INTO task (job, work) VALUES (?, ?)").run(job, JSON.stringify(work)).lastInsertRowid),
-    /** slaim learns of it when it next renews the run. */
+    /** Slaim learns of it when it next renews the run. */
     cancel: (task: number) =>
       transaction(() => {
         db.prepare("UPDATE run SET state = 'cancelled' WHERE task = ? AND state = 'claimed'").run(task);
@@ -182,7 +182,7 @@ export function taskSource(token: string, file: string, jobs: Record<string, obj
 
 if (import.meta.main) {
   const { TOKEN, PORT = "8421", POOL = "pool.db" } = process.env;
-  if (!TOKEN) throw new Error("set TOKEN to a long random secret, and give slaim the same");
+  if (!TOKEN) throw new Error("set TOKEN to a long random secret, and give Slaim the same");
   const source = taskSource(TOKEN, POOL);
   if (!source.db.prepare("SELECT 1 FROM task").get()) {
     for (let n = 1; n <= 100; n++) {

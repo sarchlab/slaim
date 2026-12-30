@@ -1351,8 +1351,8 @@ function stepsFor(path: string): string[] {
     if (tables === 0) return [];
     if (version < OLDEST_SCHEMA_VERSION || version > SCHEMA_VERSION) {
       throw new SchemaVersionError(
-        `${path} was made by another version of slaim (its schema is version ${version}, this slaim needs ${SCHEMA_VERSION}), and slaim cannot convert it. ` +
-          "Start slaim with a new data directory. The old one was not changed and still works with the version that made it.",
+        `${path} was made by another version of Slaim (its schema is version ${version}, this Slaim needs ${SCHEMA_VERSION}), and Slaim cannot convert it. ` +
+          "Start Slaim with a new data directory. The old one was not changed and still works with the version that made it.",
       );
     }
     return STEPS.slice(version - OLDEST_SCHEMA_VERSION);

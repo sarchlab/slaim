@@ -57,8 +57,8 @@ export function AgentModels({ settings: { agentModels: models, chatgpt }, change
     const account = accountOf(model);
     return [
       models.length > 1 ? "The policy agent goes on with the other models." : STOPS,
-      model.apiKeyHint !== null && `slaim forgets the API key (${model.apiKeyHint}).`,
-      account && models.filter((m) => m.account === account.id).length === 1 && `slaim signs out of ChatGPT${account.email ? ` (${account.email})` : ""}.`,
+      model.apiKeyHint !== null && `Slaim forgets the API key (${model.apiKeyHint}).`,
+      account && models.filter((m) => m.account === account.id).length === 1 && `Slaim signs out of ChatGPT${account.email ? ` (${account.email})` : ""}.`,
     ].filter(Boolean).join(" ");
   };
   /** The place of an earlier model that is signed in with the same email. */
@@ -95,7 +95,7 @@ export function AgentModels({ settings: { agentModels: models, chatgpt }, change
         </Box>
       )}
       {notRevoked && (
-        <Notice tone="warning" title="OpenAI could not be told" onClose={() => setNotRevoked(false)}>slaim has forgotten the sign-in, but OpenAI may keep the session. To end it there, disconnect slaim in ChatGPT's settings.</Notice>
+        <Notice tone="warning" title="OpenAI could not be told" onClose={() => setNotRevoked(false)}>Slaim has forgotten the sign-in, but OpenAI may keep the session. To end it there, disconnect Slaim in ChatGPT's settings.</Notice>
       )}
       {adding ? (
         <ModelForm label="New model" chatgpt={{ signedOut: chatgpt.accounts.filter((a) => a.state === "none"), signIn: signInOfNew }} changes={changes} onClose={() => setAdding(false)} />
@@ -279,7 +279,7 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
             component="fieldset"
             labelElement="div"
             label="Prices"
-            description={`In US dollars per million tokens, to show what each run costs. Leave them empty for OpenAI's list prices, which slaim knows for ${DEFAULT_OPENAI_MODEL}.`}
+            description={`In US dollars per million tokens, to show what each run costs. Leave them empty for OpenAI's list prices, which Slaim knows for ${DEFAULT_OPENAI_MODEL}.`}
             w="100%" p={0} m={0} style={{ border: 0, minWidth: 0 }}
           >
             <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" mt={6}>

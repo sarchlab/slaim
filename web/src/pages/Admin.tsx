@@ -149,7 +149,7 @@ function Params() {
 function Models() {
   const settings = useSettings();
   return (
-    <Section title="Models" hint="The policy agent tries them from the top down: if a run fails with one, the next takes over at once. If all fail, it starts again at the top after a pause. A change applies from the agent's next run; a run in progress finishes with the model it started with, unless the agent is turned off or slaim signs out of the ChatGPT account it uses. Test connection makes one small call to a model with its saved settings.">
+    <Section title="Models" hint="The policy agent tries them from the top down: if a run fails with one, the next takes over at once. If all fail, it starts again at the top after a pause. A change applies from the agent's next run; a run in progress finishes with the model it started with, unless the agent is turned off or Slaim signs out of the ChatGPT account it uses. Test connection makes one small call to a model with its saved settings.">
       <QueryError error={settings.error} updatedAt={settings.dataUpdatedAt} />
       {settings.data && <AgentModels settings={settings.data} changes={SETTINGS_CHANGED} />}
     </Section>
@@ -202,7 +202,7 @@ function SshForm({ ssh }: { ssh: Settings["ssh"] }) {
       <Stack gap="sm" align="flex-start">
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm" w="100%">
           <TextInput label="SSH user" description="The service account the join command creates." value={form.user} autoCapitalize="none" onChange={(e) => set({ user: e.currentTarget.value })} />
-          <TextInput label="Work directory" description="Where slaim keeps its files on a worker, relative to the account's home." value={form.workDir} autoCapitalize="none" onChange={(e) => set({ workDir: e.currentTarget.value })} />
+          <TextInput label="Work directory" description="Where Slaim keeps its files on a worker, relative to the account's home." value={form.workDir} autoCapitalize="none" onChange={(e) => set({ workDir: e.currentTarget.value })} />
         </SimpleGrid>
         <Textarea
           w="100%"

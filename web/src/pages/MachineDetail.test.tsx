@@ -217,7 +217,7 @@ test("a partition's page tells what Slurm says of it, and who can use it; to adm
   expect((await fact("Users who can use it")).textContent).toBe("1, and 1 whose account does not work there");
   expect((await fact("Setup line")).textContent).toBe("module load slurm");
   expect((await fact("Work directory")).textContent).toBe("/scratch/{user}/slaim");
-  expect(screen.getByRole("img", { name: "slaim's cores, scheduled and running, over time" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "Slaim's cores, scheduled and running, over time" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "The partition's cores that are taken, by anybody, over time" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Accounts" })).toBeNull();
   unmount();

@@ -99,7 +99,7 @@ export function SlurmAccounts() {
         </div>
       )}
       {slurm.data?.clusters.map((c) => <ClusterAccount key={c.address} cluster={c} />)}
-      {slurm.data && !slurm.data.publicKey && <Text size="sm" c="dimmed">Connect an account to get the key that lets slaim log in to it.</Text>}
+      {slurm.data && !slurm.data.publicKey && <Text size="sm" c="dimmed">Connect an account to get the key that lets Slaim log in to it.</Text>}
     </Section>
   );
 }

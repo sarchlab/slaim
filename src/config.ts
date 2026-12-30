@@ -36,9 +36,9 @@ export type Config = z.infer<typeof configSchema>;
 const IN_CONSOLE = "it is set in the Admin console now";
 /** Keys that earlier versions read from the config file, and what became of each. */
 const REMOVED_KEYS: Record<string, string> = {
-  dataDir: "the data directory is the directory slaim is started with (`slaim [dir]`), which also holds config.json",
+  dataDir: "the data directory is the directory Slaim is started with (`slaim [dir]`), which also holds config.json",
   retentionDays: "there is no retention setting any more",
-  "auth.githubClientId": "slaim always uses its built-in GitHub OAuth App",
+  "auth.githubClientId": "Slaim always uses its built-in GitHub OAuth App",
   ssh: IN_CONSOLE,
   monitor: IN_CONSOLE,
   agent: IN_CONSOLE,

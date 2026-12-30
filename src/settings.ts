@@ -21,7 +21,7 @@ export const workDirSchema = z
 export const partitionWorkDirSchema = z
   .string()
   .refine((p) => !p.startsWith("/") || p.includes("{user}"), {
-    message: "an absolute path must contain {user}, where slaim puts the username of each account: without it all accounts would share one directory",
+    message: "an absolute path must contain {user}, where Slaim puts the username of each account: without it all accounts would share one directory",
     abort: true,
   })
   .refine((p) => workDirSchema.safeParse(p.startsWith("/") ? p.slice(1).replaceAll("{user}", "user") : p).success, {

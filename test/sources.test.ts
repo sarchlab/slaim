@@ -730,7 +730,7 @@ describe("what slaim does not take", () => {
     const good = { id: "good", job: "sim", ...work() };
     const about = { sim: { files: { "work.sh": program } } };
     for (const [answer, error] of [
-      ["", "the answer is not JSON"], [{}, "→ at runs"], [{ jobs: [], runs: [] }, "→ at jobs"], [{ runs: Array(11).fill(good) }, "it gave 11 runs, though slaim asked for at most 10"],
+      ["", "the answer is not JSON"], [{}, "→ at runs"], [{ jobs: [], runs: [] }, "→ at jobs"], [{ runs: Array(11).fill(good) }, "it gave 11 runs, though Slaim asked for at most 10"],
       [{ runs: Array(500_000).fill({}) }, "expected array to have <=100 items → at runs"],
       [{ jobs: about, runs: [good, { job: "sim" }] }, "→ at runs[1].id"], [{ jobs: about, runs: [good, { id: "no job" }] }, "→ at runs[1].job"],
       [{ jobs: about, runs: [good, { ...good, id: "r".repeat(201) }] }, "→ at runs[1].id"],
@@ -966,7 +966,7 @@ describe("a user's sources", () => {
     pool.instead = (_, res) => !!res.end("{}");
     expect(await refused({})).toContain(`${bad}the answer is not as it should be: `);
     pool.instead = (_, res) => !!res.end('{"gone":["1"]}');
-    expect(await refused({})).toContain("more ids than the 0 that slaim named → at gone");
+    expect(await refused({})).toContain("more ids than the 0 that Slaim named → at gone");
     pool.instead = (_, res) => !!res.end(Buffer.alloc(5 * 1024 * 1024));
     expect(await refused({})).toBe(`${bad}the answer is larger than 4 MB`);
     expect(await views(c)).toEqual([]);
@@ -1158,7 +1158,7 @@ describe("a source's token", () => {
     const c = head();
     const { status, body } = await c.api("alice", "POST", "/api/sources", { name: "Pool", url: moved, token: TOKEN });
     expect(status).toBe(400);
-    expect(body.error).toBe(`the service at ${moved} does not work as a task source: it answered 307, a redirect to ${elsewhere}/Bearer [API key], which slaim does not follow`);
+    expect(body.error).toBe(`the service at ${moved} does not work as a task source: it answered 307, a redirect to ${elsewhere}/Bearer [API key], which Slaim does not follow`);
     expect(reached).toBe(0);
     const pool = await startSource();
     await add(c, pool.url);

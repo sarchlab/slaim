@@ -460,7 +460,7 @@ describe("what slaim keeps in an account", () => {
       expect(await text((await c.executor.readFile(c.target, attempt, "stdout"))!)).toBe(`abc${dir}\n`);
     });
 
-    const notOwn = (c: ReturnType<typeof outside>) => `${c.own} must be a directory that belongs to this account, as slaim keeps its files in ${c.workDir}: it is somebody else's, or there is none and it could not be made`;
+    const notOwn = (c: ReturnType<typeof outside>) => `${c.own} must be a directory that belongs to this account, as Slaim keeps its files in ${c.workDir}: it is somebody else's, or there is none and it could not be made`;
 
     // `/usr` is root's. Links are for the integration tests, but for the account's own.
     it.skipIf(process.getuid!() === 0)("is not used below a directory of somebody else's", async () => {

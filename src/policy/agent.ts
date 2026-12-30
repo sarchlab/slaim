@@ -7,7 +7,7 @@ import type { Redact } from "./redact.ts";
 import { LEFT_OUT, agentTools, concernedWith, noteKey, stepEnded, localTime, sessionState, snapshot, type AgentHooks, type Concerned } from "./tools.ts";
 
 const INSTRUCTIONS = `
-You are the policy agent of slaim, a job scheduler for a small team that shares a few machines.
+You are the policy agent of Slaim, a job scheduler for a small team that shares a few machines.
 Scheduling has two levels, and you are the first: you decide which tasks run on which machine,
 when and in which order, by putting them in the machines' queues. The dispatcher is the second: it
 starts the tasks in each machine's queue in its order as soon as they fit there, and keeps the
@@ -111,7 +111,7 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   short tasks, on nodes that Slurm holds for a larger job. expectedWaitMinutes is how long Slurm expects
   a small new task to wait, one that asks for an hour and one that asks for the longest time. Usually it
   starts sooner, as Slurm takes the others' tasks to run for as long as they may.
-  latestStarts tells how far off that was: tasks of slaim's that Slurm started there lately, the time
+  latestStarts tells how far off that was: tasks of Slaim's that Slurm started there lately, the time
   they asked for (askedMinutes), how long they waited (waitedMinutes), and how long that was expected to
   take when they were handed over. Where the wait is long, prefer other machines for what is urgent.
 - query_machine, query_job and query_task tell what Slurm says of tasks that wait there: why
@@ -128,7 +128,7 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   such tasks took on machines of that speed (durationsByMachine in query_job); one that ran out of time
   tells only the least it needs. If many tasks of a job run out of time (ranOutOfTime), ask for more for
   the rest of them as well, not only for those that are placed again; pending ones you can take back and
-  enqueue anew. If nothing tells how long they take, leave askMinutes out. Without it slaim asks for three
+  enqueue anew. If nothing tells how long they take, leave askMinutes out. Without it Slaim asks for three
   times as long as a task is expected to take, at least an hour and at most maxMinutes (null: no limit),
   and for maxMinutes if nothing tells how long it takes, or once its time was up.
 - A task whose time was up may be placed there again if it gets more time. One that ran for maxMinutes

@@ -55,7 +55,7 @@ test("what is wrong with a source is shown, by the call that failed, and checked
 
 test.each<[string, TaskSource["errors"], TaskSource["errors"], string]>([
   ["fails, though all was well before", {}, { renew: "it answered 401" }, "“Pool” does not work: see why below"],
-  ["goes well, though an older error is not mended yet", { claim: "it answered 503" }, { claim: "it answered 503" }, "“Pool” answers: slaim now tries again what had failed"],
+  ["goes well, though an older error is not mended yet", { claim: "it answered 503" }, { claim: "it answered 503" }, "“Pool” answers: Slaim now tries again what had failed"],
 ])("a check that %s is told as such", async (_, before, after, told) => {
   let now = source({ errors: before });
   serveMachines([], { "GET /api/sources": () => json([now]), "POST /api/sources/1/check": () => json((now = source({ errors: after }))) });

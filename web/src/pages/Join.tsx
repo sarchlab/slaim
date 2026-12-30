@@ -17,10 +17,10 @@ function Decision({ request: r, pending, onAnswer }: { request: JoinRequest; pen
         <Notice tone="bad" title="It cannot be added like this">{r.conflict}</Notice>
       ) : r.registered ? (
         <Notice tone="warning" title={`${r.name} is registered already`}>
-          If you go on, slaim checks it again and trusts this host key in place of the one it knew, as is needed after the machine was installed anew. Its labels, limits and note stay.
+          If you go on, Slaim checks it again and trusts this host key in place of the one it knew, as is needed after the machine was installed anew. Its labels, limits and note stay.
         </Notice>
       ) : (
-        <Text size="sm">slaim will connect to it over SSH and check it. If all is well, the policy agent may run users' tasks there at once.</Text>
+        <Text size="sm">Slaim will connect to it over SSH and check it. If all is well, the policy agent may run users' tasks there at once.</Text>
       )}
       {!r.conflict && <Text size="sm">Go on only if you ran the join command on that machine yourself. Its terminal shows the same host key.</Text>}
       <Group gap="sm">

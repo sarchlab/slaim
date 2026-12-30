@@ -60,9 +60,9 @@ function AddPartition() {
   return (
     <>
       <Text size="sm">
-        One partition of a Slurm cluster counts as one machine. slaim gives tasks to Slurm on its login node, each under the account of the user it belongs to: users connect theirs on the
+        One partition of a Slurm cluster counts as one machine. Slaim gives tasks to Slurm on its login node, each under the account of the user it belongs to: users connect theirs on the
         Account page. The work directory is relative to each user's home, or an absolute path with {"{user}"} in place of their username there; the compute nodes must see it too.
-        Max cores is how much slaim hands to Slurm at a time, for all users together.
+        Max cores is how much Slaim hands to Slurm at a time, for all users together.
         The setup line makes Slurm's commands available there, and must end with status 0.
       </Text>
       <form onSubmit={submit}>
@@ -185,10 +185,10 @@ const KINDS = [
   {
     title: "Machines over SSH",
     slurm: false,
-    marks: <><CapacityKey /><span className="muted">full height is the capacity slaim may use</span></>,
-    about: `Measured are the load (the 1-minute load average) and the memory in use, including processes other than slaim's.
+    marks: <><CapacityKey /><span className="muted">full height is the capacity Slaim may use</span></>,
+    about: `Measured are the load (the 1-minute load average) and the memory in use, including processes other than Slaim's.
       The policy agent puts tasks in each machine's queue; the machine starts them in their order as they fit, and a task that fits goes before one ahead of it that does not fit yet.
-      A share of its memory is kept free: if less is free, one of slaim's tasks there is stopped and queued again.
+      A share of its memory is kept free: if less is free, one of Slaim's tasks there is stopped and queued again.
       A draining machine starts nothing more from its queue, and its running tasks finish. A machine in the error state could not start a task; it is probed again every few minutes.`,
   },
   {

@@ -9,7 +9,7 @@ import { Notice, StateChip } from "./bits.tsx";
 
 const PATH = "/api/admin/chatgpt";
 
-const EXPECTED = "After you allow slaim there, your browser shows a page that will not load. That is expected: copy its address and paste it here.";
+const EXPECTED = "After you allow Slaim there, your browser shows a page that will not load. That is expected: copy its address and paste it here.";
 
 interface SignInProps {
   /** Which accounts to offer; null for one that slaim does not know yet, which the admin chooses at ChatGPT. */
@@ -96,7 +96,7 @@ export function AddSubscription({ accounts, ...signIn }: Omit<SignInProps, "offe
       <Text size="sm">Sign in with the ChatGPT account whose subscription is to pay for the agent.</Text>
       <SignIn offers={[...known, { label: known.length ? "Use another account" : "Continue with ChatGPT", account: null }]} {...signIn} />
       <Text size="xs" c="dimmed">
-        Every run is paid from the subscription of the person who signed in, together with their own use of ChatGPT and Codex. OpenAI's terms do not allow making an account available to others, so this suits a slaim that you use alone. For a team, use an API key.
+        Every run is paid from the subscription of the person who signed in, together with their own use of ChatGPT and Codex. OpenAI's terms do not allow making an account available to others, so this suits a Slaim that you use alone. For a team, use an API key.
       </Text>
     </Stack>
   );
@@ -116,7 +116,7 @@ export function Subscription({ account, alsoAt, ...signIn }: Omit<SignInProps, "
           {alsoAt && <Text size="sm" c="dimmed">Model {alsoAt} is signed in with this email too. If both are in the same ChatGPT workspace, they share one usage limit.</Text>}
           {restsUntil && (
             <Notice tone="warning" title="The subscription cannot be used at the moment">
-              {restReason} slaim leaves it alone until {when(restsUntil)}; Test connection asks again now.
+              {restReason} Slaim leaves it alone until {when(restsUntil)}; Test connection asks again now.
             </Notice>
           )}
           <Button component="a" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" variant="default" rightSection={<IconExternalLink size={16} />}>Manage usage</Button>

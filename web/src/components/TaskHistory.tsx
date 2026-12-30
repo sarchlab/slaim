@@ -43,7 +43,7 @@ const figures = (e: TaskEvent): string =>
     e.peakMemoryMb !== null && `used ${size(e.peakMemoryMb)} at most`,
     e.bookedMemoryMb !== null && `${size(e.bookedMemoryMb)} booked`,
     e.freeMemoryMb !== null && `${size(e.freeMemoryMb)} free on the machine when last measured`,
-    e.runningTasks !== null && e.runningTasks > 1 && `${plural(e.runningTasks - 1, "other task")} of slaim's there`,
+    e.runningTasks !== null && e.runningTasks > 1 && `${plural(e.runningTasks - 1, "other task")} of Slaim's there`,
   ].filter(Boolean).join(", ");
 
 const Muted = ({ children }: { children: ReactNode }) => <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>{children}</Text>;
@@ -58,7 +58,7 @@ export function TaskHistory({ task }: { task: Task }) {
       <Title order={5} mb={4}>History</Title>
       <QueryError error={history.error} updatedAt={history.dataUpdatedAt} />
       {events && events[0]?.reason !== "submitted" && (
-        <Muted>{events.length ? "What happened to it before this was not recorded." : "What happened to it was not recorded: it is from before slaim kept this."}</Muted>
+        <Muted>{events.length ? "What happened to it before this was not recorded." : "What happened to it was not recorded: it is from before Slaim kept this."}</Muted>
       )}
       {!!events?.length && (
         <ol className="history">

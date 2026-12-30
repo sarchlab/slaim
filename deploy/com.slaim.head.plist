@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  launchd template for the slaim head on macOS.
+  launchd template for the Slaim head on macOS.
 
   The head runs in its data directory, /opt/slaim/data here: it holds
   config.json, the database, the head's SSH key and the users' files.
-  docs/install.md says how slaim gets into /opt/slaim. Replace that, /opt/slaim/data
+  docs/install.md says how Slaim gets into /opt/slaim. Replace that, /opt/slaim/data
   and /usr/local/bin/node with yours, then:
 
     sudo cp deploy/com.slaim.head.plist /Library/LaunchDaemons/

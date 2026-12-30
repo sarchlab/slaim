@@ -112,9 +112,9 @@ type Limits = { [K in keyof typeof limitSchemas]?: number | null };
 /** What else holds of the limits of a partition of a Slurm cluster. */
 const checkPartitionLimits = ({ capCores, capGpus }: Limits, ctx: z.RefinementCtx): void => {
   const wrong = (field: keyof Limits, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
-  if (capCores == null) wrong("capCores", "is needed for a partition: how many cores slaim may take there, over all users");
+  if (capCores == null) wrong("capCores", "is needed for a partition: how many cores Slaim may take there, over all users");
   else if (!Number.isInteger(capCores)) wrong("capCores", "is a whole number for a partition: Slurm gives out whole cores only");
-  if (capGpus != null) wrong("capGpus", "slaim does not use the GPUs of partitions");
+  if (capGpus != null) wrong("capGpus", "Slaim does not use the GPUs of partitions");
 };
 /** All of the limits, as they are to be from now on; null: no limit. */
 const limitsSchema = z.strictObject({ capCores: limitSchemas.capCores.nullable(), capMemoryMb: limitSchemas.capMemoryMb.nullable(), capGpus: limitSchemas.capGpus.nullable() });
@@ -359,7 +359,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const asked = machineSchema.safeParse({ name: field("name"), host, port: port && Number(port) });
     if (!asked.success) {
       return c.text(
-        `slaim takes no machine named "${field("name")}" at "${field("address")}": both have letters, digits, ".", "_" and "-" only, with no "-" in front, and the address may end in ":PORT". ` +
+        `Slaim takes no machine named "${field("name")}" at "${field("address")}": both have letters, digits, ".", "_" and "-" only, with no "-" in front, and the address may end in ":PORT". ` +
           "To choose others, end the command with: sudo sh -s -- --name NAME --address HOST[:PORT]",
         400,
       );
@@ -659,7 +659,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const unfinished = places((m) => dispatcher.startingOn(m.name, login) + store.pendingKills(m.name).filter((dir) => ownerOf(dir) === userKey(login)).length);
     if (unfinished && !(mayForce && c.req.query("force") === "true")) {
       throw new HTTPException(409, {
-        message: `cancelled or lost tasks of ${login} may still be running: ${unfinished}. slaim cancels them when it next gets there. Wait${mayForce ? ", or use ?force=true if all that is named here is gone for good" : ""}.`,
+        message: `cancelled or lost tasks of ${login} may still be running: ${unfinished}. Slaim cancels them when it next gets there. Wait${mayForce ? ", or use ?force=true if all that is named here is gone for good" : ""}.`,
       });
     }
   };
@@ -1163,7 +1163,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       const seen = await monitor.look(place.target, r.hostKey);
       if (seen.failure !== null) {
         r.state = "failed";
-        r.outcome = "slaim cannot use this machine, so nothing was changed.";
+        r.outcome = "Slaim cannot use this machine, so nothing was changed.";
         r.reason = seen.failure;
         return c.json(joinView(r));
       }
@@ -1186,7 +1186,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       // What was sent to it before, and failed, no longer counts.
       if (place.registered !== undefined) monitor.forget({ id: place.registered });
       r.state = "joined";
-      r.outcome = `This machine is registered as ${r.name}, and slaim can use it.`;
+      r.outcome = `This machine is registered as ${r.name}, and Slaim can use it.`;
     } finally {
       if (r.state === "checking") r.state = "waiting";
     }
@@ -1217,7 +1217,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const other = m.slurm && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
     if (other) {
       const { jumpHost } = other.slurm;
-      throw new HTTPException(409, { message: `for ${other.name}, slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });
+      throw new HTTPException(409, { message: `for ${other.name}, Slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });
     }
     store.addMachine(m);
     const added = store.getMachine(m.name)!; // another one may have the name by the time the accounts are checked
@@ -1287,7 +1287,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const changes = parse(z.strictObject({ sshUser: sshUserSchema.optional(), workDir: workDirSchema.optional() }), await json(c));
     // From here to the end of the transaction nothing waits: the machine is read, checked and changed in one step.
     const m = machine(c);
-    if (m.slurm) throw new HTTPException(409, { message: `${m.name} is a partition of a Slurm cluster, which slaim reaches with its users' own accounts. To change what it is, remove it and add it again.` });
+    if (m.slurm) throw new HTTPException(409, { message: `${m.name} is a partition of a Slurm cluster, which Slaim reaches with its users' own accounts. To change what it is, remove it and add it again.` });
     const busy = store.runningTasks(m.name).length + dispatcher.startingOn(m.name) + store.pendingKills(m.name).length;
     if (busy > 0) {
       throw new HTTPException(409, {
@@ -1321,7 +1321,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const unfinished = store.pendingKills(m.name).length + dispatcher.startingOn(m.name);
     if (unfinished > 0 && c.req.query("force") !== "true") {
       throw new HTTPException(409, {
-        message: `${unfinished} cancelled or lost tasks may still be running on the machine; slaim kills them when it next reaches it. Wait, or remove with ?force=true if the machine is gone for good.`,
+        message: `${unfinished} cancelled or lost tasks may still be running on the machine; Slaim kills them when it next reaches it. Wait, or remove with ?force=true if the machine is gone for good.`,
       });
     }
     store.transaction(() => {

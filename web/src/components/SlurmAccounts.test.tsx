@@ -32,7 +32,7 @@ test("a user connects an account, gets a key to put there, and checks again", as
     [`POST ${PATH}/check`]: () => json((view = connected(null))),
   });
   renderApp(<SlurmAccounts />);
-  expect(await screen.findByText("Connect an account to get the key that lets slaim log in to it.")).toBeTruthy();
+  expect(await screen.findByText("Connect an account to get the key that lets Slaim log in to it.")).toBeTruthy();
   await userEvent.type(screen.getByLabelText("Username there"), " ada ");
   await userEvent.click(screen.getByRole("button", { name: "Connect" }));
   expect(await screen.findByText("ssh-ed25519 AAAA slaim:me")).toBeTruthy();

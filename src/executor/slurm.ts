@@ -105,7 +105,7 @@ exec /bin/sh .slaim/wrapper.sh
  */
 const requireOwn = (ownDir: string, workDir: string) => {
   const dir = sq(ownDir);
-  const why = `${ownDir} must be a directory that belongs to this account, as slaim keeps its files in ${workDir}: it is somebody else's, or there is none and it could not be made`;
+  const why = `${ownDir} must be a directory that belongs to this account, as Slaim keeps its files in ${workDir}: it is somebody else's, or there is none and it could not be made`;
   return `[ -O ${dir} ] && { [ ! -L ${dir} ] || [ -n "$(find ${dir} -prune "(" -user 0 -o -user "$(id -u)" ")")" ]; } || { echo ${sq(why)} >&2; exit 1; }`;
 };
 

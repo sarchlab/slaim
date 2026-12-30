@@ -123,7 +123,7 @@
 .fleet strong { display: block; font-size: 17px; font-weight: 700; }
 .fleet figcaption { margin-top: 28px; color: var(--vp-c-text-2); font-size: 14px; }
 
-/* ---- slaim and Slurm: a pair of drawings for each question. slaim's have the page's colours, Slurm's are neutral. */
+/* ---- Slaim and Slurm: a pair of drawings for each question. Slaim's have the page's colours, Slurm's are neutral. */
 
 .versus table { width: 100%; margin-top: 40px; border-collapse: collapse; table-layout: fixed; }
 .versus th, .versus td { padding: 0; text-align: left; vertical-align: top; }

@@ -1,4 +1,4 @@
-# systemd unit for the slaim head.
+# systemd unit for the Slaim head.
 #
 # The head runs in its data directory, /var/lib/slaim here: it holds
 # config.json, the database (with the policy agent's API key), the head's SSH
@@ -12,7 +12,7 @@
 #   sudo cp deploy/slaim.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now slaim
 #
-# Adjust the paths below to where you put slaim and its data.
+# Adjust the paths below to where you put Slaim and its data.
 [Unit]
 Description=slaim head (cluster job scheduler)
 After=network-online.target
