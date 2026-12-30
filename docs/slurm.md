@@ -13,7 +13,7 @@ supported yet.
 
 ## Add a partition
 
-An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
+An admin adds a partition in Admin > Machines ("Partition of a Slurm cluster"):
 
 | Field | Meaning |
 | --- | --- |
@@ -29,8 +29,8 @@ An admin adds a partition on the Machines page ("Partition of a Slurm cluster"):
 
 All users of Slaim can read these settings: they must hold no secrets, the setup
 line and the arguments for `sbatch` in particular. Max cores and max memory can be
-changed at any time, with "Limits" on the partition's page; to change the others,
-remove the partition and add it again. Several partitions of a cluster are added
+changed at any time, on the partition's page or in Admin > Machines; to change the
+others, remove the partition and add it again. Several partitions of a cluster are added
 one by one.
 
 ## The work directory
@@ -53,13 +53,14 @@ earlier tasks in the old one, where Slaim does not find them any more.
 
 ## Users connect their accounts
 
-Users connect their accounts on the Account page, once for each cluster:
-their username there and, if the cluster needs it, the Slurm account that jobs
-are charged to. Slaim then shows a public key, which they add to
+Users connect their accounts on the page of a partition, or on the Account page for
+all clusters. It is one account for each cluster, which holds for all of its
+partitions: their username there and, if the cluster needs it, the Slurm account that
+jobs are charged to. Slaim then shows a public key, which they add to
 `~/.ssh/authorized_keys` in that account. The key pair is theirs alone and is
 made on the head, where the private half stays; that it opens an account is
 the proof that the account is theirs, so no admin has to approve anything. The
-page says for each partition whether the account works, or what `ssh` or
+pages say for each partition whether the account works, or what `ssh` or
 `sbatch` said. Slaim looks at an account that does not work again every few
 minutes, and tells the policy agent when it does. The username is shown to its
 user and to admins only.

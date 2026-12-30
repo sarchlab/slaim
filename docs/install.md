@@ -138,7 +138,7 @@ can read everybody's jobs and files.
 
 ## The first machine
 
-Run the join command, which the Machines page shows too, on the machine that is to run
+Run the join command, which Admin > Machines shows too, on the machine that is to run
 tasks. Its SSH server must be on.
 
 ```sh

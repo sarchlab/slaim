@@ -479,7 +479,7 @@ only to hardware safety.
   address under another name, cannot be approved, nor can a machine whose
   address is registered under two names.
 - Requests to join are kept in memory, for an hour and up to a fixed number.
-- An admin can also register a host by hand on the Machines page, after the
+- An admin can also register a host by hand in the admin console, after the
   join command has only set up the account (`--account-only`): hostname or
   address, SSH user, work directory, optional labels, and optionally how much
   of the machine Slaim may use (e.g. 6 of 8 cores). SSH user and work
@@ -705,11 +705,12 @@ fetches it. The service implements four calls, which
     filtered by name or label.
   - **Machine**: one machine's cores and memory over the last 24 hours,
     scheduled and measured (sampled with the cluster's use, every 5 minutes,
-    kept 7 days); its GPUs, disk, system, labels, address and note; its
+    kept 7 days); how much of it Slaim may use; its GPUs, disk, system, labels, address and note; its
     queue: pending tasks, the cores they declare, and how long the oldest
     has waited; and, for admins, what can be done with it. Of a partition
-    also what Slurm says of it and how many users can use it; for admins, whose
-    accounts work.
+    also what Slurm says of it and how many users can use it; the user's own account on
+    its cluster, which is connected, changed and removed there for all of the cluster's
+    partitions; for admins, whose accounts work.
   - **Account**: the user's API tokens and, if there is a partition of a Slurm
     cluster, their accounts there: username, Slurm account, the state on each
     partition, and the public key to put there. And their task sources: how many runs
@@ -725,15 +726,16 @@ fetches it. The service implements four calls, which
   way to withdraw them, and the agent's pending wake-ups. First comes what
   waits for the reader's own reply. Each session has a page with its messages. A job's page shows where its tasks
   wait, its session, and links to the runs about it.
-- An **admin console**, for admins only, with a tab per area: users;
-  scheduler parameters; the policy agent (the global note; the list of
+- An **admin console**, for admins only, with a tab per area: users; machines (to add
+  one, and all of them with their state and how much of each Slaim may use, which is
+  changed there); scheduler parameters; the policy agent (the global note; the list of
   its models, each with a connection test and, on a ChatGPT subscription, its sign-in; its maximum
   steps and the minutes between routine runs); the monitor (poll interval,
   failed polls before a worker is unreachable, long-wait and re-probe times);
   SSH defaults (user and work directory of new machines, extra ssh
   arguments); and an **audit log** of the changes to the scheduler parameters, the
   agent's models, other settings and ChatGPT sign-ins, the monitor, the SSH defaults, the global note and a
-  machine's SSH settings and note, and of the machines let join (not of
+  machine's SSH settings, limits and note, and of the machines let join (not of
   users): who, when, which setting, old and new value (secrets masked).
 
 ## Implementation
