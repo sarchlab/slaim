@@ -133,7 +133,7 @@ const PARAM_LABELS: Record<keyof SchedulerParams, string> = {
 function MachineList() {
   const machines = useApiQuery<Machine[]>(MACHINES);
   return (
-    <Section title="All machines" hint="The limit is how much Slaim may use of a machine at most. Everything else can be changed on the machine's own page.">
+    <Section title="All machines" hint="The limit is how much Slaim may use of a machine at most. To probe, drain or remove one, or to change its note, open its page.">
       <DataTable
         rows={machines.data}
         error={machines.error} updatedAt={machines.dataUpdatedAt}

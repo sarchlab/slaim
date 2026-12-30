@@ -1,8 +1,9 @@
 /**
  * The charts of the at-scale pages, as plain SVG: cores in use over a day,
  * stacked by user, with the tasks waiting; a job's finished tasks per
- * interval; and a machine's cores or memory over time. Each shows the values under the pointer in a line
- * above it, except the small plots of many machines side by side.
+ * interval; and a machine's cores or memory over time. Each shows the values
+ * under the pointer in a line above it, except the small plots of many
+ * machines side by side.
  */
 import { useState, type ReactNode } from "react";
 import { clock, cores, count, duration } from "../format.ts";
