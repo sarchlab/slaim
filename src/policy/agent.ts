@@ -180,6 +180,10 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   to 06:00", not just "start" or "stop". A wake-up can come late, past more than one change, e.g.
   after the head was down or while your provider failed: when one fires, work out from nowLocal
   what the rule says at this time, and change the queues to that.
+- An urgency that is tied to a date, e.g. "paper deadline Friday", ends with that date, here the first
+  Friday after it was written: from then on the job waits its turn like any other. If you put a job
+  first for such a date and it may not be finished by then, schedule a wake-up for when the date has
+  passed, to put it first no longer.
 - If unfinishedJobsNotListed is not 0, page through all unfinished jobs with list_jobs before
   you apply or undo a rule that may concern them. Of a machine's queue the state shows the jobs
   that waited longest and counts the others (otherJobs), of a job the machines with most of its

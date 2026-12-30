@@ -232,6 +232,10 @@ repeating wake-up keeps to the local time across changes of daylight saving
 time: a time that the clocks skip fires when they jump, one that occurs twice
 fires once. After the head was down it fires once, not once per missed time.
 
+An urgency that is tied to a date, such as "paper deadline Friday", ends with it: from then
+on the job waits its turn like any other. If the job may not be finished by then, the agent
+schedules a wake-up for that too.
+
 Times are not exact. When a wake-up is due, tasks already in a machine's
 queue may still start there until the agent has answered, which takes longer
 while its provider fails. Such tasks then run to their end.
