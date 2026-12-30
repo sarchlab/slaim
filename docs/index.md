@@ -160,10 +160,11 @@ run under their own account.
 
 ## The LLM decides, a plain program acts
 
-The policy agent only fills queues. It never runs a command on a machine. The dispatcher
-starts a task only when the cores and GPUs that it declares, and the memory booked for it, fit
-within the machine's [limits](./machines.md#limits), so a bound that must not depend on the
-LLM belongs there. While the agent is away, machines go on starting what is in their queues.
+The policy agent decides which tasks go where, in what order and with how much memory, and can
+cancel a job if its owner or the admins call for that. It never runs a command on a machine. The
+dispatcher starts a task only when the cores and GPUs that it declares, and the memory booked for
+it, fit within the machine's [limits](./machines.md#limits), so a bound that must not depend on
+the LLM belongs there. While the agent is away, machines go on starting what is in their queues.
 
 <ol class="flow">
 <li class="place"><strong>Global queue</strong><div class="cells" aria-hidden="true"><i v-for="n in 30" class="task"></i></div><span>Every new task waits here.</span></li>
