@@ -24,8 +24,8 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 </header>
 
 <figure class="screen">
-<img class="on-light" src="/cluster-light.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
-<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2034" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-light" src="/cluster-light.webp" width="2720" height="2112" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
+<img class="on-dark" src="/cluster-dark.webp" width="2720" height="2112" loading="lazy" alt="Slaim's Cluster page: cores in use by user over the last day, all machines as squares shaded by how busy they are, and a list of what needs attention">
 <figcaption>The Cluster page of the demo. Its machines and people are made up.</figcaption>
 </figure>
 
