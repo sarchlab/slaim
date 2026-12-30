@@ -96,11 +96,22 @@ a {
 .topnav a[aria-current="page"] { color: var(--s-text); box-shadow: inset 0 -2px var(--s-run); }
 .drawer-nav a { display: block; padding: 10px 4px; color: var(--s-text); text-decoration: none; font-weight: 500; border-bottom: 1px solid var(--s-line); }
 .drawer-nav a[aria-current="page"] { box-shadow: inset 3px 0 var(--s-run); padding-left: 12px; }
-.page { max-width: 1320px; margin: 0 auto; padding: 26px 28px 60px; }
-.footer { max-width: 1320px; margin: 0 auto; padding: 0 28px 28px; display: flex; gap: 10px; align-items: center; }
+/* As high as the window at least: a short page takes the room that is left, so the footer stands at the bottom. */
+.shell { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+.shell > * { flex: none; }
+.shell > .page { flex-grow: 1; }
+.page, .footer { width: 100%; max-width: 1320px; margin: 0 auto; }
+.page { padding: 26px 28px 60px; }
+.footer { padding: 0 28px; font-size: 13px; color: var(--s-muted); }
+.footer > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; padding: 16px 0 24px; border-top: 1px solid var(--s-line); }
+.footer-lab { display: inline-flex; align-items: center; gap: 10px; margin-right: auto; }
+.footer div > a { color: inherit; text-decoration: none; }
+.footer div > a:hover { color: var(--s-text); text-decoration: underline; }
 @media (max-width: 48em) {
   .topbar { padding: 0 14px; gap: 12px; }
   .page { padding: 18px 14px 40px; }
+  .footer { padding: 0 14px; }
+  .footer-lab { width: 100%; }
 }
 
 /* iOS zooms the page in on a field whose text is under 16 px, and leaves it zoomed. */

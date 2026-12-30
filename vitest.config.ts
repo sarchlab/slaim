@@ -8,6 +8,7 @@ export default defineConfig({
       { test: { name: "server", include: ["test/*.test.ts"], testTimeout: 30_000 } },
       {
         plugins: [react()],
+        define: { __BUILD__: JSON.stringify({ label: "v1.2.3", href: "https://github.com/sarchlab/slaim/releases/tag/v1.2.3" }) },
         // `css`: the theme test reads the stylesheet to check the colors it assigns.
         test: { name: "web", include: ["web/src/**/*.test.{ts,tsx}"], environment: "jsdom", setupFiles: ["web/src/test/setup.ts"], css: true },
       },

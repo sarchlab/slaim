@@ -718,6 +718,8 @@ fetches it. The service implements four calls, which
   - **Join**: where the join command's link leads: which machine asks to join,
     and an admin's buttons to add or refuse it. Made for a phone.
   - A **Go to** box: a job, a task or a machine by its id or name.
+  - A **footer**: the lab, the documentation, the repository, and the version that
+    runs, with its commit unless it is that of the release.
 - A **policy agent log**: every run, with all that is on record about it, and
   whether the agent is failing; the global note; the sessions in force, with a
   way to withdraw them, and the agent's pending wake-ups. First comes what

@@ -1,4 +1,4 @@
-import { ActionIcon, Burger, Drawer, Group, Menu, Stack, Text } from "@mantine/core";
+import { ActionIcon, Burger, Drawer, Group, Menu, Stack } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconLogout, IconUser } from "@tabler/icons-react";
 import { useState, type ReactNode } from "react";
@@ -46,46 +46,60 @@ function useUserColors(): UserSlots {
   return assigned.slots;
 }
 
-/** The frame around every page: a bar with the pages, the Go to box and the account; a drawer on small screens. */
+/** Whose project it is, where to read on, and what runs here. */
+function Footer() {
+  const { label, href } = __BUILD__;
+  return (
+    <footer className="footer">
+      <div>
+        <span className="footer-lab">A project of <HuscarlLockup height={16} /></span>
+        <a href="https://sarchlab.github.io/slaim/" target="_blank" rel="noreferrer">Documentation</a>
+        <a href="https://github.com/sarchlab/slaim" target="_blank" rel="noreferrer">GitHub</a>
+        {href ? <a href={href} target="_blank" rel="noreferrer">{label}</a> : <span>{label}</span>}
+      </div>
+    </footer>
+  );
+}
+
+/** The frame around every page: a bar with the pages, the Go to box and the account, or a drawer on small screens; and a footer. */
 export function Shell({ me, onLogout, children }: { me: User; onLogout: () => void; children: ReactNode }) {
   const [opened, { toggle, close }] = useDisclosure(false);
   const colors = useUserColors();
   return (
     <UserColors value={colors}>
-      <header className="topbar">
-        <Burger opened={opened} onClick={toggle} hiddenFrom="md" size="sm" aria-label="Menu" />
-        <Link href="/" className="wordmark">Slaim</Link>
-        <Group visibleFrom="md" gap={0}>
-          <Nav me={me} className="topnav" />
-        </Group>
-        <Group gap="xs" wrap="nowrap" ml="auto">
-          <Group visibleFrom="sm"><GoTo /></Group>
-          <ColorSchemeMenu />
-          <Menu position="bottom-end" withinPortal>
-            <Menu.Target>
-              <ActionIcon variant="default" size="lg" aria-label="Account menu">
-                <IconUser size={18} />
-              </ActionIcon>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>{me.login}{me.isAdmin ? " (admin)" : ""}</Menu.Label>
-              <Menu.Item component={Link} href="/account" leftSection={<IconUser size={16} />}>Account and tokens</Menu.Item>
-              <Menu.Item leftSection={<IconLogout size={16} />} onClick={onLogout}>Log out</Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-        </Group>
-      </header>
-      <Drawer opened={opened} onClose={close} size="xs" title="Slaim">
-        <Stack gap="md">
-          <GoTo onDone={close} />
-          <Nav me={me} className="drawer-nav" onNavigate={close} />
-        </Stack>
-      </Drawer>
-      <main className="page">{children}</main>
-      <footer className="footer">
-        <Text size="xs" c="dimmed">A project of</Text>
-        <HuscarlLockup height={16} />
-      </footer>
+      <div className="shell">
+        <header className="topbar">
+          <Burger opened={opened} onClick={toggle} hiddenFrom="md" size="sm" aria-label="Menu" />
+          <Link href="/" className="wordmark">Slaim</Link>
+          <Group visibleFrom="md" gap={0}>
+            <Nav me={me} className="topnav" />
+          </Group>
+          <Group gap="xs" wrap="nowrap" ml="auto">
+            <Group visibleFrom="sm"><GoTo /></Group>
+            <ColorSchemeMenu />
+            <Menu position="bottom-end" withinPortal>
+              <Menu.Target>
+                <ActionIcon variant="default" size="lg" aria-label="Account menu">
+                  <IconUser size={18} />
+                </ActionIcon>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Label>{me.login}{me.isAdmin ? " (admin)" : ""}</Menu.Label>
+                <Menu.Item component={Link} href="/account" leftSection={<IconUser size={16} />}>Account and tokens</Menu.Item>
+                <Menu.Item leftSection={<IconLogout size={16} />} onClick={onLogout}>Log out</Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          </Group>
+        </header>
+        <Drawer opened={opened} onClose={close} size="xs" title="Slaim">
+          <Stack gap="md">
+            <GoTo onDone={close} />
+            <Nav me={me} className="drawer-nav" onNavigate={close} />
+          </Stack>
+        </Drawer>
+        <main className="page">{children}</main>
+        <Footer />
+      </div>
     </UserColors>
   );
 }
