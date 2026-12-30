@@ -33,8 +33,10 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 
 ## Your agents submit the work
 
-Give your agent the address of your slaim and a token. The server tells it the rest on one
-page, `llms.txt`: how to submit a job, upload files, watch it and fetch what comes out.
+Your agent needs the address of your slaim and a token of its own. You make that on the Account
+page, and can revoke it there at any time. With it the agent acts as you, with all your rights.
+The server tells it the rest on one page, `llms.txt`: how to submit a job, upload files, watch it
+and fetch what comes out.
 
 <div class="exchange">
 <blockquote>
@@ -46,7 +48,7 @@ page, `llms.txt`: how to submit a job, upload files, watch it and fetch what com
 <li>It submits a job of 240 tasks, and passes your wish on as its intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
 <li>It uploads the simulator, and lets the job start.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
 <li>It looks now and then how far the job is, and what failed.<code>GET /api/jobs/412/summary</code></li>
-<li>It fetches the results of each task.<code>GET /api/tasks/51730/files/result.txt</code></li>
+<li>It looks up the job's tasks, and fetches the result of each.<code>GET /api/jobs/412/tasks<br>GET /api/tasks/51730/files/result.txt</code></li>
 </ol>
 <blockquote class="reply">
 <p>“237 of 240 runs are done, and the table is in sweep.csv. The other three stopped with ‘size must be a power of two’. Shall I correct the sizes and run them again?”</p>
@@ -68,8 +70,20 @@ queue, and in what order.
 
 <div class="wish">
 <blockquote>
-<p>“Do not run my jobs on <span class="name">epyc-020</span> between 8&nbsp;am and 10&nbsp;pm.”</p>
+<p>“I need <span class="name">epyc-021</span> to myself for two days, from Tuesday noon to Thursday noon.”</p>
 <footer>A user, in a session with the agent</footer>
+</blockquote>
+<div class="effect">
+<div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n >= 7 && n <= 14 ? 'marked' : 'task'"></i></div>
+<div class="scale" aria-hidden="true"><span v-for="(day, n) in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']" :style="{ left: `${n / 6 * 100}%` }">{{ day }}</span></div>
+<p>From about Tuesday noon it puts only that user's tasks in epyc-021's queue. Tasks of others that still wait in that queue are moved elsewhere. From about Thursday noon the machine is for everybody again. A task that already runs is left to finish, so the machine may not be free right at noon.</p>
+</div>
+</div>
+
+<div class="wish">
+<blockquote>
+<p>“Do not run my jobs on <span class="name">epyc-020</span> between 8&nbsp;am and 10&nbsp;pm.”</p>
+<footer>Another user, in a session of their own</footer>
 </blockquote>
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="h in 24" :class="{ task: h <= 8 || h > 22 }"></i></div>
@@ -187,7 +201,7 @@ machines, though its support for that is new.
 <thead><tr><th scope="col">slaim</th><th scope="col">Slurm</th></tr></thead>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">How work comes in</th></tr>
-<tr><td>Over a REST API, which agents learn from <code>llms.txt</code>. The website shows people what goes on.</td><td>By <code>sbatch</code>, <code>srun</code> and <code>salloc</code> on the command line, or over a <a href="https://slurm.schedmd.com/rest.html">REST API</a>.</td></tr>
+<tr><td>Over a REST API, which agents learn from <code>llms.txt</code>. The website shows people what goes on.</td><td>By <code>sbatch</code>, <code>srun</code> and <code>salloc</code> on the command line, or over a <a href="https://slurm.schedmd.com/rest.html">REST API</a> if the site runs its daemon.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What goes first</th></tr>
@@ -195,11 +209,11 @@ machines, though its support for that is new.
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">Memory and time</th></tr>
-<tr><td>The job declares its memory, and the agent books more or less by what similar tasks used. There is a time limit only on Slurm.</td><td>The job <a href="https://slurm.schedmd.com/sbatch.html">asks for both</a>, or gets the site's defaults. At its time limit it is ended.</td></tr>
+<tr><td>The job declares its memory, and the agent books more or less by what similar tasks used. There is a time limit only on Slurm.</td><td>The job <a href="https://slurm.schedmd.com/sbatch.html">asks for both</a>, or gets the site's defaults. At its time limit it is ended, unless the site allows it more.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">How a decision is explained</th></tr>
-<tr><td>In a sentence of the agent's, in the history of the task.</td><td>By a <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, such as <code>Priority</code> or <code>Resources</code>, and an expected start.</td></tr>
+<tr><td>In a sentence of the agent's, in the history of the task.</td><td>By a <a href="https://slurm.schedmd.com/job_reason_codes.html">reason code</a>, such as <code>Priority</code> or <code>Resources</code>. If the site uses backfill scheduling, there is an <a href="https://slurm.schedmd.com/squeue.html">expected start</a> too.</td></tr>
 </tbody>
 <tbody>
 <tr><th colspan="2" scope="rowgroup">What a machine needs</th></tr>
@@ -230,12 +244,15 @@ machines, though its support for that is new.
 
 - Users must be kept apart. In slaim each can run any program and
   [read everybody's files](./policy-agent.md#what-it-does-not-do).
-- A job needs several nodes. A task of slaim runs on one.
+- One program must run on several machines at once, as with MPI. slaim spreads the tasks of a
+  job over many machines, but each task runs on one.
 - Jobs must get [GPUs of their own](https://slurm.schedmd.com/gres.html). slaim
   [only counts them](./how-tasks-run.md#gpus), and uses none on Slurm.
 - Memory limits must be [enforced](https://slurm.schedmd.com/cgroups.html). slaim
   [does not do that](./how-tasks-run.md#memory), unless Slurm does.
 - Shares and [limits](https://slurm.schedmd.com/resource_limits.html) must follow exact rules, not an LLM's judgment.
+
+<p class="note">Slurm does the last three once its admins have set it up for them.</p>
 
 </div>
 </div>

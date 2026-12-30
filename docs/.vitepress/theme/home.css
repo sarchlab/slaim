@@ -87,7 +87,7 @@
 .effect { padding-top: 8px; }
 .effect p { margin-top: 18px; }
 
-/* A row of 24 cells: the hours of a day, tasks in a queue, or memory. Blue Green is a task's, Amber what the words are about. */
+/* A row of 24 cells: hours of a day or a week, tasks in a queue, or memory. Blue Green is a task's, Amber what the words are about. */
 .strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 40px; align-items: end; }
 .strip i { height: 100%; border: 1px solid var(--vp-c-border); border-radius: 2px; }
 .strip .task { background: var(--brand-mark); border-color: var(--brand-mark); }
