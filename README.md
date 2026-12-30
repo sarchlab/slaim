@@ -22,8 +22,6 @@ This is the demo. Its machines and people are made up.
 - **Wishes in plain words.** People say what matters: "urgent, paper deadline Friday", or
   "do not run my jobs on epyc-020 between 8 am and 10 pm". An LLM, the policy agent, reads
   that and puts tasks in the machines' queues, in the order they should start.
-- **A plain program starts the tasks.** On each machine a deterministic dispatcher starts
-  what fits, by cores, memory, GPUs and load. The LLM never runs a command.
 - **Nothing to install on the machines.** Linux and macOS machines are reached over SSH
   and need only a shell and common tools.
 - **Slurm clusters count as machines too.** A partition is used like any other machine,

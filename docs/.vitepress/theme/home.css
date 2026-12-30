@@ -123,36 +123,29 @@
 .fleet strong { display: block; font-size: 17px; font-weight: 700; }
 .fleet figcaption { margin-top: 28px; color: var(--vp-c-text-2); font-size: 14px; }
 
-/* ---- from the global queue to the machines */
-
-.flow { display: grid; grid-template-columns: minmax(0, 5fr) 128px minmax(0, 5fr) 128px minmax(0, 5fr); margin-top: 48px; list-style: none; }
-.flow li { font-size: 16px; line-height: 1.5; }
-.flow strong { display: block; font-size: 18px; font-weight: 700; line-height: 24px; }
-.flow .place > div { height: 104px; margin: 12px 0 14px; padding: 12px; border: 1px solid var(--vp-c-brand-1); border-radius: 4px; }
-.flow i { height: 16px; background: var(--brand-mark); border-radius: 2px; }
-.cells { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; align-content: center; }
-.cells i { height: 20px; }
-.queues { display: grid; gap: 8px; align-content: center; }
-.queues div { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; padding-bottom: 3px; border-bottom: 1px solid var(--vp-c-border); }
-.hosts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.hosts b { display: grid; place-items: center; background: var(--vp-c-brand-soft); border-radius: 2px; font-size: 14px; font-weight: 600; }
-/* From one place to the next: a line with a head, in the middle of the boxes. */
-.mover { position: relative; padding: 0 14px; text-align: center; }
-.home .flow .mover strong { position: absolute; right: 0; bottom: calc(100% - 82px); left: 0; font-size: 15px; line-height: 20px; }
-.mover span { position: absolute; top: 94px; right: 6px; left: 6px; color: var(--vp-c-text-2); font-size: 14px; line-height: 1.35; }
-.mover::before { content: ""; position: absolute; top: 88px; right: 10px; left: 6px; border-top: 2px solid var(--vp-c-brand-1); }
-.mover::after { content: ""; position: absolute; top: 84px; right: 7px; width: 8px; height: 8px; border: solid var(--vp-c-brand-1); border-width: 2px 2px 0 0; transform: rotate(45deg); }
-
-/* ---- slaim and Slurm */
+/* ---- slaim and Slurm: a pair of drawings for each question. slaim's have the page's colours, Slurm's are neutral. */
 
 .versus table { width: 100%; margin-top: 40px; border-collapse: collapse; table-layout: fixed; }
 .versus th, .versus td { padding: 0; text-align: left; vertical-align: top; }
 .versus thead th { padding-bottom: 12px; font-size: clamp(22px, 2.4vw, 28px); font-weight: 800; letter-spacing: -0.025em; }
-.versus tbody th { padding-top: 14px; border-top: 1px solid var(--vp-c-divider); color: var(--vp-c-text-2); font-size: 15px; font-weight: 500; }
-.versus td { padding: 4px 0 18px; line-height: 1.5; overflow-wrap: break-word; }
+.versus tbody th { padding: 14px 0 10px; border-top: 1px solid var(--vp-c-divider); color: var(--vp-c-text-2); font-size: 15px; font-weight: 500; }
+.versus td { padding-bottom: 28px; }
 .versus tr > :first-child:not(:only-child) { padding-right: clamp(8px, 3vw, 44px); }
 .versus tr > :last-child:not(:only-child) { padding-left: clamp(8px, 3vw, 44px); } /* In line with the two lists below. */
+.versus td p { margin-top: 10px; font-size: 16px; line-height: 1.45; }
 .home .versus .note { margin-top: 0; padding-top: 14px; border-top: 1px solid var(--vp-c-divider); max-width: none; color: var(--vp-c-text-2); font-size: 14px; }
+
+.slip, .sheet { height: clamp(124px, 17vw, 212px); padding: clamp(10px, 2.2vw, 28px); border-radius: 4px; }
+.slip { background: var(--brand-accent); color: #023047; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 1.6rem), calc(100% - 1.6rem) 100%, 0 100%); font-size: clamp(21px, 3.9vw, 50px); font-weight: 600; line-height: 1.1; letter-spacing: -0.03em; text-wrap: balance; }
+.sheet { border: 1px solid var(--vp-c-border); font-family: var(--vp-font-family-mono); font-size: clamp(14px, 1.6vw, 19px); line-height: 1.6; white-space: nowrap; }
+.versus .strip { grid-template-columns: repeat(12, 1fr); }
+.sum { display: grid; grid-template-columns: 2fr 5fr 5fr; gap: 3px; color: var(--vp-c-text-2); font-size: clamp(13px, 1.4vw, 14px); line-height: 20px; }
+.sum span::before { content: ""; display: block; height: 40px; margin-bottom: 6px; background: var(--vp-c-border); border-radius: 2px; }
+.said { font-size: clamp(17px, 2vw, 24px); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+.box { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border: 1px solid var(--vp-c-border); border-radius: 4px; }
+.box b { padding: 8px 14px; background: var(--vp-c-default-soft); border-radius: 2px; font-size: 15px; font-weight: 600; line-height: 24px; }
+td:first-child .box { border-color: var(--brand-mark); }
+td:first-child .box b { background: var(--vp-c-brand-soft); }
 
 /* ---- two lists side by side, and the lab */
 
@@ -171,9 +164,5 @@
   .exchange ol { margin: 32px 0; }
   .fleet { --cell: 8px; }
   .fleet li:last-child { --columns: 32; --rows: 16; flex-basis: 100%; }
-  .flow { grid-template-columns: minmax(0, 1fr); }
-  .mover { min-height: 72px; margin: 14px 0; padding: 12px 0 12px 44px; text-align: left; }
-  .home .flow .mover strong, .mover span { position: static; }
-  .mover::before { top: 0; bottom: 4px; left: 20px; right: auto; border-top: 0; border-left: 2px solid var(--vp-c-brand-1); }
-  .mover::after { top: auto; right: auto; bottom: 3px; left: 17px; transform: rotate(135deg); }
+  .sheet { font-size: clamp(10px, 3.2vw, 12px); }
 }
