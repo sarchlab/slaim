@@ -283,12 +283,18 @@ test.each([["a user", false], ["an admin", true]])("on a partition's page %s con
   let view = account(null, null);
   const writes = serveMachines([partition({ status: "unprobed", inSlurm: { waitingTasks: 0, waitingCores: 0, accounts: { connected: 0, working: 0 } } })], {
     "GET /api/slurm": () => json(view),
-    "GET /api/admin/machines/cluster/accounts": () => json([]),
+    "GET /api/admin/machines/cluster/accounts": () => {
+      const { username, account, partitions } = view.clusters[1]!;
+      return json(username === null ? [] : [{ user: "me", address: "login:22", username, account, error: partitions[0]!.error, checkedAt: partitions[0]!.checkedAt }]);
+    },
     [`PUT ${PATH}`]: () => json((view = account("ada", "Permission denied (publickey).", "Permission denied (publickey)."))),
     [`POST ${PATH}/check`]: () => json((view = account("ada", null, "Invalid account"))),
   });
   const { unmount } = renderApp(page(isAdmin, "cluster"), "/machines/cluster");
   const mine = within((await screen.findByRole("heading", { name: "Your account" })).closest("section")!);
+  // An admin has everybody's accounts on the same page, which must not say otherwise.
+  const all = isAdmin ? within((await screen.findByRole("heading", { name: "All users' accounts" })).closest("section")!) : null;
+  if (all) expect(await all.findByText("Nobody has connected an account.")).toBeTruthy();
   expect(await mine.findByText("not connected: your tasks cannot start here")).toBeTruthy();
   expect(mine.getByText("Your tasks run here under your own account at login:22. It is one account for all partitions of that cluster, so also for bigmem.")).toBeTruthy();
   expect(screen.getByText(/none works on this partition now\. Connect yours below\./)).toBeTruthy();
@@ -296,8 +302,10 @@ test.each([["a user", false], ["an admin", true]])("on a partition's page %s con
   await userEvent.click(mine.getByRole("button", { name: "Connect" }));
   expect(await mine.findByText("Permission denied (publickey).")).toBeTruthy(); // of this partition only
   expect(mine.getByText("ssh-ed25519 AAAA slaim:me")).toBeTruthy();
+  if (all) expect(await all.findByText("Permission denied (publickey).")).toBeTruthy();
   await userEvent.click(mine.getByRole("button", { name: "Check again" }));
   expect(await mine.findByText("works")).toBeTruthy();
+  if (all) expect(await all.findByText("works")).toBeTruthy();
   expect(mine.queryByText("Invalid account")).toBeNull(); // that is of the other partition
   expect(await screen.findByText("Your account at login:22 works on 1 of 2 partitions")).toBeTruthy();
   expect(writes.map((w) => w.path)).toEqual([`PUT ${PATH}`, `POST ${PATH}/check`]);

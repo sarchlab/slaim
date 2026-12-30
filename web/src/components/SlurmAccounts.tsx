@@ -40,7 +40,8 @@ function AccountForm({ cluster: { address, username, account, partitions } }: { 
   // Once another account is saved, here or elsewhere, what was entered for the last one must not be saved over it.
   if (form.of !== saved.of) setForm(saved);
   const path = `${SLURM}/${encodeURIComponent(address)}`;
-  const invalidates = [SLURM, ...MACHINE_CHANGED];
+  // The last is for an admin, who has all users' accounts below their own on a partition's page.
+  const invalidates = [SLURM, ...MACHINE_CHANGED, "/api/admin/machines"];
   const said = (view: SlurmView) => outcome(view, address);
   const save = useAction({ run: () => api<SlurmView>("PUT", path, { username: form.username.trim(), account: form.account.trim() || null }), success: said, invalidates });
   const check = useAction({ run: () => api<SlurmView>("POST", `${path}/check`), success: said, invalidates });
