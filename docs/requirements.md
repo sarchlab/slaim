@@ -683,8 +683,9 @@ fetches it. The service implements four calls, which
 - Pages that stay usable at about 200 machines of 256 cores and 100,000
   tasks: nothing lists every task or every job at once.
   - **Cluster**: cores, memory and GPUs in use against capacity; machines in
-    service; tasks in machines' queues and in the global queue; use per user; cores in use per user over the last
-    24 hours (sampled every 5 minutes, kept 7 days); all machines as a
+    service; tasks in machines' queues and in the global queue; use per user; over the last
+    24 hours, cores in use per user and, below, tasks waiting (sampled every
+    5 minutes, kept 7 days); all machines as a
     heatmap; and what needs attention (machines down, jobs with failures,
     jobs that waited long, the policy agent's recent changes).
   - **Jobs**: a paged table, filtered by state group, user, label and text,
