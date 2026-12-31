@@ -68,7 +68,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   // A failed transfer check must not turn an unrelated directory into a source
   // of downloads or results. Control operations still need access to running jobs.
   const fileTarget: ApiContext["target"] = (machine, user) => {
-    if (machine.cluster && store.getCluster(machine.cluster)?.transfer && !store.hasSlurmAccess(machine, user)) {
+    if (machine.cluster && store.getCluster(machine.cluster)?.transfer && !store.transferVerified(user, machine.cluster)) {
       throw new Error("File transfer is not verified for this account. Check the cluster on the Account page.");
     }
     return target(machine, user);

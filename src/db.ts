@@ -121,6 +121,14 @@ CREATE TABLE IF NOT EXISTS slurm_accounts ( -- users' own accounts on Slurm clus
   account TEXT,                             -- whom Slurm charges; null: as the cluster has it
   PRIMARY KEY (user, address)
 );
+CREATE TABLE IF NOT EXISTS slurm_transfers (
+  user TEXT NOT NULL COLLATE NOCASE,
+  address TEXT NOT NULL,
+  checkId TEXT NOT NULL,                    -- only the latest check may update the proof
+  verifiedAt INTEGER,                       -- independent of Slurm submission and polling
+  PRIMARY KEY (user, address),
+  FOREIGN KEY (user, address) REFERENCES slurm_accounts(user, address) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS slurm_access (   -- how the last look at such an account on one of the cluster's partitions ended; none before the first
   user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
   machineId INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
@@ -1647,6 +1655,9 @@ export class Store {
   /** Require a fresh check for each account before dispatching through a new transfer route. */
   changeTransfers({ name, ...settings }: SlurmCluster): void {
     this.transaction(() => {
+      if (!isDeepStrictEqual(this.getCluster(name)?.transfer, settings.transfer)) {
+        this.run("DELETE FROM slurm_transfers WHERE address = ?", name);
+      }
       this.run("UPDATE slurm_clusters SET settings = ? WHERE name = ?", JSON.stringify(settings), name);
       this.run("DELETE FROM slurm_access WHERE machineId IN (SELECT id FROM machines WHERE cluster = ?)", name);
     });
@@ -1665,6 +1676,31 @@ export class Store {
   /** The partitions associated with this account key, or of all clusters. */
   partitionsAt(address?: string): (Machine & { slurm: Partition })[] {
     return this.listMachines().filter((m): m is Machine & { slurm: Partition } => m.slurm !== null && (address === undefined || accountKey(m) === address));
+  }
+
+  /** An account replacement, route change or newer check invalidates the caller's ticket, even on a change back. */
+  beginTransferCheck(user: string, address: string) {
+    const id = randomUUID();
+    this.run(
+      `INSERT INTO slurm_transfers (user, address, checkId) VALUES (?, ?, ?)
+       ON CONFLICT DO UPDATE SET checkId = excluded.checkId`,
+      user, address, id,
+    );
+    const current = () => !!this.get("SELECT 1 FROM slurm_transfers WHERE user = ? AND address = ? AND checkId = ?", user, address, id);
+    const record = (error: string | null) => this.transaction(() => {
+      if (!current()) return;
+      this.run("UPDATE slurm_transfers SET verifiedAt = ? WHERE user = ? AND address = ?", error === null ? Date.now() : null, user, address);
+      // A failed marker exchange disqualifies the shared route for every partition, including ones outside this check.
+      if (error !== null) this.run(
+        `UPDATE slurm_access SET error = ?, checkedAt = ? WHERE user = ? AND error IS NULL
+         AND machineId IN (SELECT id FROM machines WHERE cluster = ?)`, error, Date.now(), user, address,
+      );
+    });
+    return { current, record };
+  }
+
+  transferVerified(user: string, address: string): boolean {
+    return !!this.get("SELECT 1 FROM slurm_transfers WHERE user = ? AND address = ? AND verifiedAt IS NOT NULL", user, address);
   }
 
   /** Who has connected an account at the partition's address, and whether their tasks may start there: those first whose may. */

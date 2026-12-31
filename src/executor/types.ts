@@ -159,6 +159,9 @@ export const isRefused = ({ user, host }: Pick<Login, "user" | "host">, said: st
 /** A partition cannot be used, whoever asks. Without what ssh says: everybody may read it. */
 export class PartitionError extends Error {}
 
+/** No reply from the login node during verification gives no evidence about a previously verified file route. */
+export class LoginUnavailable extends Error {}
+
 export interface OutputFile {
   path: string;
   size: number;
@@ -176,6 +179,8 @@ export interface Executor {
   probe(target: Target, hostKey?: string): Promise<ProbeResult>;
   /** Rejects, with the reason, if Slurm would not take a task for the partition from this account. Submits nothing. */
   checkAccess(target: Target): Promise<void>;
+  /** Checks shared storage independently of Slurm. Throws LoginUnavailable if the login node did not answer. */
+  checkTransfer(target: Target): Promise<void>;
   /**
    * From now on this host key is the only one accepted at the address,
    * whatever was known before. An address for which this was never called is

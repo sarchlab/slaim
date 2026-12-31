@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { MAX_RESULT_BYTES, type ResultFile, type ResultRequest } from "./results.ts";
 import { STDERR_TAIL_BYTES } from "./scripts.ts";
-import { PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
+import { LoginUnavailable, PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
 
 interface FakeTask {
   spec: TaskSpec;
@@ -127,6 +127,11 @@ export class FakeExecutor implements Executor {
     if (!partition) throw new PartitionError(`Slurm has no partition ${target.slurm.partition} there`);
     const total = (of: "cores" | "memoryMb") => partition.nodes * Math.max(...partition.largestNodes.map((node) => node[of]));
     return { ...w.probe, cores: total("cores"), memoryMb: total("memoryMb"), load1: null, freeMemoryMb: null, partition };
+  }
+
+  async checkTransfer(target: Target): Promise<void> {
+    if (!this.workers.get(target.host)?.reachable) throw new LoginUnavailable(`cannot reach ${target.host}`);
+    this.worker(target);
   }
 
   async checkAccess(target: Target): Promise<void> {
