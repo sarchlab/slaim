@@ -43,7 +43,7 @@ Pick any machine that can SSH to the others. Get the release and build it:
 
 ```sh
 sudo install -d -o "$(id -un)" /opt/slaim
-git clone --branch v0.1.2 https://github.com/sarchlab/slaim /opt/slaim
+git clone --branch v0.1.3 https://github.com/sarchlab/slaim /opt/slaim
 cd /opt/slaim
 npm ci && npm run build
 ```
