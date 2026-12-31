@@ -134,12 +134,28 @@ also takes a moment to answer: [times are not exact](./policy-agent.md#rules-tha
 
 </section>
 
+<section>
+
+## You never set how many run at once
+
+No single number fits: tasks differ, and so do machines. The policy agent looks at how much
+memory similar tasks used, and fills each machine accordingly.
+
+<figure class="fills">
+<ul role="list">
+<li><strong>Small tasks</strong><span>8 at once, all cores busy</span><div class="fill" aria-hidden="true"><i v-for="n in 8" style="--gb: 7"></i></div></li>
+<li><strong>Large tasks</strong><span>3 at once, no room for a fourth</span><div class="fill" aria-hidden="true"><i v-for="n in 3" style="--gb: 19"></i></div></li>
+<li><strong>Both</strong><span>6 at once</span><div class="fill" aria-hidden="true"><i style="--gb: 19"></i><i v-for="n in 5" style="--gb: 7"></i></div></li>
+</ul>
+<figcaption>The memory of one machine with 8 cores and 64 GB. Each task takes one core. An example.</figcaption>
+</figure>
+
+</section>
+
 <section class="record">
 <div>
 
 ## It learns from what happened, and says why
-
-The policy agent sees how much memory similar tasks used and how they ended, and books accordingly.
 
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 15 ? 'marked' : n <= 23 ? 'task' : ''"></i></div>
