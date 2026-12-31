@@ -1,6 +1,6 @@
 import { addAbortSignal, type Readable } from "node:stream";
 import type { SourceRun } from "./db.ts";
-import { MAX_FILES, MAX_RESULT_BYTES, type ResultFile, type ResultRequest } from "./executor/results.ts";
+import { MAX_FILES, MAX_RESULT_BYTES, READ_MS, type ResultFile, type ResultRequest } from "./executor/results.ts";
 import type { Executor, Target } from "./executor/types.ts";
 
 /** One attempt, as it was when collection began. Files and the 4 MiB limit belong to this run alone. */
@@ -37,8 +37,6 @@ export class Report {
     }
   }
 }
-
-const READ_MS = 2 * 60_000;
 
 /** What there is in a stream; null, and nothing more is read, if that is more than `most` bytes. */
 export async function readAll(stream: Readable, most: number): Promise<Buffer | null> {
@@ -97,8 +95,7 @@ export async function collect(
         files.push({ runDir: dir, name: run.results[j]! });
       }
     }
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(READ_MS)]);
-    const found = await executor.readResults(target, files, timeout).catch(() => files.map(() => "retry" as const));
+    const found = await executor.readResults(target, files, signal).catch(() => files.map(() => "retry" as const));
     const ready: Promise<void>[] = [];
     for (const file of found) {
       report ??= new Report(attempts[index]!);

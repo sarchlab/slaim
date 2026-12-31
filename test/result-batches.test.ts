@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MAX_FILES, MAX_RESULT_BYTES, readBatch } from "../src/executor/results.ts";
 import type { Target } from "../src/executor/types.ts";
+import { collect, type Attempt, type Report } from "../src/source-results.ts";
 import { LocalExecutor } from "./local-executor.ts";
 
 const signal = new AbortController().signal;
@@ -29,6 +30,39 @@ describe("one remote result command", () => {
     const [last] = await executor.readResults(target, files.slice(4), signal);
     expect(last).toHaveLength(MAX_RESULT_BYTES);
     await expect(executor.readResults(target, Array(MAX_FILES + 1).fill(files[0]), signal)).rejects.toThrow("number");
+  });
+
+  it("starts the two-minute read deadline only after a real shared transfer slot opens", async () => {
+    const executor = new LocalExecutor();
+    mkdirSync(executor.dir("1-0"), { recursive: true });
+    writeFileSync(executor.dir("1-0/result"), "ok");
+    const attempt: Attempt = {
+      run: { id: 1, runId: "r", taskId: 1, refusal: null, results: ["result"], state: "succeeded" },
+      machine: "batch", finishedAt: Date.now() - 3_600_000, dir: "1-0", target, scope: "hpc",
+    };
+    const held = await executor.streamOf({ ...target, user: "other" }, "cat /dev/zero");
+    const reports: Report[] = [];
+    // AbortSignal.timeout uses Node's own clock. Drive those deadlines with the test clock instead.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), ms);
+      return abort.signal;
+    });
+    try {
+      const done = collect(executor, target, [attempt], signal, () => true, async (r) => { reports.push(r); });
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(reports).toHaveLength(0);
+      expect(timer).not.toHaveBeenCalled();
+      held.destroy();
+      await done;
+      expect(timer).toHaveBeenCalledWith(120_000);
+      expect(reports).toMatchObject([{ files: { result: "b2s=" }, missing: {}, retry: false }]);
+    } finally {
+      held.destroy();
+      timer.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("preserves completed results if the next file stalls until timeout", async () => {

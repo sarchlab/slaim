@@ -10,6 +10,7 @@ export interface ResultRequest {
 
 export type ResultFile = Buffer | "missing" | "large" | "retry";
 
+export const READ_MS = 2 * 60_000;
 export const MAX_FILES = 64;
 export const MAX_RESULT_BYTES = 4 * 1024 * 1024;
 
@@ -53,7 +54,11 @@ export async function readBatch(
   // Bound framing overhead too, even on malformed output.
   const limit = MAX_RESULT_BYTES + files.length * 64;
   try {
-    for await (const chunk of addAbortSignal(signal, await stream(script(workDir, files, tag)))) {
+    signal.throwIfAborted();
+    const opened = await stream(script(workDir, files, tag));
+    // Time waiting behind transfers (possibly long uploads) is not read time.
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(READ_MS)]);
+    for await (const chunk of addAbortSignal(deadline, opened)) {
       size += chunk.length;
       if (size > limit) break;
       chunks.push(chunk);
