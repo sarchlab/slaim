@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
-import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskStatus } from "./types.ts";
+import { transferScope, type Target, type CachedFile, type OutputFile, type PollResult, type ProbeResult, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /**
  * The POSIX sh scripts that slaim runs on workers, and parsers for their
@@ -27,7 +27,20 @@ import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskSta
 export const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export const taskRoot = (workDir: string) => (posix.isAbsolute(workDir) ? sq(workDir) : `"$HOME"/${sq(workDir)}`);
-const cacheDir = (workDir: string) => `${taskRoot(workDir)}/cache`;
+/** Partitions of a cluster share only within the same authorized storage context, even if two users connect as the same SSH account. */
+export const cacheScope = (target: Target): string | undefined =>
+  target.transfer ? createHash("sha256").update(transferScope(target)).digest("hex") : undefined;
+
+const cacheDir = (workDir: string, scope?: string) => `${taskRoot(workDir)}/cache${scope ? `/${scope}` : ""}`;
+
+/** One line so this also works in the script whose stdin is the uploaded file. */
+const verify = 'verify() { if command -v sha256sum >/dev/null; then digest=$(sha256sum < "$1") || return 1; else digest=$(shasum -a 256 < "$1") || return 1; fi; [ "${digest%% *}" = "$2" ]; }';
+
+/**
+ * The verified file keeps its size, inode and modification time across the
+ * rename. GNU stat and macOS stat both include fractions of a second here.
+ */
+const stamp = 'stamp() { TZ=UTC0 stat -c "%s %i %y" "$1" 2>/dev/null || stat -f "%z %i %.9Fm" "$1"; }';
 
 export function heredoc(path: string, content: string): string {
   const delimiter = `SLAIM_${randomBytes(8).toString("hex")}`;
@@ -133,7 +146,7 @@ echo "$code" > .slaim/exit_code.tmp && mv .slaim/exit_code.tmp .slaim/exit_code
 `.trim();
 
 /** Makes a task attempt's directory with all that the wrapper needs in it, and goes there. */
-export function prepare(workDir: string, spec: TaskSpec): string {
+export function prepare(workDir: string, spec: TaskSpec, scope?: string): string {
   const env = Object.entries(spec.env)
     .map(([k, v]) => `export ${k}=${sq(v)}`)
     .join("\n");
@@ -144,7 +157,7 @@ export function prepare(workDir: string, spec: TaskSpec): string {
     // Before anything runs: if a copy fails, so does the start.
     ...(spec.inputs ?? []).flatMap(({ name, hash }) => [
       `mkdir -p ${sq(`./${posix.dirname(name)}`)}`,
-      `cp ${cacheDir(workDir)}/${hash} ${sq(`./${name}`)}`,
+      `cp ${cacheDir(workDir, scope)}/${hash} ${sq(`./${name}`)}`,
     ]),
     heredoc(".slaim/env.sh", env),
     heredoc(".slaim/command.sh", spec.command),
@@ -171,15 +184,20 @@ export function startScript(workDir: string, spec: TaskSpec): string {
 
 /**
  * Prints the hashes of the files that are not in the cache, one per line, and
- * marks the others as used by their modification time: first, so that they are
- * not deleted for their age once they are said to be there. One of another
- * size is not the file: a crash of the machine may have cut it short.
+ * marks the others as used before confirming them. A shared cache uses
+ * access time for expiry so we can compare modification time against the
+ * verified upload without hashing large inputs on every task start.
  */
-export const missingInputsScript = (workDir: string, files: CachedFile[]) => `
-mkdir -p ${cacheDir(workDir)} && cd ${cacheDir(workDir)} || exit 1
+export const missingInputsScript = (workDir: string, files: CachedFile[], scope?: string) => `
+mkdir -p ${cacheDir(workDir, scope)} && cd ${cacheDir(workDir, scope)} || exit 1
+${scope ? stamp : ""}
 has() {
-  touch -c "$1"
-  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]
+  ${scope ? `[ -f "$1" ] && [ ! -L "$1" ] && [ -f "$1.verified" ] && [ ! -L "$1.verified" ] || return 1
+  touch -ac "$1" "$1.verified" || return 1
+  IFS= read -r saved < "$1.verified" || return 1
+  current=$(stamp "$1") && [ "$current" = "$saved" ] && [ "\${current%% *}" = "$2" ]` :
+  `touch -c "$1"
+  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]`}
 }
 ${files.map(({ hash, size }) => `has ${hash} ${size} || echo ${hash}`).join("\n")}
 `.trim();
@@ -200,24 +218,30 @@ const hex = (digits: number) => "[0-9a-f]".repeat(digits);
  * complete: when the connection breaks, the data merely ends. What such a
  * transfer leaves, if it could not even clean up, goes with the old files.
  */
-export function putInputScript(workDir: string, { hash, size }: CachedFile): string {
+export function putInputScript(workDir: string, { hash, size }: CachedFile, scope?: string): string {
   const part = `${hash}.${randomBytes(8).toString("hex")}.part`;
   const [anyFile, anyPart] = [`./${hex(64)}`, `./${hex(64)}.${hex(16)}.part`];
+  const names = scope ? [anyFile, anyPart, `${anyFile}.verified`, `${anyPart}.verified`] : [anyFile, anyPart];
   return [
     "set -eu",
-    `mkdir -p ${cacheDir(workDir)}`,
-    `cd ${cacheDir(workDir)}`,
-    `trap "rm -f ${part}" EXIT`,
+    `mkdir -p ${cacheDir(workDir, scope)}`,
+    `cd ${cacheDir(workDir, scope)}`,
+    `trap "rm -f ${part}${scope ? ` ${part}.verified` : ""}" EXIT`,
     // PIPE: once the connection is broken nobody reads stderr either, and saying there what is wrong would
     // end the shell on the spot, without the trap above.
     `trap "exit 1" HUP INT TERM PIPE`,
     `cat > ${part}`,
     `if [ $(wc -c < ${part}) -ne ${size} ]; then echo "only part of the file arrived" >&2; exit 1; fi`,
+    ...(scope ? [verify, `verify ${part} ${hash} || { echo "wrong SHA-256 for input" >&2; exit 1; }`] : []),
     // Uploads say nothing of modes, and a program must be executable.
     `chmod 755 ${part}`,
+    // Stamp the private temporary file. Overlapping writers can leave a
+    // mismatched pair, which safely misses on the next lookup.
+    ...(scope ? [stamp, `stamp ${part} > ${part}.verified`] : []),
     `mv -f ${part} ${hash}`,
+    ...(scope ? [`mv -f ${part}.verified ${hash}.verified`] : []),
     // Only what slaim itself has put there, by its names: the directory may have been there before, and hold other files.
-    `find . -type f -mtime +${CACHE_DAYS} "(" -path "${anyFile}" -o -path "${anyPart}" ")" -exec rm -f {} + || true`,
+    `find . -type f ${scope ? "-atime" : "-mtime"} +${CACHE_DAYS} "(" ${names.map((pattern) => `-path "${pattern}"`).join(" -o ")} ")" -exec rm -f {} + || true`,
   ].join("; ");
 }
 

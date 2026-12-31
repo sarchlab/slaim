@@ -5,6 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { readBatch, type ResultFile, type ResultRequest } from "./results.ts";
 import * as scripts from "./scripts.ts";
 import { transferCheck } from "./transfers.ts";
 import * as slurm from "./slurm.ts";
@@ -111,6 +112,10 @@ export class SshExecutor implements Executor {
     // For any host name: a file is used for one address only, which ~/.ssh/config may give another name.
     writeFileSync(file, `* ${hostKey}\n`);
     return file;
+  }
+
+  readResults(target: Target, files: ResultRequest[], signal: AbortSignal): Promise<ResultFile[]> {
+    return readBatch(target.workDir, files, signal, (script) => this.stream(target, reading(target, script)));
   }
 
   trustHostKey(address: Pick<Target, "host" | "port">, hostKey: string): void {
@@ -481,7 +486,7 @@ export class SshExecutor implements Executor {
   }
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
-    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
+    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec, scripts.cacheScope(target)) : scripts.startScript(target.workDir, spec);
     try {
       const r = await this.run(target, script, stillWanted);
       if (r === null) return false;
@@ -494,7 +499,7 @@ export class SshExecutor implements Executor {
   }
 
   async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
-    const r = await this.fileCommand(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), signal);
+    const r = await this.fileCommand(target, inCache(target, scripts.missingInputsScript(target.workDir, files, scripts.cacheScope(target))), signal);
     return (await this.ok(transferTarget(target), r)).split("\n").filter(Boolean);
   }
 
@@ -504,7 +509,7 @@ export class SshExecutor implements Executor {
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
-      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file)))}`, signal);
+      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file, scripts.cacheScope(target))))}`, signal);
       let stderr = "";
       child.stdout!.resume();
       child.stderr!.on("data", (d) => (stderr += d));

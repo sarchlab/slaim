@@ -334,6 +334,13 @@ Of a run that failed you get the files as well, as far as it wrote them. If the
 machine with the files cannot be reached, Slaim waits up to an hour with the
 report.
 
+On Slurm clusters, the head reads results together across partitions that
+share an authorized account, storage and transfer endpoint. Each command
+reads up to 64 files and 4 MiB of content. Every two seconds the head checks
+for completed runs and starts available batches without waiting for more
+files. Slow endpoints have separate queues. A batch can include several runs,
+but each run keeps its own size limit and its own HTTP report.
+
 What Slaim does with your answer:
 
 | Status | |

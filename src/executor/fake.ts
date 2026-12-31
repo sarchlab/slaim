@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { MAX_RESULT_BYTES, type ResultFile, type ResultRequest } from "./results.ts";
 import { STDERR_TAIL_BYTES } from "./scripts.ts";
 import { LoginUnavailable, PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
 
@@ -188,6 +189,24 @@ export class FakeExecutor implements Executor {
     for (const dir of watch) tasks.set(dir, w.tasks.get(dir)?.status ?? { state: "gone", peakMemoryMb: null });
     if (target.slurm) return { tasks, load1: null, freeMemoryMb: null, freeDiskMb: null };
     return { tasks, load1: w.load1, freeMemoryMb: w.freeMemoryMb, freeDiskMb: w.probe.freeDiskMb };
+  }
+
+  async readResults(target: Target, files: ResultRequest[], signal: AbortSignal): Promise<ResultFile[]> {
+    const results: ResultFile[] = [];
+    let room = MAX_RESULT_BYTES;
+    for (const { runDir, name } of files) {
+      signal.throwIfAborted();
+      const stream = await this.readFile(target, runDir, name);
+      const data = stream && await buffer(stream);
+      if (!data) results.push("missing");
+      else if (data.length > MAX_RESULT_BYTES) results.push("large");
+      else if (data.length > room) break;
+      else {
+        room -= data.length;
+        results.push(data);
+      }
+    }
+    return results;
   }
 
   async listFiles(target: Target, runDir: string): Promise<OutputFile[] | null> {

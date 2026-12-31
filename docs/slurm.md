@@ -31,10 +31,24 @@ cached inputs or listing files use separate control sessions on the transfer
 host. If a download makes no progress for the SSH timeout, Slaim closes it to
 free the slot.
 
+Partitions share an input upload only within the same cluster, working
+directory, user account, credentials and transfer route. The head combines
+simultaneous requests for the same SHA-256. The transfer host verifies
+each upload's digest before storing it. To reuse the file without reading
+it in full, Slaim checks the size, inode and modification time against a
+`.verified` record. A missing record or changed metadata causes another
+upload. Changes that preserve all three values can go undetected. Each
+task receives its own copy.
+
+Cluster caches now have separate directories, so the first use after an
+upgrade may upload inputs again. Cleanup runs only within the active cache.
+Once no tasks use an old storage configuration, the account owner can
+manually remove its old cache directory or pre-upgrade flat cache files.
+
 When an account is checked, Slaim writes a test file on the login node,
 reads it and writes a reply on the transfer host, and checks that reply on
 the login node. The transfer host must accept the same user's SSH key and
-run shell commands with standard file tools including `tar`, `gzip` and
+run shell commands with standard file tools including `stat`, `tar`, `gzip` and
 either `sha256sum` or `shasum`. It does not need Slurm. If the check fails,
 look at the user's Account page or the list of accounts on the partition.
 A configured transfer host is never bypassed. Slaim records the file check

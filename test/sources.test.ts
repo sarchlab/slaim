@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { taskSource } from "../examples/task-source.ts";
 import { hashToken } from "../src/auth.ts";
 import { isOwnNetwork, Outside } from "../src/outside.ts";
-import { offeredJobSchema, offeredRunSchema } from "../src/sources.ts";
-import { dir, job, tempDir, testCluster, type TestCluster } from "./helpers.ts";
+import { offeredJobSchema, offeredRunSchema, Sources } from "../src/sources.ts";
+import { dir, job, newJob, startOn, tempDir, testCluster, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
 
 const TOKEN = "pool-token-123456";
@@ -626,6 +626,122 @@ describe("the files of a report", () => {
     expect((await c.api("admin", "DELETE", "/api/admin/machines/m1")).status).toBe(200);
     await look(c);
     expect(pool.asked("report")[0].missing).toEqual({ "result.json": "the task has no files: it has not started, or its machine was removed" });
+  });
+});
+
+describe("collecting reports across partitions", () => {
+  async function setup() {
+    const pool = await startSource();
+    const c = head();
+    const { store, policy } = c.slaim;
+    for (const name of ["a", "b", "other"]) await c.addMachine(name);
+    const id = store.addSource({ name: "Pool", user: "alice", url: pool.url, token: TOKEN });
+    store.updateSource({ id, token: TOKEN, paused: true, name: "Pool" });
+    const jobId = store.createJob(newJob(0, { acceptsTasks: true }));
+    store.addSourceJob(id, "sim", jobId);
+    const denied = new Set<string>();
+    const revoked = new Set<string>();
+    pool.instead = (call, res, body) => {
+      if (call === "renew") res.end(JSON.stringify({ gone: body.runs.map((r: { id: string }) => r.id).filter((id: string) => revoked.has(id)) }));
+      else res.end();
+      return true;
+    };
+    const sources = new Sources({
+      store, policy, executor: c.executor, dataDir: c.dataDir, publicUrl: "https://head.test", anywhere: true, killsWaiting: () => {},
+      target: ({ name }) => {
+        if (denied.has(name)) throw new Error("transfer verification failed");
+        const cluster = name === "other" ? "second" : "first";
+        return {
+          host: "login", user: "ada", port: null, workDir: "slaim",
+          slurm: { partition: name, setup: null, account: null, sbatchArgs: null },
+          transfer: { cluster, owner: "alice", host: cluster, port: null, limit: 1 },
+        };
+      },
+    });
+    endings.push(() => sources.stop());
+    let count = 0;
+    const finish = (machine: string, results = ["result.json"]) => {
+      const runId = String(++count);
+      store.addSourceRuns(id, jobId, [{ runId, results, task: newJob(1).tasks[0]! }]);
+      startOn(store, store.getTask(count)!, machine);
+      store.finishTask(count, 0);
+    };
+    const read = vi.spyOn(c.executor, "readResults").mockImplementation(async (_, files) => files.map((f) => Buffer.from(f.runDir)));
+    const flush = async () => { sources.look(); await sources.settled(); };
+    return { pool, sources, store, finish, flush, read, denied, revoked };
+  }
+
+  it("maps 100 results to their attempts in two commands, flushes one immediately and acknowledges each once", async () => {
+    const { pool, finish, flush, read } = await setup();
+    for (let i = 0; i < 100; i++) finish(i % 2 ? "a" : "b");
+    await flush();
+    expect(read.mock.calls.map(([, files]) => files.length)).toEqual([64, 36]);
+    finish("a");
+    await flush();
+    await flush();
+    expect(read.mock.calls.at(-1)![1]).toHaveLength(1);
+    const reports = pool.asked("report");
+    expect(new Set(reports.map((r) => r.id)).size).toBe(101);
+    expect(reports).toHaveLength(101);
+    for (const r of reports) expect(Buffer.from(r.files["result.json"], "base64").toString()).toEqual(dir(`${r.id}-0`));
+  });
+
+  it("reports completed neighbors of an interrupted attempt and retries only that run", async () => {
+    const { pool, finish, flush, read } = await setup();
+    finish("a", ["a", "b", "c"]);
+    finish("b");
+    finish("a");
+    read.mockResolvedValueOnce([Buffer.from("ok"), "missing", "large", "retry"]);
+    await flush();
+    expect(pool.asked("report").map((r) => r.id).sort()).toEqual(["1", "3"]);
+    expect(pool.asked("report").find((r) => r.id === "1")).toMatchObject({
+      files: { a: "b2s=" }, missing: { b: "there is no such file", c: expect.stringContaining("too large") },
+    });
+    later(MINUTE);
+    await flush();
+    expect(read.mock.calls.at(-1)![1]).toEqual([{ runDir: dir("2-0"), name: "result.json" }]);
+    expect(pool.asked("report").map((r) => r.id).sort()).toEqual(["1", "2", "3"]);
+  });
+
+  it("keeps renewing while a batch hangs, lets a later healthy endpoint pass and drops revoked or reassigned results", async () => {
+    const { pool, sources, finish, read, revoked, store } = await setup();
+    let resolve!: (files: Buffer[]) => void;
+    read.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+    for (let i = 0; i < 6; i++) finish("a");
+    sources.look();
+    await vi.waitFor(() => expect(pool.asked("renew")).toHaveLength(1));
+    finish("other");
+    revoked.add("1");
+    later(15 * MINUTE);
+    sources.look();
+    await vi.waitFor(() => expect(pool.asked("report")).toMatchObject([{ id: "7" }]));
+    await vi.waitFor(() => expect(store.isOpenSourceRun(1)).toBe(false));
+    expect(pool.asked("renew").at(-1).runs).toHaveLength(7);
+    const get = store.getTask.bind(store);
+    vi.spyOn(store, "getTask").mockImplementation((id) => id === 2 ? { ...get(2)!, attempt: 1 } : get(id));
+    resolve(Array(6).fill(Buffer.from("old")));
+    await sources.settled();
+    expect(pool.asked("report").map((r) => r.id).sort()).toEqual(["3", "4", "5", "6", "7"]);
+  });
+
+  it("isolates failed transfer authorization before collection and checks it again before reporting", async () => {
+    const { pool, finish, flush, read, denied } = await setup();
+    denied.add("b");
+    finish("b");
+    finish("a");
+    finish("other");
+    read.mockImplementationOnce(async () => { denied.add("a"); return [Buffer.from("discard")]; });
+    await flush();
+    await flush();
+    expect(pool.asked("report")).toMatchObject([{ id: "3" }]);
+    expect(read).toHaveBeenCalledTimes(2);
+    denied.delete("a");
+    later(MINUTE);
+    await flush();
+    expect(pool.asked("report")).toMatchObject([{ id: "3" }, { id: "2" }]);
+    later(HOUR);
+    await flush();
+    expect(pool.asked("report").at(-1)).toMatchObject({ id: "1", files: {}, missing: { "result.json": "the machine b could not be reached" } });
   });
 });
 

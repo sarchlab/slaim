@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import type { ResultFile, ResultRequest } from "./results.ts";
 
 /** An account on a machine, as ssh is given it. */
 export interface Login {
@@ -217,6 +218,8 @@ export interface Executor {
    * worker's load, free memory and free disk.
    */
   poll(target: Target, watch: string[], kill: string[]): Promise<PollResult>;
+  /** One bounded batch on shared storage. A nonempty prefix, in request order; continue with the remaining files. */
+  readResults(target: Target, files: ResultRequest[], signal: AbortSignal): Promise<ResultFile[]>;
   /** Files in a task's directory, or null if the directory does not exist. */
   listFiles(target: Target, runDir: string): Promise<OutputFile[] | null>;
   /**
