@@ -204,7 +204,7 @@ Slaim works over SSH and needs no software of its own on them. A Linux or macOS 
 
 ## Slaim and Slurm
 
-Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves out GPUs.
+Slaim can [use a Slurm cluster](./slurm.md) too.
 
 <table>
 <thead><tr><th scope="col">Slaim</th><th scope="col">Slurm</th></tr></thead>
