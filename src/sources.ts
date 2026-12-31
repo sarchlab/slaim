@@ -12,14 +12,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, renameSync } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { addAbortSignal, type Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { filesOn } from "./accounts.ts";
 import { newSecret } from "./auth.ts";
 import { runDir, type Machine, type NewTask, type Source, type SourceCall, type SourceRun, type Store } from "./db.ts";
 import { usageInput } from "./dispatcher.ts";
-import type { Executor, Target } from "./executor/types.ts";
+import { collect, readAll, readOne, type Attempt, type Report } from "./source-results.ts";
+import { transferScope, type Executor, type Target } from "./executor/types.ts";
 import { inputDir, isRelativePath } from "./inputs.ts";
 import { Outside, type Answer } from "./outside.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
@@ -52,14 +53,10 @@ const ALWAYS_WAITING = 10;
 const AHEAD_MS = 30 * MINUTE;
 /** So many runs' ends are told to a source at a time. */
 const REPORTS_AT_ONCE = 4;
-/** What the files in one report may have together. Written as base64 they stay below 6 MB, the most that some hosts take. */
-export const MAX_RESULT_BYTES = 4 * 1024 * 1024;
-/** For so long after a task's end slaim tries to get to its files. */
-const FILES_WAIT_MS = HOUR;
+export { MAX_RESULT_BYTES } from "./executor/results.ts";
 /** For so long a job is kept open for more runs of the source after the last. */
 const JOB_OPEN_MS = 24 * HOUR;
 const CALL_MS = 2 * MINUTE;
-const READ_MS = 2 * MINUTE;
 const FETCH_MS = HOUR;
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 /** The pauses before a file that could not be fetched is asked for again. */
@@ -140,18 +137,6 @@ const shown = ({ token }: Pick<Source, "token">, text: string, most: number): st
 /** The first things that are wrong with what a source gave: there can be as many as it has entries. */
 const faults = ({ issues }: z.ZodError): string => z.prettifyError({ issues: issues.slice(0, 5) });
 
-/** What there is in a stream; null, and nothing more is read, if that is more than `most` bytes. */
-async function readAll(stream: Readable, most: number): Promise<Buffer | null> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    size += chunk.length;
-    if (size > most) return null; // leaving the loop closes the stream
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
 export interface SourcesContext {
   dataDir: string;
   store: Store;
@@ -173,6 +158,7 @@ export class Sources {
   private timer: NodeJS.Timeout | null = null;
   private stopping = new AbortController();
   private pauses = new Pauses();
+  private reporting = new Map<number, Reports>();
   /** What is being done now, by a key that says what: nothing is done twice at the same time. */
   private underWay = new Map<string, Promise<void>>();
   /** Runs that slaim was given and whose files it is still fetching, by source. They are not in the database: if the head stops, their leases end. */
@@ -272,7 +258,7 @@ export class Sources {
       // While a renewal is due, under way or has failed, no more is asked for. When slaim or the service was away, leases may be over:
       // asked for work, the service would find that and give out again what slaim still has.
       if (!this.pauses.isOver(`${source.id}/renew`) && !source.errors.renew) this.begin(source, "claim", () => this.claim(source));
-      this.begin(source, "report", () => this.report(source));
+      this.report(source);
     }
     if (this.pauses.isOver("close")) {
       this.pauses.set("close", 10 * MINUTE);
@@ -587,92 +573,140 @@ export class Sources {
 
   // ---- telling what came of them
 
-  private async report(source: Source): Promise<void> {
+  /** Capture the attempt and its file access. A later look may see a different attempt or account. */
+  private attempt(source: Source, run: SourceRun): Attempt {
+    const { store, target } = this.ctx;
+    if (run.taskId === null) return { run, dir: "", machine: null, finishedAt: null, scope: "" };
+    const task = store.getTask(run.taskId)!;
+    const job = { id: task.jobId, user: source.user };
+    const dir = runDir(job, task);
+    const { machine, finishedAt } = task;
+    const attempt = { run, dir, machine, finishedAt, scope: "" };
+    if (task.state === "cancelled" || !run.results.length) return attempt;
+    const worker = filesOn(store, task, job);
+    if (typeof worker === "string") return { ...attempt, target: worker };
+    try {
+      const to = target(worker, job.user);
+      return { ...attempt, target: to, scope: to.transfer ? transferScope(to) : `machine/${worker.name}` };
+    } catch {
+      // A transfer host not yet verified for this user is like an unreachable one.
+      return { ...attempt, target: null, scope: "unreachable" };
+    }
+  }
+
+  /** A slow endpoint must not occupy HTTP slots or keep the next look from collecting on another endpoint. */
+  private report(source: Source): void {
     const { store } = this.ctx;
-    const pause = (run: SourceRun) => `${source.id}/run/${run.id}`;
+    const key = `${source.id}/report`;
+    if (!this.pauses.isOver(key)) return;
+    const pending = this.reporting.get(source.id) ?? new Reports();
+    if (pending.closed) return;
     const ended = store.openSourceRuns(source.id, { ended: true });
-    const due = ended.filter((r) => this.pauses.isOver(pause(r)));
-    const runs = due.values();
-    let left = ended.length - due.length;
-    /** Why the source takes no reports at all now: then there is no use in going on. */
-    let closed: unknown;
-    const worker = async () => {
-      for (const run of runs) {
-        if (closed !== undefined || this.stopping.signal.aborted || !store.getSource(source.id)) return;
-        try {
-          const end = await this.endOf(run);
-          // While its files were read, the source may have been removed, or have said that the run is not slaim's any more.
-          if (end && !store.isOpenSourceRun(run.id)) continue;
-          if (end) {
-            // The status says all: 409 and 410 that the source does not want to know. What else the answer has is not waited for.
-            const { body } = await this.call(source, "report", end, [409, 410]);
-            void body.dump();
-            store.settleSourceRun(run.id);
-            this.pauses.end(pause(run));
-            continue;
-          }
-        } catch (e) {
-          // If the source answers a check, it is about this run alone, e.g. as its report is too large for a proxy.
-          if (!store.getSource(source.id) || (await this.check(source)) !== null) {
-            closed = e;
-            return;
-          }
-          store.noteSourceCall(source.id, "report", this.explain(source, new Error(`run ${run.runId}: ${reasonOf(e)}`)));
+    const due = ended.filter((r) => !pending.runs.has(r.id) && this.pauses.isOver(`${source.id}/run/${r.id}`));
+    if (!ended.length && source.errors.report) store.noteSourceCall(source.id, "report", null);
+    const groups = Map.groupBy(due.map((run) => this.attempt(source, run)), (a) => a.scope);
+    for (const [scope, attempts] of groups) {
+      if (pending.scopes.has(scope)) continue;
+      this.reporting.set(source.id, pending);
+      pending.scopes.add(scope);
+      for (const { run } of attempts) pending.runs.add(run.id);
+      const work = this.reportGroup(source, pending, attempts).catch((e) => {
+        if (!pending.closed) this.failed(source, "report", e);
+        pending.closed = true;
+      }).finally(() => {
+        pending.scopes.delete(scope);
+        for (const { run } of attempts) pending.runs.delete(run.id);
+        if (pending.scopes.size) return;
+        this.reporting.delete(source.id);
+        if (pending.closed || !store.getSource(source.id)) return;
+        this.pauses.end(key);
+        if (!store.openSourceRuns(source.id, { ended: true }).length) store.noteSourceCall(source.id, "report", null);
+      });
+      this.track(`${key}/${attempts[0]!.run.id}`, work);
+    }
+  }
+
+  private async reportGroup(source: Source, pending: Reports, attempts: Attempt[]): Promise<void> {
+    const { store, executor } = this.ctx;
+    const signal = this.stopping.signal;
+    const wanted = () => !pending.closed && !signal.aborted && !!store.getSource(source.id);
+    const send = (report: Report) => pending.send(async () => {
+      const { run } = report.attempt;
+      if (!wanted() || !store.isOpenSourceRun(run.id)) return;
+      const pause = `${source.id}/run/${run.id}`;
+      try {
+        if (!report.retry) {
+          const end = this.endOf(source, report);
+          if (!end) return; // reassigned, cancelled or no longer authorized
+          // A 409 or 410 also settles this run: the source no longer wants it.
+          const { body } = await this.call(source, "report", end, [409, 410]);
+          void body.dump();
+          store.settleSourceRun(run.id);
+          this.pauses.end(pause);
+          return;
         }
-        left++;
-        this.pauses.longer(pause(run), RUN_PAUSE);
+      } catch (e) {
+        if (!store.getSource(source.id)) return;
+        if ((await this.check(source)) !== null) {
+          if (!pending.closed) this.failed(source, "report", e);
+          pending.closed = true;
+          return;
+        }
+        store.noteSourceCall(source.id, "report", this.explain(source, new Error(`run ${run.runId}: ${reasonOf(e)}`)));
+      }
+      this.pauses.longer(pause, RUN_PAUSE);
+    });
+    const target = attempts[0]!.target;
+    if (target && typeof target !== "string" && target.transfer) {
+      return collect(executor, target, attempts, signal, wanted, send);
+    }
+    const waiting = attempts.values();
+    const worker = async () => {
+      for (const attempt of waiting) {
+        if (!wanted()) return;
+        await send(await readOne(executor, attempt, signal));
       }
     };
     await Promise.all(Array.from({ length: REPORTS_AT_ONCE }, worker));
-    if (closed !== undefined) throw closed;
-    this.pauses.end(`${source.id}/report`); // the next failure is the first in a row again
-    // What went wrong stands until every run's end is told, or some would cover up that others cannot be.
-    if (left === 0 && (due.length > 0 || source.errors.report)) store.noteSourceCall(source.id, "report", null);
   }
 
-  /** What the source is told of a run; null if that is to wait, as the machine that has the files cannot be reached now, or the head stops. */
-  private async endOf(run: SourceRun): Promise<object | null> {
+  private endOf(source: Source, { attempt, files, missing }: Report): object | null {
     const { store, publicUrl } = this.ctx;
+    const { run } = attempt;
     const { runId: id, taskId, refusal: error } = run;
     if (taskId === null) {
-      return { id, outcome: "refused", error, exitCode: null, startedAt: null, finishedAt: null, peakMemoryMb: null, machine: null, url: null, files: {}, missing: {} };
+      return { id, outcome: "refused", error, exitCode: null, startedAt: null, finishedAt: null, peakMemoryMb: null, machine: null, url: null, files, missing };
     }
     const { jobId, state: outcome, exitCode, errorLine, startedAt, finishedAt, peakMemoryMb, machine } = store.getTask(taskId)!;
-    // What a cancelled task has written so far is no result.
-    const found = outcome === "cancelled" ? { files: {}, missing: {} } : await this.resultsOf(run, taskId);
-    // A command that succeeded may have written to its stderr, too.
-    return found && { id, outcome, exitCode, error: outcome === "failed" ? errorLine : null, startedAt, finishedAt, peakMemoryMb, machine, url: `${publicUrl}/jobs/${jobId}?task=${taskId}`, ...found };
-  }
-
-  private async resultsOf(run: SourceRun, taskId: number): Promise<{ files: Record<string, string>; missing: Record<string, string> } | null> {
-    const { store, executor, target } = this.ctx;
-    const task = store.getTask(taskId)!;
-    const job = store.getJob(task.jobId)!;
-    const machine = filesOn(store, task, job);
-    // Of no prototype, as a file may have any name.
-    const files: Record<string, string> = Object.create(null);
-    const missing: Record<string, string> = Object.create(null);
-    let room = MAX_RESULT_BYTES;
-    for (const name of run.results) {
-      if (this.stopping.signal.aborted) return null;
-      if (typeof machine === "string") {
-        missing[name] = machine;
-        continue;
-      }
-      try {
-        const stream = await executor.readFile(target(machine, job.user), runDir(job, task), name);
-        const content = stream && (await readAll(addAbortSignal(AbortSignal.any([this.stopping.signal, AbortSignal.timeout(READ_MS)]), stream), room));
-        if (content) {
-          files[name] = content.toString("base64");
-          room -= content.length;
-        } else missing[name] = stream ? "too large: the files in a report have 4 MB at most, all together" : "there is no such file";
-      } catch (e) {
-        if (Date.now() - task.finishedAt! < FILES_WAIT_MS) return null;
-        // Why is for the user to know, who sees it in slaim, and not for the source.
-        missing[name] = `the machine ${machine.name} could not be reached`;
-      }
+    if (outcome !== run.state || machine !== attempt.machine) return null;
+    const current = this.attempt(source, run);
+    if (current.dir !== attempt.dir) return null;
+    if (current.scope !== attempt.scope) {
+      if (current.target === null) this.pauses.longer(`${source.id}/run/${run.id}`, RUN_PAUSE);
+      return null;
     }
-    return { files, missing };
+    return { id, outcome, exitCode, error: outcome === "failed" ? errorLine : null, startedAt, finishedAt, peakMemoryMb, machine, url: `${publicUrl}/jobs/${jobId}?task=${taskId}`, files, missing };
+  }
+}
+
+/** A source has one HTTP concurrency limit across all its transfer endpoints. */
+class Reports {
+  scopes = new Set<string>();
+  runs = new Set<number>();
+  closed = false;
+  private active = 0;
+  private waiting: (() => void)[] = [];
+
+  async send(work: () => Promise<void>): Promise<void> {
+    if (this.active >= REPORTS_AT_ONCE) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.active++;
+    try {
+      await work();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
   }
 }
 
