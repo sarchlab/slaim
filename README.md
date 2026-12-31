@@ -57,7 +57,7 @@ The server is one Node.js process on one machine, the head, with a SQLite databa
 With Node.js 24 or newer, git and an SSH client:
 
 ```sh
-git clone --branch v0.1.3 https://github.com/sarchlab/slaim && cd slaim
+git clone --branch v0.1.4 https://github.com/sarchlab/slaim && cd slaim
 npm ci
 npm run build
 npm run demo
@@ -75,7 +75,7 @@ This is the short path, for a head on Linux with git, an SSH client, and Node.js
 
 ```sh
 sudo install -d -o "$(id -un)" /opt/slaim
-git clone --branch v0.1.3 https://github.com/sarchlab/slaim /opt/slaim
+git clone --branch v0.1.4 https://github.com/sarchlab/slaim /opt/slaim
 cd /opt/slaim
 npm ci && npm run build
 
