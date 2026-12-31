@@ -5,6 +5,7 @@ import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
 import type { AuditEntry, Machine, SchedulerParams, Settings, User } from "../api/types.ts";
 import { AddMachine } from "../components/AddMachine.tsx";
+import { AddUser } from "../components/AddUser.tsx";
 import { AgentModels } from "../components/AgentModels.tsx";
 import { NumberField, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
@@ -62,7 +63,6 @@ function GlobalNote() {
 function Users() {
   const users = useApiQuery<User[]>(USERS, { poll: POLL.slow });
   const me = useApiQuery<User>("/api/me", { poll: POLL.never });
-  const [login, setLogin] = useState("");
   // Without a role, an existing user keeps theirs.
   const put = useAction({
     run: ({ user, isAdmin }: { user: string; isAdmin?: boolean; done: string }) => api<User>("PUT", `${USERS}/${user}`, { isAdmin }),
@@ -113,12 +113,7 @@ function Users() {
           },
         ]}
       />
-      <form onSubmit={(e) => (e.preventDefault(), put.mutate({ user: login.trim(), done: `${login.trim()} added` }, { onSuccess: () => setLogin("") }))}>
-        <Group gap="xs" align="flex-end">
-          <TextInput label="GitHub username" value={login} onChange={(e) => setLogin(e.currentTarget.value)} autoCapitalize="none" />
-          <Button type="submit" disabled={!login.trim()}>Add user</Button>
-        </Group>
-      </form>
+      <AddUser users={users.data ?? []} onAdd={(user, done) => put.mutate({ user, done: `${user} added` }, { onSuccess: done })} />
     </Section>
   );
 }
