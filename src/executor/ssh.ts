@@ -5,6 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { readBatch, type ResultFile, type ResultRequest } from "./results.ts";
 import * as scripts from "./scripts.ts";
 import { transferCheck } from "./transfers.ts";
 import * as slurm from "./slurm.ts";
@@ -77,6 +78,10 @@ export class SshExecutor implements Executor {
     // For any host name: a file is used for one address only, which ~/.ssh/config may give another name.
     writeFileSync(file, `* ${hostKey}\n`);
     return file;
+  }
+
+  readResults(target: Target, files: ResultRequest[], signal: AbortSignal): Promise<ResultFile[]> {
+    return readBatch(target.workDir, files, signal, (script) => this.stream(target, reading(target, script)));
   }
 
   trustHostKey(address: Pick<Target, "host" | "port">, hostKey: string): void {
