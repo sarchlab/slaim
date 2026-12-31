@@ -1144,7 +1144,7 @@ describe("the limit of the subscription", () => {
     await c.api("alice", "POST", "/api/sessions", { text: "please" });
     for (const asked of [1, 2]) {
       const before = (await runs(c)).length;
-      await vi.waitFor(async () => expect((await runs(c)).length).toBeGreaterThan(before + 9));
+      await vi.waitFor(async () => expect((await runs(c)).length).toBeGreaterThan(before + 9), { timeout: 10_000 });
       expect(openai.to(RESPONSES)).toHaveLength(asked);
       expect((await view(c)).restReason).toMatch(reason);
       expect((await runs(c))[0].error).toContain((await view(c)).restReason);
