@@ -136,7 +136,7 @@ export const ownDirectories = (workDir: string, { ownDir = "" }: SlurmTarget) =>
   return `(umask 077; ${ownDir && `${claim(ownDir, workDir)}; `}mkdir -p -m 700 ${[...way, `${workDir}/cache`, `${workDir}/users`].map(taskRoot).join(" ")})`;
 };
 
-export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec): string {
+export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec, cacheScope?: string): string {
   const name = sq(`${workDir}/${spec.runDir}`);
   return [
     setUp(slurm),
@@ -144,7 +144,7 @@ export function startScript(workDir: string, slurm: SlurmTarget, spec: TaskSpec)
     ownDirectories(workDir, slurm),
     // For its owner only in any case: it holds the job's token.
     `mkdir -p -m 700 ${taskRoot(workDir)}/${sq(spec.runDir)}/.slaim`,
-    prepare(workDir, spec),
+    prepare(workDir, spec, cacheScope),
     heredoc(".slaim/batch.sh", batch(workDir, slurm)),
     // The head may have given this start up in the meantime, and killed what there was of it.
     "[ ! -e .slaim/killed ] || exit 0",

@@ -389,7 +389,7 @@ export class SshExecutor implements Executor {
   }
 
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
-    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
+    const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec, scripts.cacheScope(target)) : scripts.startScript(target.workDir, spec);
     try {
       const r = await this.run(target, script, stillWanted);
       if (r === null) return false;
@@ -402,7 +402,7 @@ export class SshExecutor implements Executor {
   }
 
   async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
-    const r = await this.fileCommand(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), signal);
+    const r = await this.fileCommand(target, inCache(target, scripts.missingInputsScript(target.workDir, files, scripts.cacheScope(target))), signal);
     return (await this.ok(transferTarget(target), r)).split("\n").filter(Boolean);
   }
 
@@ -412,7 +412,7 @@ export class SshExecutor implements Executor {
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
-      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file)))}`, signal);
+      const child = this.spawnCommand(target, `sh -c ${scripts.sq(inCache(target, scripts.putInputScript(target.workDir, file, scripts.cacheScope(target))))}`, signal);
       let stderr = "";
       child.stdout!.resume();
       child.stderr!.on("data", (d) => (stderr += d));

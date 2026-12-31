@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
-import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskStatus } from "./types.ts";
+import { transferScope, type Target, type CachedFile, type OutputFile, type PollResult, type ProbeResult, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /**
  * The POSIX sh scripts that slaim runs on workers, and parsers for their
@@ -27,7 +27,15 @@ import type { CachedFile, OutputFile, PollResult, ProbeResult, TaskSpec, TaskSta
 export const sq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export const taskRoot = (workDir: string) => (posix.isAbsolute(workDir) ? sq(workDir) : `"$HOME"/${sq(workDir)}`);
-const cacheDir = (workDir: string) => `${taskRoot(workDir)}/cache`;
+/** Partitions of a cluster share only within the same authorized storage context, even if two users connect as the same SSH account. */
+export const cacheScope = (target: Target): string | undefined =>
+  target.transfer ? createHash("sha256").update(transferScope(target)).digest("hex") : undefined;
+
+const cacheDir = (workDir: string, scope?: string) => `${taskRoot(workDir)}/cache${scope ? `/${scope}` : ""}`;
+
+/** One line so this also works in the script whose stdin is the uploaded file. */
+const verify = 'verify() { if command -v sha256sum >/dev/null; then digest=$(sha256sum < "$1") || return 1; else digest=$(shasum -a 256 < "$1") || return 1; fi; [ "${digest%% *}" = "$2" ]; }';
+
 
 export function heredoc(path: string, content: string): string {
   const delimiter = `SLAIM_${randomBytes(8).toString("hex")}`;
@@ -133,7 +141,7 @@ echo "$code" > .slaim/exit_code.tmp && mv .slaim/exit_code.tmp .slaim/exit_code
 `.trim();
 
 /** Makes a task attempt's directory with all that the wrapper needs in it, and goes there. */
-export function prepare(workDir: string, spec: TaskSpec): string {
+export function prepare(workDir: string, spec: TaskSpec, scope?: string): string {
   const env = Object.entries(spec.env)
     .map(([k, v]) => `export ${k}=${sq(v)}`)
     .join("\n");
@@ -144,7 +152,7 @@ export function prepare(workDir: string, spec: TaskSpec): string {
     // Before anything runs: if a copy fails, so does the start.
     ...(spec.inputs ?? []).flatMap(({ name, hash }) => [
       `mkdir -p ${sq(`./${posix.dirname(name)}`)}`,
-      `cp ${cacheDir(workDir)}/${hash} ${sq(`./${name}`)}`,
+      `cp ${cacheDir(workDir, scope)}/${hash} ${sq(`./${name}`)}`,
     ]),
     heredoc(".slaim/env.sh", env),
     heredoc(".slaim/command.sh", spec.command),
@@ -175,11 +183,13 @@ export function startScript(workDir: string, spec: TaskSpec): string {
  * not deleted for their age once they are said to be there. One of another
  * size is not the file: a crash of the machine may have cut it short.
  */
-export const missingInputsScript = (workDir: string, files: CachedFile[]) => `
-mkdir -p ${cacheDir(workDir)} && cd ${cacheDir(workDir)} || exit 1
+export const missingInputsScript = (workDir: string, files: CachedFile[], scope?: string) => `
+${scope ? verify : ""}
+mkdir -p ${cacheDir(workDir, scope)} && cd ${cacheDir(workDir, scope)} || exit 1
 has() {
+  ${scope ? '[ ! -L "$1" ] || return 1' : ""}
   touch -c "$1"
-  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]
+  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]${scope ? ' && verify "$1" "$1"' : ""}
 }
 ${files.map(({ hash, size }) => `has ${hash} ${size} || echo ${hash}`).join("\n")}
 `.trim();
@@ -200,19 +210,20 @@ const hex = (digits: number) => "[0-9a-f]".repeat(digits);
  * complete: when the connection breaks, the data merely ends. What such a
  * transfer leaves, if it could not even clean up, goes with the old files.
  */
-export function putInputScript(workDir: string, { hash, size }: CachedFile): string {
+export function putInputScript(workDir: string, { hash, size }: CachedFile, scope?: string): string {
   const part = `${hash}.${randomBytes(8).toString("hex")}.part`;
   const [anyFile, anyPart] = [`./${hex(64)}`, `./${hex(64)}.${hex(16)}.part`];
   return [
     "set -eu",
-    `mkdir -p ${cacheDir(workDir)}`,
-    `cd ${cacheDir(workDir)}`,
+    `mkdir -p ${cacheDir(workDir, scope)}`,
+    `cd ${cacheDir(workDir, scope)}`,
     `trap "rm -f ${part}" EXIT`,
     // PIPE: once the connection is broken nobody reads stderr either, and saying there what is wrong would
     // end the shell on the spot, without the trap above.
     `trap "exit 1" HUP INT TERM PIPE`,
     `cat > ${part}`,
     `if [ $(wc -c < ${part}) -ne ${size} ]; then echo "only part of the file arrived" >&2; exit 1; fi`,
+    ...(scope ? [verify, `verify ${part} ${hash} || { echo "wrong SHA-256 for input" >&2; exit 1; }`] : []),
     // Uploads say nothing of modes, and a program must be executable.
     `chmod 755 ${part}`,
     `mv -f ${part} ${hash}`,

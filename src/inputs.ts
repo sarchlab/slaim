@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { jobDir, type Job } from "./db.ts";
-import type { CachedFile, Executor, Target, TaskInput } from "./executor/types.ts";
+import { transferScope, type CachedFile, type Executor, type Target, type TaskInput } from "./executor/types.ts";
 
 /** Where the head keeps the files uploaded for a job. */
 export const inputDir = (dataDir: string, job: Pick<Job, "id" | "user">): string => join(dataDir, jobDir(job), "inputs");
@@ -53,7 +53,7 @@ type OpenInput = CachedFile & { handle: FileHandle };
 export class InputDelivery {
   /** Hashes worked out so far, by the file's path; `version` tells whether the file is still the same. */
   private hashes = new Map<string, { version: string; hash: Promise<string> }>();
-  /** Files being looked for in a machine's cache, or on their way there, by machine and content. */
+  /** Files being looked for in a machine's cache, or on their way there, by authorized storage context and content. */
   private underWay = new Map<string, Promise<void>>();
   private stopping = new AbortController();
 
@@ -129,7 +129,8 @@ export class InputDelivery {
 
   /** Waits for files that are on their way to the machine already, and sees to the others. */
   private async bring(target: Target, files: OpenInput[]): Promise<void> {
-    const key = (f: CachedFile) => JSON.stringify([target.user, target.host, target.port, target.workDir, target.keyPath, f.hash]);
+    const scope = transferScope(target);
+    const key = (f: CachedFile) => `${scope}/${f.hash}`;
     const mine = [...new Map(files.map((f) => [f.hash, f])).values()].filter((f) => !this.underWay.has(key(f)));
     if (mine.length > 0) {
       const missing = this.insist(() => this.executor.missingInputs(target, mine, this.stopping.signal));
