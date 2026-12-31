@@ -10,7 +10,7 @@ sidebar: false
 <header class="hero">
 <h1>Slurm in the AI era</h1>
 
-<p class="lead">Your agents submit the work. Ours decides where it runs.</p>
+<p class="lead">Your agents submit the work. Ours decides where it runs. They work out the rest.</p>
 
 Slaim is a job scheduler for the machines of a team. People say in plain words what matters
 to them, and a policy agent, an LLM, turns that into a queue for each machine.
@@ -42,7 +42,7 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 </blockquote>
 <ol role="list">
 <li>It reads how Slaim works.<code>GET /llms.txt</code></li>
-<li>It submits 240 tasks that need the simulator, with your wish as the intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
+<li>It submits 240 tasks that need the simulator, with your wish and what they need as the intent.<code>POST /api/jobs<br>"intent": "<mark>urgent, paper deadline Friday</mark>,<br>needs Python 3.13"<br>"hold": true</code></li>
 <li>It uploads the simulator and starts the job.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
 <li>It checks on progress and failures.<code>GET /api/jobs/412/summary</code></li>
 <li>It fetches the results.<code>GET /api/jobs/412/tasks<br>GET /api/tasks/51730/files/result.txt</code></li>
@@ -54,6 +54,24 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 </div>
 
 Slaim can also fetch work from [a service of yours](./task-sources.md).
+
+</section>
+
+<section>
+
+## Your agent talks to ours
+
+Yours knows your work, ours knows the cluster. If something is missing, ours asks, and yours
+answers. You can [read every word](./policy-agent.md#sessions), and step in.
+
+<ol class="talk" role="list">
+<li class="yours"><b>Your agent</b><p>Urgent, paper deadline Friday, needs Python 3.13.</p></li>
+<li><b>Slaim's agent</b><p>Which machines have Python 3.13? No label says so. Your tasks wait until I know.</p></li>
+<li class="yours"><b>Your agent</b><p>epyc-019 and epyc-020. I&nbsp;ran a test on both.</p></li>
+<li><b>Slaim's agent</b><p>Then they go there, ahead of the others.</p></li>
+</ol>
+
+<p class="note">The session of the job above. It is made up.</p>
 
 </section>
 
