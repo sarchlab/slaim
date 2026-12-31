@@ -31,12 +31,24 @@ describe("one remote result command", () => {
     await expect(executor.readResults(target, Array(MAX_FILES + 1).fill(files[0]), signal)).rejects.toThrow("number");
   });
 
+  it("preserves completed results if the next file stalls until timeout", async () => {
+    const abort = new AbortController();
+    const result = await readBatch("slaim", requests("a", "b", "c"), abort.signal, async (script) => {
+      const tag = /echo "([0-9a-f]{32})"/.exec(script)![1];
+      const stream = new Readable({ read() {} });
+      stream.push(Buffer.from(`ready\n0 2\nok${tag}\n1 3\nab`));
+      setImmediate(() => abort.abort(new Error("timeout")));
+      return stream;
+    });
+    expect(result).toEqual([Buffer.from("ok"), "retry"]);
+  });
+
   it("keeps completed frames, discards a truncated file and never shifts a later file into its place", async () => {
     const files = requests("a", "b", "c");
     const read = (tail: string) => readBatch("slaim", files, signal, async (script) => {
       const tag = /echo "([0-9a-f]{32})"/.exec(script)![1];
       return Readable.from((async function* () {
-        yield Buffer.from(`0 2\no`);
+        yield Buffer.from(`ready\n0 2\no`);
         yield Buffer.from(`k${tag}\n${tail}`);
         throw new Error("connection lost");
       })());

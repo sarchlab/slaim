@@ -21,6 +21,7 @@ export const MAX_RESULT_BYTES = 4 * 1024 * 1024;
  */
 function script(workDir: string, files: ResultRequest[], tag: string): string {
   return `
+echo ready
 room=${MAX_RESULT_BYTES}
 send() {
   if [ ! -f "$2" ]; then echo "$1 missing"; return; fi
@@ -58,12 +59,15 @@ export async function readBatch(
       chunks.push(chunk);
     }
   } catch {
-    signal.throwIfAborted();
-    // A completed frame still counts even if ssh subsequently fails.
+    // A completed frame still counts even if ssh subsequently fails or times out.
+    // The caller separately suppresses all reporting on head shutdown.
   }
   const data = Buffer.concat(chunks);
   const results: ResultFile[] = [];
-  let at = 0;
+  // Distinguish an unavailable host from a first file that hung during stat.
+  const ready = Buffer.from("ready\n");
+  if (!ready.equals(data.subarray(0, ready.length))) return files.map(() => "retry");
+  let at = ready.length;
   for (let i = 0; i < files.length; i++) {
     const end = data.indexOf(10, at);
     if (end === -1 || end - at > 20) break;
@@ -83,8 +87,6 @@ export async function readBatch(
     at = after + trailer.length;
   }
   if (results.length < files.length) {
-    // Retry an unavailable endpoint later instead of reconnecting once per file.
-    if (data.length === 0) return files.map(() => "retry");
     results.push("retry");
   }
   return results;
