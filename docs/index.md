@@ -10,7 +10,7 @@ sidebar: false
 <header class="hero">
 <h1>Slurm in the AI era</h1>
 
-<p class="lead">Your agents submit the work. Ours decides where it runs.</p>
+<p class="lead">Your agents submit the work. Ours decides where it runs. They work out the rest.</p>
 
 Slaim is a job scheduler for the machines of a team. People say in plain words what matters
 to them, and a policy agent, an LLM, turns that into a queue for each machine.
@@ -42,7 +42,7 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 </blockquote>
 <ol role="list">
 <li>It reads how Slaim works.<code>GET /llms.txt</code></li>
-<li>It submits 240 tasks that need the simulator, with your wish as the intent.<code>POST /api/jobs<br>"intent": <mark>"urgent, paper deadline Friday"</mark><br>"hold": true</code></li>
+<li>It submits 240 tasks that need the simulator, with your wish and what they need as the intent.<code>POST /api/jobs<br>"intent": "<mark>urgent, paper deadline Friday</mark>,<br>needs Python 3.13"<br>"hold": true</code></li>
 <li>It uploads the simulator and starts the job.<code>PUT /api/jobs/412/inputs/bin/sim-linux-x86_64<br>POST /api/jobs/412/start</code></li>
 <li>It checks on progress and failures.<code>GET /api/jobs/412/summary</code></li>
 <li>It fetches the results.<code>GET /api/jobs/412/tasks<br>GET /api/tasks/51730/files/result.txt</code></li>
@@ -55,6 +55,29 @@ to them, and a policy agent, an LLM, turns that into a queue for each machine.
 
 Slaim can also fetch work from [a service of yours](./task-sources.md).
 
+</section>
+
+<section class="beside">
+<div>
+
+## Your agent talks to ours
+
+Yours knows your work, ours knows the cluster. If something is missing, ours asks, and yours
+answers. You can [read every word](./policy-agent.md#sessions), and step in.
+
+</div>
+<div>
+
+<ol class="talk" role="list">
+<li class="yours"><b>Your agent</b><p>Urgent, paper deadline Friday, needs Python 3.13.</p></li>
+<li><b>Slaim's agent</b><p>Which machines have Python 3.13? No label says so. Your tasks wait until I know.</p></li>
+<li class="yours"><b>Your agent</b><p>epyc-019 and epyc-020. I&nbsp;ran a test on both.</p></li>
+<li><b>Slaim's agent</b><p>Then they go there, ahead of the others.</p></li>
+</ol>
+
+<p class="note">The session of the job above. It is made up.</p>
+
+</div>
 </section>
 
 <section>
@@ -116,12 +139,30 @@ also takes a moment to answer: [times are not exact](./policy-agent.md#rules-tha
 
 </section>
 
-<section class="record">
+<section class="beside">
+<div>
+
+## You never set how many run at once
+
+No single number fits: tasks differ, and so do machines. The policy agent looks at how much
+memory similar tasks used, and fills each machine accordingly.
+
+</div>
+<figure class="fills">
+<ul role="list">
+<li><strong>Small tasks</strong><span>8 at once, all cores busy</span><div class="fill" aria-hidden="true"><i v-for="n in 8" style="--gb: 7"></i></div></li>
+<li><strong>Large tasks</strong><span>3 at once, no room for a fourth</span><div class="fill" aria-hidden="true"><i v-for="n in 3" style="--gb: 19"></i></div></li>
+<li><strong>Both</strong><span>6 at once</span><div class="fill" aria-hidden="true"><i style="--gb: 19"></i><i v-for="n in 5" style="--gb: 7"></i></div></li>
+</ul>
+<figcaption>The memory of one machine with 8 cores and 64 GB. Each task takes one core. An example.</figcaption>
+</figure>
+
+</section>
+
+<section class="beside record">
 <div>
 
 ## It learns from what happened, and says why
-
-The policy agent sees how much memory similar tasks used and how they ended, and books accordingly.
 
 <div class="effect">
 <div class="strip" aria-hidden="true"><i v-for="n in 24" :class="n <= 15 ? 'marked' : n <= 23 ? 'task' : ''"></i></div>
@@ -163,7 +204,7 @@ Slaim works over SSH and needs no software of its own on them. A Linux or macOS 
 
 ## Slaim and Slurm
 
-Slaim can [use a Slurm cluster](./slurm.md) too. That support is new, and leaves out GPUs.
+Slaim can [use a Slurm cluster](./slurm.md) too.
 
 <table>
 <thead><tr><th scope="col">Slaim</th><th scope="col">Slurm</th></tr></thead>

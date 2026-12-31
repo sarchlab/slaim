@@ -1,9 +1,7 @@
 /* The home page (index.md). */
 
 .home {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: clamp(40px, 8vw, 104px) 24px 64px;
+  --band: var(--vp-c-bg);
   font-size: 17px;
   line-height: 1.6;
 }
@@ -19,7 +17,14 @@
 .home h3 { font-size: 20px; font-weight: 700; line-height: 1.3; }
 .home .header-anchor { display: none; }
 .home h2 + p, .home section > p { max-width: 62ch; margin-top: 16px; }
-.home section { margin-top: clamp(80px, 11vw, 152px); }
+
+/* Each section is a band across the page, every other one tinted. --band is what is behind the text. */
+.home > * { padding: clamp(56px, 7vw, 96px) max(24px, calc((100% - 1152px) / 2)); background: var(--band); }
+.home section:nth-of-type(odd) { --band: #ebf3f7; }
+.dark .home section:nth-of-type(odd) { --band: var(--vp-c-bg-soft); }
+.home > .hero { padding-bottom: 0; }
+.home > .screen { padding-top: clamp(40px, 6vw, 72px); }
+.home > .lab { padding-block: 40px; border-top: 1px solid var(--vp-c-divider); }
 
 .home a { color: var(--vp-c-brand-1); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
 .home a:hover { text-decoration-thickness: 2px; }
@@ -42,7 +47,6 @@
 .home .actions a:first-child:hover { background: var(--vp-c-brand-2); border-color: var(--vp-c-brand-2); }
 .home .actions a:last-child:hover { background: var(--vp-c-bg-soft); }
 
-.screen { margin: clamp(40px, 6vw, 72px) 0 0; }
 .screen img { width: 100%; height: auto; border: 1px solid var(--vp-c-divider); border-radius: 4px; }
 .screen figcaption { margin-top: 10px; color: var(--vp-c-text-2); font-size: 14px; }
 
@@ -50,9 +54,9 @@
 
 .exchange {
   display: grid;
-  grid-template: auto 1fr / minmax(0, 6fr) minmax(0, 5fr);
-  gap: 40px clamp(32px, 6vw, 88px);
-  margin: clamp(40px, 5vw, 64px) 0 clamp(32px, 4vw, 48px);
+  grid-template: auto 1fr / minmax(0, 5fr) minmax(0, 6fr);
+  gap: 32px clamp(32px, 6vw, 88px);
+  margin: clamp(32px, 4vw, 48px) 0;
 }
 .exchange mark { background: none; color: inherit; text-decoration: underline var(--brand-accent) 0.1em; text-underline-offset: 0.16em; } /* The same wish, in both places. */
 .exchange ol { grid-area: 1 / 2 / 3; list-style: none; }
@@ -60,35 +64,44 @@
 .exchange li:first-child { padding-top: 0; border-top: 0; }
 .exchange code { display: block; margin-top: 6px; color: var(--vp-c-text-2); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .exchange code mark { text-underline-offset: 0.3em; text-decoration-thickness: 2px; }
-.exchange .reply { align-self: end; }
+
+/* ---- what the two agents say to each other: the user's on the left, in Amber, Slaim's on the right, in Blue Green */
+
+.talk { display: grid; gap: 14px; list-style: none; }
+.talk li { justify-self: end; width: fit-content; max-width: 84%; font-size: 17px; }
+.talk .yours { justify-self: start; }
+.talk b { display: block; margin-bottom: 4px; color: var(--vp-c-text-2); font-size: 14px; font-weight: 500; }
+.talk p { padding: 10px 16px; border: 1px solid var(--brand-mark); border-radius: 4px; background: var(--vp-c-brand-soft); font-weight: 600; line-height: 1.4; text-wrap: pretty; }
+.talk .yours p { border-color: var(--brand-accent); background: var(--brand-accent); color: #023047; }
+.home .talk + .note { margin-top: 18px; color: var(--vp-c-text-2); font-size: 14px; }
 
 /* ---- what people write, and what becomes of it */
 
 .wish {
   display: grid;
   grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
-  gap: 24px clamp(32px, 6vw, 88px);
+  gap: 20px clamp(32px, 6vw, 88px);
   align-items: start;
-  padding: clamp(32px, 4.4vw, 60px) 0;
+  padding: clamp(24px, 2.8vw, 36px) 0;
 }
-.wish:first-of-type { margin-top: 32px; }
+.wish:first-of-type { margin-top: 16px; }
 .wish + .wish { border-top: 1px solid var(--vp-c-divider); }
 .home blockquote p {
-  font-size: clamp(27px, 3.7vw, 46px);
+  font-size: clamp(20px, 2vw, 25px);
   font-weight: 600;
-  line-height: 1.14;
-  letter-spacing: -0.03em;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
   text-wrap: balance;
 }
 .wish .name { white-space: nowrap; }
-.home .reply p { font-size: clamp(20px, 2vw, 24px); line-height: 1.35; letter-spacing: -0.015em; text-wrap: pretty; }
+.home .reply p { font-size: 18px; line-height: 1.45; letter-spacing: 0; text-wrap: pretty; }
 .home blockquote p { text-indent: -0.42em; } /* The quotation mark hangs in the margin. */
-.home blockquote footer { margin-top: 14px; color: var(--vp-c-text-2); font-size: 15px; }
-.effect { padding-top: 8px; }
-.effect p { margin-top: 18px; }
+.home blockquote footer { margin-top: 10px; color: var(--vp-c-text-2); font-size: 15px; }
+.effect { padding-top: 4px; }
+.effect p { margin-top: 12px; }
 
 /* A row of 24 cells: hours of a day or a week, tasks in a queue, or memory. Blue Green is a task's, Amber what the words are about. */
-.strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 40px; align-items: end; }
+.strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 30px; align-items: end; }
 .strip i { height: 100%; border: 1px solid var(--vp-c-border); border-radius: 2px; }
 .strip .task { background: var(--brand-mark); border-color: var(--brand-mark); }
 .strip .marked { background: var(--brand-accent); border-color: var(--brand-accent); }
@@ -97,10 +110,23 @@
 .scale span { position: absolute; white-space: nowrap; }
 .scale .end { transform: translateX(-100%); }
 
+/* ---- how many tasks a machine takes: a bar is its memory, a block a task, as wide as what is booked for it */
+
+.fills ul { display: grid; gap: 20px; list-style: none; }
+.fills li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 24px; align-items: baseline; }
+.fills strong { font-size: 18px; font-weight: 700; }
+.fills span { font-size: 15px; }
+.fills figcaption { margin-top: 20px; color: var(--vp-c-text-2); font-size: 14px; }
+.fill { flex: 0 0 100%; display: flex; margin-top: 6px; height: 40px; padding: 3px 0 3px 3px; border: 1px solid var(--vp-c-border); border-radius: 4px; }
+.fill i { width: calc(var(--gb) / 64 * 100% - 3px); margin-right: 3px; border-radius: 2px; background: var(--brand-mark); }
+
+/* ---- words on the left, and on the right what shows it */
+
+.beside { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 32px clamp(32px, 6vw, 88px); align-items: start; }
+.beside > div > p { margin-top: 16px; }
+
 /* ---- the record */
 
-.record { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 32px clamp(32px, 6vw, 88px); align-items: start; }
-.record p { margin-top: 16px; }
 .record .effect { margin: 32px 0; padding: 0; }
 .record .screen { margin: 0; }
 
@@ -116,8 +142,8 @@
   height: calc(var(--rows) * var(--cell));
   margin-bottom: 14px;
   background:
-    linear-gradient(90deg, transparent calc(var(--cell) - 2px), var(--vp-c-bg) 0) 0 0 / var(--cell) var(--cell),
-    linear-gradient(transparent calc(var(--cell) - 2px), var(--vp-c-bg) 0) 0 0 / var(--cell) var(--cell),
+    linear-gradient(90deg, transparent calc(var(--cell) - 2px), var(--band) 0) 0 0 / var(--cell) var(--cell),
+    linear-gradient(transparent calc(var(--cell) - 2px), var(--band) 0) 0 0 / var(--cell) var(--cell),
     var(--brand-mark);
 }
 .fleet strong { display: block; font-size: 17px; font-weight: 700; }
@@ -135,16 +161,16 @@
 .versus td p { margin-top: 10px; font-size: 16px; line-height: 1.45; }
 .home .versus .note { margin-top: 0; padding-top: 14px; border-top: 1px solid var(--vp-c-divider); max-width: none; color: var(--vp-c-text-2); font-size: 14px; }
 
-.slip, .sheet { height: clamp(124px, 17vw, 212px); padding: clamp(10px, 2.2vw, 28px); border-radius: 4px; }
-.slip { background: var(--brand-accent); color: #023047; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 1.6rem), calc(100% - 1.6rem) 100%, 0 100%); font-size: clamp(21px, 3.9vw, 50px); font-weight: 600; line-height: 1.1; letter-spacing: -0.03em; text-wrap: balance; }
-.sheet { border: 1px solid var(--vp-c-border); font-family: var(--vp-font-family-mono); font-size: clamp(14px, 1.6vw, 19px); line-height: 1.6; white-space: nowrap; }
+.slip, .sheet { height: clamp(124px, 14vw, 168px); padding: clamp(10px, 1.8vw, 22px); border-radius: 4px; }
+.slip { background: var(--brand-accent); color: #023047; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 1.6rem), calc(100% - 1.6rem) 100%, 0 100%); font-size: clamp(20px, 2.7vw, 34px); font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; text-wrap: balance; }
+.sheet { border: 1px solid var(--vp-c-border); font-family: var(--vp-font-family-mono); font-size: clamp(14px, 1.2vw, 15px); line-height: 1.6; white-space: nowrap; }
 .versus .strip { grid-template-columns: repeat(12, 1fr); height: 26px; }
 .versus .scale + .strip { margin-top: 12px; }
 .sum { display: grid; grid-template-columns: 2fr 5fr 5fr; gap: 3px; color: var(--vp-c-text-2); font-size: clamp(13px, 1.4vw, 14px); line-height: 20px; }
 .sum span::before { content: ""; display: block; height: 40px; margin-bottom: 6px; background: var(--vp-c-border); border-radius: 2px; }
-.said { font-size: clamp(17px, 2vw, 24px); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+.said { font-size: clamp(17px, 1.6vw, 20px); font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
 .box { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border: 1px solid var(--vp-c-border); border-radius: 4px; }
-.box b { padding: 8px 14px; background: var(--vp-c-default-soft); border-radius: 2px; font-size: 15px; font-weight: 600; line-height: 24px; }
+.box b { padding: 8px 14px; background: var(--vp-c-divider); border-radius: 2px; font-size: 15px; font-weight: 600; line-height: 24px; }
 td:first-child .box { border-color: var(--brand-mark); }
 td:first-child .box b { background: var(--vp-c-brand-soft); }
 
@@ -157,7 +183,7 @@ td:first-child .box b { background: var(--vp-c-brand-soft); }
 .users.apart { grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 0; border: 0; }
 .users b { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 8px; border: 1px solid var(--vp-c-text-2); border-radius: 4px; }
 .choice p, .choice h3 + p { margin-top: 24px; }
-.choice strong { display: block; margin-bottom: 4px; font-size: clamp(26px, 2.8vw, 34px); font-weight: 700; line-height: 1.15; letter-spacing: -0.03em; }
+.choice strong { display: block; margin-bottom: 4px; font-size: clamp(21px, 2vw, 25px); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
 
 /* ---- two columns, and the lab */
 
@@ -166,12 +192,12 @@ td:first-child .box b { background: var(--vp-c-brand-soft); }
 .columns li { padding: 12px 0; border-top: 1px solid var(--vp-c-divider); }
 .columns h3 + p { margin-top: 16px; }
 
-.lab { display: flex; flex-wrap: wrap; gap: 20px 40px; align-items: center; margin-top: clamp(80px, 11vw, 152px); color: var(--vp-c-text-2); font-size: 15px; }
+.lab { display: flex; flex-wrap: wrap; gap: 20px 40px; align-items: center; color: var(--vp-c-text-2); font-size: 15px; }
 .lab img { width: auto; height: 34px; }
 .lab p { flex: 1 1 320px; max-width: 62ch; }
 
 @media (max-width: 860px) {
-  .wish, .record, .columns { grid-template-columns: minmax(0, 1fr); }
+  .wish, .beside, .columns { grid-template-columns: minmax(0, 1fr); }
   .exchange { display: block; }
   .exchange ol { margin: 32px 0; }
   .fleet { --cell: 8px; }
