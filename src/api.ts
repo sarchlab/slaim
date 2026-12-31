@@ -15,7 +15,7 @@ import { z } from "zod";
 import { filesOn, targetOf } from "./accounts.ts";
 import { newSecret, type Auth } from "./auth.ts";
 import { GITHUB_LOGIN, type Config } from "./config.ts";
-import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Source, type Store, type User } from "./db.ts";
+import { JOB_FILTER_STATES, SESSION_STATES, TASK_STATES, UNFINISHED_STATES, accessWorks, accountKey, contentHash, ownerOf, runDir, userKey, type Job, type Machine, type NewTask, type Session, type Source, type Store, type User } from "./db.ts";
 import type { Dispatcher } from "./dispatcher.ts";
 import { addressKey, type Executor, type Target } from "./executor/types.ts";
 import { inputDir as inputDirOf, isRelativePath } from "./inputs.ts";
@@ -133,6 +133,7 @@ const machineSchema = z.strictObject({
   /** The machine is this partition of the Slurm cluster whose login node is at the address. */
   slurm: z
     .strictObject({
+      cluster: z.string().min(1).optional(),
       partition: z.string().regex(/^[\w.-]+$/, "not a partition's name"),
       /** Of the head itself, for a login node that it reaches only through another machine; the account is by default as on other machines. */
       jumpHost: jumpHostSchema.optional(),
@@ -145,12 +146,30 @@ const machineSchema = z.strictObject({
   for (const { message } of error?.issues ?? []) ctx.addIssue({ code: "custom", path: ["workDir"], message });
   if (!m.slurm) return;
   if (m.sshUser !== undefined) ctx.addIssue({ code: "custom", path: ["sshUser"], message: "a partition has none: each user connects an account of their own" });
+  if (m.slurm.cluster && (m.host !== undefined || m.port !== undefined || m.workDir !== undefined || m.slurm.jumpHost !== undefined)) {
+    ctx.addIssue({ code: "custom", message: "a partition takes its login node, port, work directory and jump host from its cluster" });
+  }
   checkPartitionLimits(m, ctx);
 });
 
 /** What a user enters goes to ssh and to Slurm, which would take a word that starts with "-" for an option, and into the paths of work directories. */
 const clusterName = z.string().regex(/^[\w.][\w.-]*$/, 'only letters, digits, ".", "_" and "-", which it may not start with')
   .refine((n) => n !== "." && n !== "..", { message: 'must not be "." or ".."' });
+const hostSchema = z.string().regex(/^[\w.:][\w.:-]*$/);
+const portSchema = z.number().int().min(1).max(65535);
+const transfersSchema = z.strictObject({
+  transfer: z.strictObject({ host: hostSchema, port: portSchema.nullable().default(null) }).nullable(),
+  transferLimit: z.number().int().min(1).max(1024),
+});
+const clusterSchema = transfersSchema.extend({
+  transfer: transfersSchema.shape.transfer.default(null),
+  transferLimit: transfersSchema.shape.transferLimit.default(3),
+  name: clusterName,
+  host: hostSchema,
+  port: portSchema.nullable().default(null),
+  jumpHost: jumpHostSchema.optional(),
+  workDir: partitionWorkDirSchema.optional(),
+});
 const slurmAccountSchema = z.strictObject({ username: clusterName, account: clusterName.nullable().default(null) });
 
 /** What may be changed of a task source; its address may not, as its token is for no other. */
@@ -281,20 +300,28 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   /** A machine to register, with the SSH defaults of the moment for what is not given. */
   const newMachine = (m: z.infer<typeof machineSchema>): Parameters<Store["addMachine"]>[0] => {
     const defaults = settings.get("ssh");
-    const jumpHost = m.slurm?.jumpHost;
+    // An old client may still name the login node of a migrated cluster.
+    const key = m.slurm?.cluster ?? addressKey({ host: m.host ?? m.name, port: m.port ?? null });
+    const cluster = m.slurm && store.getCluster(key);
+    if (m.slurm?.cluster && !cluster) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    const jumpHost = m.slurm?.jumpHost && { ...m.slurm.jumpHost, user: m.slurm.jumpHost.user ?? defaults.user };
+    if (cluster && ((m.workDir && m.workDir !== cluster.workDir) || (jumpHost && !isDeepStrictEqual(jumpHost, cluster.jumpHost)))) {
+      throw new HTTPException(409, { message: `use the shared work directory and jump host of cluster ${key}` });
+    }
     return {
       name: m.name,
-      host: m.host ?? m.name,
-      port: m.port ?? null,
+      ...(cluster && { cluster: cluster.name }),
+      host: cluster?.host ?? m.host ?? m.name,
+      port: cluster?.port ?? m.port ?? null,
       sshUser: m.slurm ? null : (m.sshUser ?? defaults.user),
       slurm: m.slurm ? {
         partition: m.slurm.partition,
-        jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null,
+        jumpHost: cluster?.jumpHost ?? jumpHost ?? null,
         setup: m.slurm.setup ?? null,
         sbatchArgs: m.slurm.sbatchArgs ?? null,
         size: null,
       } : null,
-      workDir: m.workDir ?? defaults.workDir,
+      workDir: cluster?.workDir ?? m.workDir ?? defaults.workDir,
       labels: m.labels,
       capCores: m.capCores ?? null,
       capMemoryMb: m.capMemoryMb ?? null,
@@ -596,7 +623,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const machine = filesOn(store, task, job);
     if (typeof machine === "string") throw new HTTPException(404, { message: machine });
     // What goes wrong with a user's own account on a cluster is for them and the admins to know.
-    return { target: ctx.target(machine, job.user), dir: runDir(job, task), tellsWhy: !machine.slurm || isOwner(c, job) };
+    const tellsWhy = !machine.slurm || isOwner(c, job);
+    try {
+      return { target: ctx.target(machine, job.user), dir: runDir(job, task), tellsWhy };
+    } catch (error) {
+      throw new HTTPException(503, { message: tellsWhy ? (error as Error).message : "the worker's files are unavailable" });
+    }
   };
   const reach = async <T>(what: Promise<T>, tellsWhy: boolean): Promise<T> =>
     what.catch((e) => {
@@ -627,7 +659,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   const slurmView = (login: string): SlurmView => {
     const accounts = new Map(store.slurmAccounts(login).map((a) => [a.address, a]));
     // Also those with an account at which no partition is left, so that it can be removed.
-    const addresses = new Set([...store.partitionsAt().map(addressKey), ...accounts.keys()]);
+    const addresses = new Set([...store.partitionsAt().map(accountKey), ...accounts.keys()]);
     return {
       publicKey: ctx.userKeys.publicKey(login),
       clusters: [...addresses].sort().map((address) => {
@@ -636,7 +668,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
           const { error, checkedAt } = store.slurmAccess(m).find((a) => userKey(a.user) === userKey(login)) ?? { error: null, checkedAt: null };
           return { machine: m.name, partition: m.slurm.partition, works: accessWorks({ error, checkedAt }), error, checkedAt };
         });
-        return { address, username, account, partitions };
+        const cluster = store.getCluster(address);
+        const endpoints = cluster && {
+          login: addressKey(cluster),
+          transfer: cluster.transfer && addressKey(cluster.transfer),
+        };
+        return { address, username, account, partitions, ...endpoints };
       }),
     };
   };
@@ -1194,6 +1231,46 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json(joinView(r));
   });
 
+  // Cluster names are account keys. A migrated cluster keeps its former host:port key.
+  app.get("/api/admin/clusters", (c) => {
+    const partitions = store.partitionsAt();
+    return c.json({
+      clusters: store.clusters().map((s) => ({ ...s, partitions: partitions.filter((m) => m.cluster === s.name).map((m) => m.name) })),
+      ungrouped: partitions.filter((m) => !m.cluster).map((m) => ({ name: m.name, login: addressKey(m), workDir: m.workDir, jumpHost: m.slurm.jumpHost })),
+    });
+  });
+  app.post("/api/admin/clusters", async (c) => {
+    const { jumpHost, workDir, ...input } = parse(clusterSchema, await json(c));
+    if (store.getCluster(input.name)) throw new HTTPException(409, { message: "a cluster with this name already exists" });
+    const defaults = settings.get("ssh");
+    const cluster = { ...input, workDir: workDir ?? defaults.workDir, jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null };
+    store.transaction(() => {
+      store.addCluster(cluster);
+      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, "(not registered)", JSON.stringify(cluster));
+    });
+    return c.json(cluster, 201);
+  });
+  app.put("/api/admin/clusters/:name/transfers", async (c) => {
+    const settings = parse(transfersSchema.partial(), await json(c));
+    const before = store.getCluster(c.req.param("name"));
+    if (!before) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    const after = { ...before, ...settings };
+    if (isDeepStrictEqual(before, after)) return c.json(before);
+    const machines = store.partitionsAt(before.name).filter((m) => m.cluster === before.name);
+    for (const m of machines) {
+      if (store.runningTasks(m.name).length || dispatcher.startingOn(m.name) || store.pendingKills(m.name).length) {
+        throw new HTTPException(409, { message: `wait until all tasks and cancellations on ${m.name} have finished` });
+      }
+    }
+    store.transaction(() => {
+      store.changeTransfers(after);
+      store.addAudit(c.get("user").login, `clusters.${before.name}.transfers`, JSON.stringify(before), JSON.stringify(after));
+    });
+    await Promise.all(machines.map((m) => ctx.partitions.checkAll(m)));
+    machinesChanged();
+    return c.json(after);
+  });
+
   const machine = (c: Context) => {
     const m = store.getMachine(c.req.param("name") ?? "");
     if (!m) throw new HTTPException(404, { message: "no such machine" });
@@ -1214,7 +1291,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.post("/api/admin/machines", async (c) => {
     const m = newMachine(parse(machineSchema, await json(c)));
     if (store.getMachine(m.name)) throw new HTTPException(409, { message: `machine ${m.name} exists` });
-    const other = m.slurm && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
+    const other = m.slurm && !m.cluster && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
     if (other) {
       const { jumpHost } = other.slurm;
       throw new HTTPException(409, { message: `for ${other.name}, Slaim reaches ${addressKey(m)} ${jumpHost ? `through ${jumpHost.user}@${addressKey(jumpHost)}` : "without a jump host"}: it must be the same for all partitions at one address` });

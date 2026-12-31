@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { addressKey, type Login, type PartitionSize } from "./executor/types.ts";
 import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/events.ts";
 import { nextDue, type Repeat } from "./recurrence.ts";
@@ -32,6 +33,8 @@ const STEPS = [
   // To 16: the name of an attempt's directory ends in a random tag. Those that
   // are there have none, and keep their names.
   "ALTER TABLE tasks ADD COLUMN runTag TEXT;",
+  // To 17: named Slurm clusters. Bind compatible registrations after creating the cluster table.
+  "ALTER TABLE machines ADD COLUMN cluster TEXT REFERENCES slurm_clusters(name);",
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
@@ -87,7 +90,12 @@ CREATE TABLE IF NOT EXISTS tokens (
   createdAt INTEGER NOT NULL,
   lastUsedAt INTEGER
 );
+CREATE TABLE IF NOT EXISTS slurm_clusters (
+  name TEXT PRIMARY KEY,
+  settings TEXT NOT NULL                    -- JSON (SlurmCluster without its name)
+);
 CREATE TABLE IF NOT EXISTS machines (
+  cluster TEXT REFERENCES slurm_clusters(name), -- null for standalone or ungrouped legacy registrations
   id INTEGER PRIMARY KEY AUTOINCREMENT,     -- never reused: tells a registration from a later one of the same name
   name TEXT NOT NULL UNIQUE,
   host TEXT NOT NULL,
@@ -106,9 +114,9 @@ CREATE TABLE IF NOT EXISTS machines (
   load1 REAL, freeMemoryMb REAL, freeDiskMb REAL, measuredAt INTEGER,
   createdAt INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS slurm_accounts ( -- users' own accounts on Slurm clusters, by the address where they log in
+CREATE TABLE IF NOT EXISTS slurm_accounts ( -- users' own accounts on Slurm clusters, by cluster (formerly by login address)
   user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
-  address TEXT NOT NULL,                    -- see addressKey
+  address TEXT NOT NULL,                    -- cluster name or legacy address
   username TEXT NOT NULL,
   account TEXT,                             -- whom Slurm charges; null: as the cluster has it
   PRIMARY KEY (user, address)
@@ -431,7 +439,7 @@ export interface Partition {
 /** A user's own account on a Slurm cluster. */
 export interface SlurmAccount {
   user: string;
-  /** Of the login node; see `addressKey`. */
+  /** Cluster name. Older clusters keep their login address as their name. */
   address: string;
   username: string;
   /** The Slurm account that their jobs are charged to; null: as the cluster has it. */
@@ -483,7 +491,22 @@ export interface SlurmAccess extends SlurmAccount {
 /** Whether the tasks of the user whose access it is may start there. */
 export const accessWorks = (a: Pick<SlurmAccess, "error" | "checkedAt">): boolean => a.checkedAt !== null && a.error === null;
 
+/** No administrator-chosen name contains a colon, so it cannot alias a legacy host:port. */
+export const accountKey = (m: Pick<Machine, "host" | "port" | "cluster">) => m.cluster ?? addressKey(m);
+
+export interface SlurmCluster {
+  name: string;
+  host: string;
+  port: number | null;
+  workDir: string;
+  jumpHost: { user: string; host: string; port: number | null } | null;
+  transfer: { host: string; port: number | null } | null;
+  transferLimit: number;
+}
+
 export interface Machine {
+  /** The shared configuration of this partition, absent for standalone or ungrouped registrations. */
+  cluster?: string;
   /** Identifies this registration; a machine removed and added again under the same name gets a new one. */
   id: number;
   name: string;
@@ -1384,7 +1407,10 @@ export class Store {
     chmodSync(path, 0o600);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     // Together, so that a head stopped in between leaves no tables without their version, nor a database half converted.
-    this.transaction(() => this.db.exec([...steps, SCHEMA, `PRAGMA user_version = ${SCHEMA_VERSION}`].join(";\n")));
+    this.transaction(() => {
+      this.db.exec([...steps, SCHEMA, `PRAGMA user_version = ${SCHEMA_VERSION}`].join(";\n"));
+      if (steps.length && SCHEMA_VERSION - steps.length < 17) this.groupPartitions();
+    });
   }
 
   close(): void {
@@ -1491,7 +1517,8 @@ export class Store {
 
   // ---- machines
 
-  private toMachine = ({ reportedStatus: _, ...r }: Row): Machine => ({
+  private toMachine = ({ reportedStatus: _, cluster, ...r }: Row): Machine => ({
+    ...(typeof cluster === "string" && { cluster }),
     ...(r as unknown as Machine),
     labels: JSON.parse(r.labels as string),
     slurm: r.slurm === null ? null : JSON.parse(r.slurm as string),
@@ -1507,10 +1534,10 @@ export class Store {
     return r && this.toMachine(r);
   }
 
-  addMachine(m: Pick<Machine, "name" | "host" | "port" | "sshUser" | "workDir" | "labels" | "capCores" | "capMemoryMb" | "capGpus"> & Partial<Pick<Machine, "slurm">>): void {
+  addMachine(m: Pick<Machine, "name" | "host" | "port" | "sshUser" | "workDir" | "labels" | "capCores" | "capMemoryMb" | "capGpus"> & Partial<Pick<Machine, "slurm" | "cluster">>): void {
     this.run(
-      "INSERT INTO machines (name, host, port, sshUser, slurm, workDir, labels, capCores, capMemoryMb, capGpus, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      m.name, m.host, m.port, m.sshUser, m.slurm ? JSON.stringify(m.slurm) : null, m.workDir, JSON.stringify(m.labels), m.capCores, m.capMemoryMb, m.capGpus, Date.now(),
+      "INSERT INTO machines (name, host, port, sshUser, slurm, workDir, labels, capCores, capMemoryMb, capGpus, createdAt, cluster) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      m.name, m.host, m.port, m.sshUser, m.slurm ? JSON.stringify(m.slurm) : null, m.workDir, JSON.stringify(m.labels), m.capCores, m.capMemoryMb, m.capGpus, Date.now(), m.cluster ?? null,
     );
   }
 
@@ -1602,17 +1629,50 @@ export class Store {
     });
   }
 
-  /** The partitions of the cluster where one logs in at this address, or of all clusters. */
+  /** Existing accounts and active attempts retain their exact identities and paths.
+   * Incompatible registrations keep their previous settings until an admin reviews them. */
+  private groupPartitions(): void {
+    for (const [name, partitions] of Map.groupBy(this.partitionsAt(), addressKey)) {
+      const { host, port, workDir, slurm: { jumpHost } } = partitions[0]!;
+      if (partitions.some((p) => p.workDir !== workDir || !isDeepStrictEqual(p.slurm.jumpHost, jumpHost))) continue;
+      this.addCluster({ name, host, port, workDir, jumpHost, transfer: null, transferLimit: 3 });
+      for (const p of partitions) this.updateMachine(p.name, { cluster: name });
+    }
+  }
+
+  addCluster({ name, ...settings }: SlurmCluster): void {
+    this.run("INSERT INTO slurm_clusters (name, settings) VALUES (?, ?)", name, JSON.stringify(settings));
+  }
+
+  /** Require a fresh check for each account before dispatching through a new transfer route. */
+  changeTransfers({ name, ...settings }: SlurmCluster): void {
+    this.transaction(() => {
+      this.run("UPDATE slurm_clusters SET settings = ? WHERE name = ?", JSON.stringify(settings), name);
+      this.run("DELETE FROM slurm_access WHERE machineId IN (SELECT id FROM machines WHERE cluster = ?)", name);
+    });
+  }
+
+  getCluster(name: string): SlurmCluster | undefined {
+    const row = this.get<{ settings: string }>("SELECT settings FROM slurm_clusters WHERE name = ?", name);
+    return row && { name, ...JSON.parse(row.settings) };
+  }
+
+  clusters(): SlurmCluster[] {
+    return this.all<{ name: string; settings: string }>("SELECT * FROM slurm_clusters ORDER BY name")
+      .map(({ name, settings }) => ({ name, ...JSON.parse(settings) }));
+  }
+
+  /** The partitions associated with this account key, or of all clusters. */
   partitionsAt(address?: string): (Machine & { slurm: Partition })[] {
-    return this.listMachines().filter((m): m is Machine & { slurm: Partition } => m.slurm !== null && (address === undefined || addressKey(m) === address));
+    return this.listMachines().filter((m): m is Machine & { slurm: Partition } => m.slurm !== null && (address === undefined || accountKey(m) === address));
   }
 
   /** Who has connected an account at the partition's address, and whether their tasks may start there: those first whose may. */
-  slurmAccess(partition: Pick<Machine, "id" | "host" | "port">): SlurmAccess[] {
+  slurmAccess(partition: Pick<Machine, "id" | "host" | "port" | "cluster">): SlurmAccess[] {
     return this.all<SlurmAccess>(
       `SELECT a.*, x.error, x.checkedAt FROM slurm_accounts a LEFT JOIN slurm_access x ON x.user = a.user AND x.machineId = ?
        WHERE a.address = ? ORDER BY x.checkedAt IS NULL OR x.error IS NOT NULL, a.user`,
-      partition.id, addressKey(partition),
+      partition.id, accountKey(partition),
     );
   }
 
@@ -1622,11 +1682,11 @@ export class Store {
   }
 
   /** `error`: why the user's tasks may not start on the partition; null if they may. Ignored if the user has no account there any more. */
-  setSlurmAccess(partition: Pick<Machine, "id" | "host" | "port">, user: string, error: string | null): void {
+  setSlurmAccess(partition: Pick<Machine, "id" | "host" | "port" | "cluster">, user: string, error: string | null): void {
     this.run(
       `INSERT INTO slurm_access (user, machineId, error, checkedAt) SELECT user, ?, ?, ? FROM slurm_accounts WHERE user = ? AND address = ?
        ON CONFLICT DO UPDATE SET error = excluded.error, checkedAt = excluded.checkedAt`,
-      partition.id, error, Date.now(), user, addressKey(partition),
+      partition.id, error, Date.now(), user, accountKey(partition),
     );
   }
 

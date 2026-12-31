@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, type Store } from "./db.ts";
-import { PartitionError, addressKey, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
+import { accountKey, ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, type Store } from "./db.ts";
+import { PartitionError, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { DIRECTORY_NOT_SEEN, dirOf, type TaskPolls } from "./taskpolls.ts";
@@ -158,11 +158,13 @@ export class Partitions {
     let refused: string | null = null;
     const before = new Map(partitions.map((m) => [m.id, this.access(m, user)]));
     for (const m of partitions) {
-      const account = this.store.getSlurmAccount(user, addressKey(m));
+      const account = this.store.getSlurmAccount(user, accountKey(m));
       if (!account) return;
-      const error: string | null = refused ?? (await this.executor.checkAccess(this.target(m, user)).then(() => null, (e) => (e as Error).message));
+      const target = this.target(m, user);
+      const error: string | null = refused ?? (await this.executor.checkAccess(target).then(() => null, (e) => (e as Error).message));
       // If the user has changed the account meanwhile, that has a check of its own.
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
+      if (!isDeepStrictEqual(this.target(m, user).transfer, target.transfer)) return;
       if (keyIsRefused(m, account, error)) refused = error;
       if (!this.store.isRegistered(m) || !stillDue(m)) continue;
       // What a task has found out since, no check can see.

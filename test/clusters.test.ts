@@ -1,0 +1,150 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer, text } from "node:stream/consumers";
+import { expect, it, vi } from "vitest";
+import { addressKey, transferScope, type Target } from "../src/executor/types.ts";
+import { job, newJob, startOn, tempDir, testCluster } from "./helpers.ts";
+import { LocalExecutor } from "./local-executor.ts";
+
+const endpoint = { host: "data", port: 2022 };
+const definition = {
+  name: "hpc", host: "login", port: 2222, jumpHost: "via@gate", workDir: "/scratch/{user}/jobs", transfer: endpoint, transferLimit: 2,
+};
+const clusters = "/api/admin/clusters";
+
+it("uses a single account for two environments called batch, but not for another cluster at the same address", async () => {
+  const c = testCluster();
+  const login = c.executor.addCluster("login", { batch: {} });
+  const create = (options = {}) => c.api("admin", "POST", clusters, { ...definition, ...options });
+  expect((await c.api("alice", "POST", clusters, definition)).status).toBe(403);
+  for (const bad of [{ name: "login:22" }, { transferLimit: 0 }, { transfer: { host: "-x" } }, { transfer: { ...endpoint, port: 65536 } }, { workDir: "/scratch" }]) {
+    expect((await create(bad)).status).toBe(400);
+  }
+  expect((await create()).status).toBe(201);
+  expect((await create()).status).toBe(409);
+  expect((await create({ name: "isolated" })).status).toBe(201);
+  const add = (name: string, cluster: string, extra = {}) => c.api("admin", "POST", "/api/admin/machines", {
+    name, capCores: 2, labels: [name], slurm: { cluster, partition: "batch", setup: `module load ${name}` }, ...extra,
+  });
+  expect((await add("bad", "hpc", { host: "override" })).status).toBe(400);
+  expect((await add("bad", "unknown")).status).toBe(404);
+  for (const name of ["a", "b", "c"]) {
+    const cluster = name === "c" ? "isolated" : "hpc";
+    expect(await add(name, cluster)).toMatchObject({ status: 201, body: { name, cluster, host: "login", port: 2222, labels: [name] } });
+  }
+  login.slurm.keys.set("ada", [join(c.dataDir, "user_keys", "alice", "id_ed25519")]);
+  const access = await c.api("alice", "PUT", "/api/slurm/hpc", { username: "ada" });
+  expect(access.body.clusters).toMatchObject([
+    { address: "hpc", login: "login:2222", transfer: "data:2022", username: "ada", partitions: [{ machine: "a", works: true }, { machine: "b", works: true }] },
+    { address: "isolated", username: null, partitions: [{ machine: "c", works: false }] },
+  ]);
+  const starts = vi.spyOn(c.executor, "startTask");
+  for (const name of ["a", "b"]) {
+    const submitted = await c.api("alice", "POST", "/api/jobs", job(1));
+    c.enqueue(submitted.body.id, name);
+  }
+  await c.tick();
+  const targets = starts.mock.calls.map(([t]) => t);
+  expect(targets.map((t) => t.slurm?.setup).sort()).toEqual(["module load a", "module load b"]);
+  expect(new Set(targets.map(transferScope)).size).toBe(1);
+  for (const t of targets) expect(t).toMatchObject({
+    user: "ada", host: "login", port: 2222, workDir: "/scratch/ada/jobs", jumpHost: { host: "gate", user: "via" },
+    transfer: { ...endpoint, cluster: "hpc", owner: "alice", limit: 2 },
+  });
+  expect((await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transfer: null })).status).toBe(409);
+});
+
+it("inherits a migrated transfer route for legacy additions and closes access on a failed route change", async () => {
+  const c = testCluster();
+  const login = c.executor.addCluster("login", { batch: {} });
+  c.slaim.store.addCluster({ ...definition, name: "login:2222", jumpHost: null });
+  login.slurm.keys.set("ada", [join(c.dataDir, "user_keys", "alice", "id_ed25519")]);
+  const add = (extra = {}) => c.api("admin", "POST", "/api/admin/machines", { name: "a", host: "login", port: 2222, slurm: { partition: "batch" }, capCores: 2, ...extra });
+  expect((await add({ workDir: "other" })).status).toBe(409);
+  expect((await add()).body).toMatchObject({ cluster: "login:2222", workDir: definition.workDir });
+  const checks = vi.spyOn(c.executor, "checkAccess");
+  await c.api("alice", "PUT", "/api/slurm/login:2222", { username: "ada" });
+  expect(checks.mock.calls[0]![0].transfer).toMatchObject(endpoint);
+  await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transferLimit: 1 });
+  expect(checks.mock.calls.at(-1)![0].transfer).toMatchObject({ ...endpoint, limit: 1 });
+  const store = c.slaim.store;
+  store.createJob(newJob(1));
+  startOn(store, store.getTask(1)!, "a");
+  store.finishTask(1, 0);
+  checks.mockRejectedValueOnce(new Error("unshared directory"));
+  expect((await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transfer: { host: "broken" } })).status).toBe(200);
+  expect(checks.mock.calls.at(-1)![0].transfer).toMatchObject({ host: "broken", port: null });
+  expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: "unshared directory" });
+  const files = vi.spyOn(c.executor, "listFiles");
+  expect(await c.api("alice", "GET", "/api/tasks/1/files")).toMatchObject({ status: 503, body: { error: expect.stringMatching(/not verified/) } });
+  expect(files).not.toHaveBeenCalled();
+  await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transfer: null });
+  expect(checks.mock.calls.at(-1)![0].transfer).toMatchObject({ host: "login", port: 2222 });
+});
+
+/** Run both endpoints locally and record which side actually received each command. */
+class HostPair extends LocalExecutor {
+  commands: string[] = [];
+  transferHome = this.home;
+  protected override argv(t: Target, args: string[] = [], command = "sh"): string[] {
+    if (!args.length) this.commands.push(addressKey(t));
+    const argv = super.argv(t, args, command);
+    return argv.map((a) => a.startsWith("HOME=") && t.host === "data" ? `HOME=${this.transferHome}` : a);
+  }
+}
+const target: Target = {
+  user: "ada", host: "login", port: 2222, workDir: "slaim",
+  slurm: { partition: "batch", account: null, setup: "sbatch() { :; }", sbatchArgs: null },
+  transfer: { ...endpoint, cluster: "hpc", owner: "alice", limit: 1 },
+};
+
+it.each([endpoint, { host: "login", port: 2222 }])("stages and downloads through $host:$port only", async (place) => {
+  const e = new HostPair();
+  const t = { ...target, transfer: { ...target.transfer!, ...place } };
+  await e.checkAccess(t);
+  expect(readdirSync(e.dir("cache"))).toEqual([]);
+  expect(readdirSync(e.dir("users"))).toEqual([]);
+  expect(e.commands[0]).toBe("login:2222");
+  e.commands = [];
+  const f = { hash: createHash("sha256").update("hi").digest("hex"), size: 2 };
+  const signal = new AbortController().signal;
+  expect(await e.missingInputs(t, [f], signal)).toEqual([f.hash]);
+  await e.putInput(t, f, Readable.from(["hi"]), signal);
+  expect(await e.missingInputs(t, [f], signal)).toEqual([]);
+  const dir = "users/alice/task";
+  mkdirSync(e.dir(dir), { recursive: true });
+  writeFileSync(e.dir(`${dir}/result`), "ok");
+  expect(await e.listFiles(t, dir)).toEqual([{ path: "result", size: 2 }]);
+  expect(await text((await e.readFile(t, dir, "result"))!)).toBe("ok");
+  expect((await buffer((await e.archive(t, dir))!)).length).toBeGreaterThan(0);
+  expect(new Set(e.commands)).toEqual(new Set([addressKey(place)]));
+  e.commands = [];
+  await e.startTask(t, { runDir: "users/alice/start", command: "true", env: {} });
+  expect(e.commands).toEqual(["login:2222"]);
+});
+
+it("rejects a different home and never retries an inaccessible transfer on the login host", async () => {
+  const e = new HostPair();
+  e.transferHome = tempDir();
+  mkdirSync(join(e.transferHome, "slaim", "users"), { recursive: true });
+  await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory.*cannot see files/);
+  expect(readdirSync(e.dir("users"))).toEqual([]);
+  e.transferHome = join(tempDir(), "inaccessible");
+  await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory/);
+  e.commands = [];
+  expect(await e.readFile(target, "task", "output")).toBeNull();
+  expect(e.commands).toEqual(["data:2022"]);
+});
+
+it("bounds transfers across accounts and partitions without blocking another cluster", async () => {
+  const e = new HostPair();
+  const blocked = await e.streamOf(target, "exec head -c 8000000 /dev/zero");
+  const second = e.streamOf({ ...target, user: "other", slurm: { ...target.slurm!, partition: "long" } }, "echo second");
+  const independent = await e.streamOf({ ...target, transfer: { ...target.transfer!, cluster: "other", host: "elsewhere" } }, "echo next");
+  expect(await text(independent)).toBe("next\n");
+  expect(e.commands).toEqual(["data:2022", "elsewhere:2022"]);
+  blocked.destroy();
+  expect(await text(await second)).toBe("second\n");
+});
