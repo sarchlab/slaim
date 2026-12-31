@@ -36,6 +36,11 @@ const cacheDir = (workDir: string, scope?: string) => `${taskRoot(workDir)}/cach
 /** One line so this also works in the script whose stdin is the uploaded file. */
 const verify = 'verify() { if command -v sha256sum >/dev/null; then digest=$(sha256sum < "$1") || return 1; else digest=$(shasum -a 256 < "$1") || return 1; fi; [ "${digest%% *}" = "$2" ]; }';
 
+/**
+ * The verified file keeps its size, inode and modification time across the
+ * rename. GNU stat and macOS stat both include fractions of a second here.
+ */
+const stamp = 'stamp() { TZ=UTC0 stat -c "%s %i %y" "$1" 2>/dev/null || stat -f "%z %i %.9Fm" "$1"; }';
 
 export function heredoc(path: string, content: string): string {
   const delimiter = `SLAIM_${randomBytes(8).toString("hex")}`;
@@ -179,17 +184,20 @@ export function startScript(workDir: string, spec: TaskSpec): string {
 
 /**
  * Prints the hashes of the files that are not in the cache, one per line, and
- * marks the others as used by their modification time: first, so that they are
- * not deleted for their age once they are said to be there. One of another
- * size is not the file: a crash of the machine may have cut it short.
+ * marks the others as used before confirming them. A shared cache uses
+ * access time for expiry so we can compare modification time against the
+ * verified upload without hashing large inputs on every task start.
  */
 export const missingInputsScript = (workDir: string, files: CachedFile[], scope?: string) => `
-${scope ? verify : ""}
 mkdir -p ${cacheDir(workDir, scope)} && cd ${cacheDir(workDir, scope)} || exit 1
+${scope ? stamp : ""}
 has() {
-  ${scope ? '[ ! -L "$1" ] || return 1' : ""}
-  touch -c "$1"
-  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]${scope ? ' && verify "$1" "$1"' : ""}
+  ${scope ? `[ -f "$1" ] && [ ! -L "$1" ] && [ -f "$1.verified" ] && [ ! -L "$1.verified" ] || return 1
+  touch -ac "$1" "$1.verified" || return 1
+  IFS= read -r saved < "$1.verified" || return 1
+  current=$(stamp "$1") && [ "$current" = "$saved" ] && [ "\${current%% *}" = "$2" ]` :
+  `touch -c "$1"
+  [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ]`}
 }
 ${files.map(({ hash, size }) => `has ${hash} ${size} || echo ${hash}`).join("\n")}
 `.trim();
@@ -213,11 +221,12 @@ const hex = (digits: number) => "[0-9a-f]".repeat(digits);
 export function putInputScript(workDir: string, { hash, size }: CachedFile, scope?: string): string {
   const part = `${hash}.${randomBytes(8).toString("hex")}.part`;
   const [anyFile, anyPart] = [`./${hex(64)}`, `./${hex(64)}.${hex(16)}.part`];
+  const names = scope ? [anyFile, anyPart, `${anyFile}.verified`, `${anyPart}.verified`] : [anyFile, anyPart];
   return [
     "set -eu",
     `mkdir -p ${cacheDir(workDir, scope)}`,
     `cd ${cacheDir(workDir, scope)}`,
-    `trap "rm -f ${part}" EXIT`,
+    `trap "rm -f ${part}${scope ? ` ${part}.verified` : ""}" EXIT`,
     // PIPE: once the connection is broken nobody reads stderr either, and saying there what is wrong would
     // end the shell on the spot, without the trap above.
     `trap "exit 1" HUP INT TERM PIPE`,
@@ -226,9 +235,13 @@ export function putInputScript(workDir: string, { hash, size }: CachedFile, scop
     ...(scope ? [verify, `verify ${part} ${hash} || { echo "wrong SHA-256 for input" >&2; exit 1; }`] : []),
     // Uploads say nothing of modes, and a program must be executable.
     `chmod 755 ${part}`,
+    // Stamp the private temporary file. Overlapping writers can leave a
+    // mismatched pair, which safely misses on the next lookup.
+    ...(scope ? [stamp, `stamp ${part} > ${part}.verified`] : []),
     `mv -f ${part} ${hash}`,
+    ...(scope ? [`mv -f ${part}.verified ${hash}.verified`] : []),
     // Only what slaim itself has put there, by its names: the directory may have been there before, and hold other files.
-    `find . -type f -mtime +${CACHE_DAYS} "(" -path "${anyFile}" -o -path "${anyPart}" ")" -exec rm -f {} + || true`,
+    `find . -type f ${scope ? "-atime" : "-mtime"} +${CACHE_DAYS} "(" ${names.map((pattern) => `-path "${pattern}"`).join(" -o ")} ")" -exec rm -f {} + || true`,
   ].join("; ");
 }
 
