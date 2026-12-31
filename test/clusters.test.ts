@@ -163,3 +163,20 @@ it("bounds transfers across accounts and partitions without blocking another clu
   blocked.destroy();
   expect(await text(await second)).toBe("second\n");
 });
+
+it("frees a stalled reader's only transfer slot for a different user's input staging", async () => {
+  const e = new HostPair({ timeoutMs: 500 });
+  const blocked = await e.streamOf(target, "exec head -c 8000000 /dev/zero");
+  const failed = new Promise<Error>((resolve) => blocked.once("error", resolve));
+  const other = { ...target, user: "other", transfer: { ...target.transfer!, owner: "bob" } };
+  const staging = e.missingInputs(other, [], new AbortController().signal);
+  expect(await failed).toMatchObject({ message: expect.stringContaining("no progress") });
+  expect(await staging).toEqual([]);
+  expect(e.commands).toEqual(["data:2022", "data:2022"]);
+});
+
+it("keeps streaming while data moves even past the idle timeout", async () => {
+  const e = new HostPair({ timeoutMs: 1000 });
+  const active = await e.streamOf(target, "for i in 1 2 3 4; do printf %s $i; sleep 0.4; done");
+  expect(await text(active)).toBe("1234");
+});

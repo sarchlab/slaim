@@ -17,7 +17,7 @@ export interface SshOptions {
   hostKeysDir: string;
   /** Extra arguments for every ssh invocation; asked each time, so a change applies to the next command. */
   extraArgs?: () => string[];
-  /** Kills a command that takes longer, and the transfer of an input file that moves nothing for as long. */
+  /** Deadline for commands and maximum idle time for uploads and shared-cluster downloads. */
   timeoutMs?: number;
   /** How long a job of Slurm may be over before it is given up for having left no exit code, which shared storage may show late. */
   slurmGraceSeconds?: number;
@@ -25,8 +25,8 @@ export interface SshOptions {
 
 /**
  * Sessions per host. sshd accepts 10 per connection by default (MaxSessions);
- * stay below. File transfers, either way, can last long, so they have a limit of
- * their own and can never hold up the short control commands (poll, probe, start).
+ * stay below. Streams use separate sessions from short commands. On clusters,
+ * all file traffic also shares one budget, independent of Slurm job control.
  */
 const MAX_SESSIONS = { control: 4, stream: 3 };
 type SessionKind = keyof typeof MAX_SESSIONS;
@@ -330,14 +330,35 @@ export class SshExecutor implements Executor {
     let stderr = "";
     child.stderr!.on("data", (d) => (stderr += d));
     child.stdout!.pipe(out, { end: false });
+    // Watch the source of the pipe. A data listener on the returned stream
+    // would put it into flowing mode and discard bytes before a reader arrives.
+    let buffered = 0;
+    const watch = target.transfer && setTimeout(() => {
+      // A slow reader may still be draining the previous chunk while the
+      // pipe is paused. Give it another interval as long as it made progress.
+      if (out.readableLength < buffered) {
+        buffered = out.readableLength;
+        watch?.refresh();
+        return;
+      }
+      out.destroy(new Error(`stream from ${target.host} failed: no progress for ${this.timeoutMs / 1000} s`));
+      child.kill("SIGKILL");
+      child.stderr!.destroy();
+    }, this.timeoutMs);
+    if (watch) child.stdout!.on("data", () => {
+      buffered = out.readableLength;
+      watch.refresh();
+    });
     child.on("error", (e) => out.destroy(e));
     // `close` comes after the exit and after stdout has been read to its end.
     child.on("close", (code) => {
+      clearTimeout(watch);
       release();
       if (code === 0) out.end();
       else out.destroy(new Error(`stream from ${target.host} broke off (exit ${code}): ${stderr.trim()}`));
     });
     out.on("close", () => {
+      clearTimeout(watch);
       // Unread, back-pressured stdout can hold the child's close event (and
       // the shared cluster slot) even after ssh has been killed.
       child.stdout!.destroy();
