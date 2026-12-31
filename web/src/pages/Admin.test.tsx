@@ -536,7 +536,7 @@ test("an admin defines a Slurm cluster once and registers its partitions by name
   const writes = serveMachines([], {
     "GET /api/admin/clusters": () => json({ clusters: created ? [cluster] : [], ungrouped: [{ name: "legacy", login: "other:22", workDir: "scratch", jumpHost: null }] }),
     "POST /api/admin/clusters": () => { created = true; return json(cluster, 201); },
-    "POST /api/admin/machines": () => json(added, 201),
+    "POST /api/admin/machines?registration=original": () => json(added, 201),
     "PUT /api/admin/clusters/hpc/transfers?registration=original": () => json(cluster),
   });
   renderApp(<Admin />, "/admin?tab=machines");
@@ -567,7 +567,7 @@ test("an admin defines a Slurm cluster once and registers its partitions by name
     { path: "POST /api/admin/clusters", body: {
       name: "hpc", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", jumpHost: "gate:2222", transfer: cluster.transfer, transferLimit: 3,
     } },
-    { path: "POST /api/admin/machines", body: { name: "cluster", labels: [], capCores: 64, slurm: { cluster: "hpc", partition: "batch", setup: "module load slurm" } } },
+    { path: "POST /api/admin/machines?registration=original", body: { name: "cluster", labels: [], capCores: 64, slurm: { cluster: "hpc", partition: "batch", setup: "module load slurm" } } },
     { path: "PUT /api/admin/clusters/hpc/transfers?registration=original", body: { transfer: { host: "files", port: 2200 } } },
   ]);
 });
@@ -594,6 +594,30 @@ test("editing only a stream limit does not overwrite a concurrent change of tran
   expect(await screen.findByText(/Files second:22/)).toBeTruthy();
   await userEvent.click(screen.getByText("Save transfer settings"));
   expect(writes).toEqual([{ path, body: { transferLimit: 8 } }]);
+});
+
+test("only empty clusters can be removed and confirmation names the registration shown", async () => {
+  const empty = { registration: "original", name: "hpc", host: "login", port: null, workDir: "slaim", jumpHost: null, transfer: null, transferLimit: 3, partitions: [] };
+  const populated = { ...empty, registration: "other", name: "busy", partitions: ["batch"] };
+  let clusters = [empty, populated];
+  const path = "DELETE /api/admin/clusters/hpc?registration=original";
+  const writes = serveMachines([], {
+    "GET /api/admin/clusters": () => json({ clusters, ungrouped: [] }),
+    [path]: () => { clusters = [populated]; return json({ ok: true }); },
+  });
+  renderApp(<Admin />, "/admin?tab=machines");
+  await userEvent.click(await screen.findByLabelText("Slurm clusters"));
+  await userEvent.click(await screen.findByText("Remove cluster"));
+  const first = within(await screen.findByRole("dialog"));
+  expect(first.getByText("Remove cluster hpc?")).toBeTruthy();
+  expect(first.getByText(/Remote files and job history stay in place/)).toBeTruthy();
+  await userEvent.click(first.getByText("Go back"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writes).toEqual([]);
+  await userEvent.click(screen.getByText("Remove cluster"));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByText("Remove"));
+  await waitFor(() => expect(screen.queryByText("Remove cluster")).toBeNull());
+  expect(writes).toEqual([{ path, body: undefined }]);
 });
 
 test("all machines are listed with what they have and how much of it slaim may use, which can be changed there", async () => {

@@ -314,3 +314,63 @@ it("does not reserve cluster slots while a user waits for one of their own SSH s
   other.destroy();
   (await fourth).destroy();
 });
+
+it("removes only an empty cluster and leaves no account, proof or late response for a new registration", async () => {
+  const c = await completedTask();
+  await c.connect();
+  const original = c.store.getCluster("hpc")!;
+  const path = `${clusters}/hpc`;
+  const guard = `?registration=${original.registration}`;
+  const history = c.store.taskHistory(1);
+  expect((await c.api("alice", "DELETE", path)).status).toBe(403);
+  expect((await c.api("admin", "DELETE", path + "?force=true")).status).toBe(409);
+  expect(c.store.transferVerified("alice", "hpc")).toBe(true);
+  expect((await c.result()).status).toBe(200);
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const checks = vi.spyOn(c.executor, "checkTransfer").mockReturnValueOnce(held);
+  const pending = c.check();
+  await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+  await c.api("admin", "POST", "/api/admin/machines/a/drain", { draining: true });
+  expect((await c.api("admin", "DELETE", "/api/admin/machines/a")).status).toBe(200);
+  const resize = vi.spyOn(c.executor, "setTransferLimit");
+  expect((await c.api("admin", "DELETE", path + guard)).status).toBe(200);
+  expect(resize).toHaveBeenCalledWith("hpc", null, original.registration);
+  expect(c.store.listAudit(1)[0]).toMatchObject({ user: "admin", key: "clusters.hpc", newValue: "(removed)" });
+  expect(c.store.taskHistory(1)).toEqual(history);
+  expect(c.store.getSlurmAccount("alice", "hpc")).toBeUndefined();
+  expect(c.store.transferVerified("alice", "hpc")).toBe(false);
+  expect((await c.api("admin", "DELETE", path)).status).toBe(404);
+
+  const replacement = (await c.api("admin", "POST", clusters, definition)).body;
+  expect(replacement.registration).not.toBe(original.registration);
+  expect((await c.api("admin", "DELETE", path + guard)).status).toBe(409);
+  expect((await c.api("admin", "PUT", path + "/transfers" + guard, { transferLimit: 10 })).status).toBe(409);
+  const machine = { name: "a", capCores: 2, slurm: { cluster: "hpc", partition: "batch" } };
+  expect((await c.api("admin", "POST", "/api/admin/machines" + guard, machine)).status).toBe(409);
+  expect((await c.api("admin", "POST", "/api/admin/machines", machine)).status).toBe(201);
+  expect((await c.api("alice", "PUT", "/api/slurm/hpc" + guard, { username: "ada" })).status).toBe(409);
+  checks.mockRejectedValueOnce(new Error("unshared directory"));
+  await c.connect();
+  release();
+  await pending;
+  expect(c.store.transferVerified("alice", "hpc")).toBe(false);
+  expect(c.store.hasSlurmAccess(c.store.getMachine("a")!, "alice")).toBe(false);
+});
+
+it("rejects queued streams and old targets without taking slots from a replacement cluster", async () => {
+  const e = new HostPair();
+  const at = (registration: string) => ({ ...target, transfer: { ...target.transfer!, registration } });
+  e.setTransferLimit("hpc", 1, "first");
+  const active = await e.streamOf(at("first"), "exec head -c 8000000 /dev/zero");
+  const waiting = expect(e.streamOf(at("first"), "echo old")).rejects.toThrow(/removed/);
+  await e.missingInputs(at("first"), [], new AbortController().signal);
+  e.setTransferLimit("hpc", null, "first");
+  e.setTransferLimit("hpc", 2, "second");
+  await waiting;
+  expect(transferScope(at("first"))).not.toBe(transferScope(at("second")));
+  await expect(e.streamOf(at("first"), "echo old")).rejects.toThrow(/removed/);
+  expect(await text(await e.streamOf(at("second"), "echo new"))).toBe("new\n");
+  active.destroy();
+});

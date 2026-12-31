@@ -27,8 +27,9 @@ login node and its configured port. **Concurrent transfers** limits file
 streams across all users and partitions of the cluster, with a default of
 three. Uploads, downloads and archives consume slots. Each SSH connection
 also has a maximum of three streams. Short operations such as checking for
-cached inputs or listing files use separate control sessions on the transfer host. If a download makes no
-progress for the SSH timeout, Slaim closes it to free the slot.
+cached inputs or listing files use separate control sessions on the transfer
+host. If a download makes no progress for the SSH timeout, Slaim closes it to
+free the slot.
 
 When an account is checked, Slaim writes a test file on the login node,
 reads it and writes a reply on the transfer host, and checks that reply on
@@ -48,8 +49,22 @@ queued streams begin immediately. Lowering it lets active streams finish and
 holds new streams until the count falls below the new limit. To change the
 host or port, wait until the cluster has no starting or running tasks, jobs
 waiting in Slurm or outstanding cancellations. Slaim checks the accounts
-again when the endpoint changes. For a different login node,
-jump host or work directory, create a separate cluster.
+again when the endpoint changes. For a different login node, jump host or
+work directory, create a separate cluster.
+
+### Remove an empty cluster
+
+If you mistype the login address or want to retire a cluster, select **Remove
+cluster** and confirm. This action is available only when no partitions
+remain. It removes the cluster settings and all users' account connections
+for this cluster. Job history, SSH keys and remote files remain in place.
+Creating another cluster with the same name gives it a new registration.
+Users must reconnect their accounts.
+
+API clients can send `DELETE /api/admin/clusters/:name?registration=<id>`
+with the `registration` from `GET /api/admin/clusters`. The server rejects
+an outdated registration or a cluster with partitions with HTTP 409. The
+same optional guard applies to transfer settings and partition creation.
 
 ### Upgrading an existing installation
 

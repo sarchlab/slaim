@@ -3,7 +3,7 @@ import { Button, SegmentedControl, SimpleGrid, Stack, Text, TextInput } from "@m
 import { useState } from "react";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
-import type { JoinInfo, Machine } from "../api/types.ts";
+import type { JoinInfo, Machine, SlurmCluster } from "../api/types.ts";
 import { CopyBlock, Section } from "./bits.tsx";
 import { MACHINE_CHANGED } from "./machine.tsx";
 import { CLUSTERS, SlurmClusters, Ungrouped, type ClusterList } from "./SlurmClusters.tsx";
@@ -17,12 +17,12 @@ const optional = (text: string) => text.trim() || undefined;
 const optionalNumber = (text: string) => (text.trim() ? Number(text) : undefined);
 
 /** What is entered of a machine by hand, whether slaim runs the tasks there itself or gives them to Slurm. */
-function useMachineForm(cluster?: string) {
+function useMachineForm(cluster?: SlurmCluster) {
   const slurm = !!cluster;
   const [form, setForm] = useState(BLANK);
   const add = useAction({
     run: () =>
-      api<Machine>("POST", ADMIN, {
+      api<Machine>("POST", cluster ? `${ADMIN}?registration=${encodeURIComponent(cluster.registration)}` : ADMIN, {
         name: form.name.trim(),
         host: optional(form.host),
         port: optionalNumber(form.port),
@@ -30,7 +30,7 @@ function useMachineForm(cluster?: string) {
         workDir: optional(form.workDir),
         labels: form.labels.split(",").map((l) => l.trim()).filter(Boolean),
         ...limitsOf(form),
-        slurm: slurm ? { partition: form.partition.trim(), cluster, setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
+        slurm: slurm ? { partition: form.partition.trim(), cluster: cluster?.name, setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
       }),
     success: (m) =>
       m.status === "ready" ? `${m.name} added and ready`
@@ -53,12 +53,12 @@ function useMachineForm(cluster?: string) {
 }
 
 /** Each partition owns its environment and capacity, even when Slurm calls two by the same name. */
-function AddPartition({ cluster }: { cluster: string }) {
+function AddPartition({ cluster }: { cluster: SlurmCluster }) {
   const { form, field, limits, pending, submit } = useMachineForm(cluster);
   return (
     <>
       <Text size="sm">
-        Add a partition to <b>{cluster}</b>. Give each environment a unique machine name in Slaim.
+        Add a partition to <b>{cluster.name}</b>. Give each environment a unique machine name in Slaim.
         Max cores applies to all users together. The setup line must make Slurm's commands available and exit successfully.
       </Text>
       <form onSubmit={submit}>
@@ -135,7 +135,7 @@ export function AddMachine() {
         aria-label="What to add" value={kind} onChange={setKind} style={{ alignSelf: "flex-start" }}
         data={[{ value: "ssh", label: "Machine over SSH" }, { value: "slurm", label: "Slurm clusters" }]}
       />
-      {kind === "slurm" ? <SlurmClusters addPartition={(name) => <AddPartition cluster={name} />} /> : <AddOverSsh />}
+      {kind === "slurm" ? <SlurmClusters addPartition={(cluster) => <AddPartition cluster={cluster} />} /> : <AddOverSsh />}
     </Section>
   );
 }

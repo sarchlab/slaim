@@ -4,6 +4,7 @@ import { Link } from "wouter";
 import { api } from "../api/client.ts";
 import { useAction, useApiQuery } from "../api/hooks.ts";
 import type { JoinInfo, SlurmCluster } from "../api/types.ts";
+import { confirmDestructive } from "./confirm.tsx";
 import { QueryError } from "./bits.tsx";
 import { MACHINE_CHANGED, machinePath } from "./machine.tsx";
 
@@ -93,18 +94,33 @@ function ClusterForm({ cluster: current, done }: { cluster?: SlurmCluster; done:
   );
 }
 
-export function SlurmClusters({ addPartition }: { addPartition: (name: string) => ReactNode }) {
+export function SlurmClusters({ addPartition }: { addPartition: (cluster: SlurmCluster) => ReactNode }) {
   const list = useApiQuery<ClusterList>(CLUSTERS);
   const [open, setOpen] = useState<{ name: string; edit: boolean } | null>(null);
-  const creating = open?.name === "" || (!open && list.data?.clusters.length === 0);
+  const creating = open?.name === "" || list.data?.clusters.length === 0;
+  const remove = useAction({
+    run: (c: SlurmCluster) => api("DELETE", `${CLUSTERS}/${encodeURIComponent(c.name)}?registration=${encodeURIComponent(c.registration)}`),
+    success: (_, c) => `Removed ${c.name}`,
+    invalidates: [CLUSTERS, "/api/slurm", "/api/admin/audit"],
+  });
+  const confirmRemoval = (c: SlurmCluster) => confirmDestructive({
+    title: `Remove cluster ${c.name}?`,
+    message: "This removes the shared settings and all users’ account connections for this cluster. Remote files and job history stay in place.",
+    confirmLabel: "Remove",
+    onConfirm: () => remove.mutate(c, { onSuccess: () => setOpen(null) }),
+  });
   return (
     <Stack gap="md" align="stretch">
       <QueryError error={list.error} updatedAt={list.dataUpdatedAt} />
       {list.data?.clusters.map((c) => (
-        <Stack gap="xs" key={c.name}>
+        <Stack gap="xs" key={c.registration}>
           <Group justify="space-between">
             <Text fw={600}>{c.name}</Text>
             <Group gap="xs">
+              {!c.partitions.length && (
+                <Button size="compact-sm" color="red" variant="subtle" onClick={() => confirmRemoval(c)}
+                  loading={remove.isPending && remove.variables.registration === c.registration}>Remove cluster</Button>
+              )}
               <Button size="compact-sm" variant="default" onClick={() => setOpen({ name: c.name, edit: true })}>Transfer settings</Button>
               <Button size="compact-sm" onClick={() => setOpen({ name: c.name, edit: false })}>New partition</Button>
             </Group>
@@ -116,7 +132,7 @@ export function SlurmClusters({ addPartition }: { addPartition: (name: string) =
           </Group>
           {open?.name === c.name && (open.edit
             ? <ClusterForm key={c.registration} cluster={c} done={() => setOpen(null)} />
-            : addPartition(c.name))}
+            : addPartition(c))}
         </Stack>
       ))}
       {creating ? <ClusterForm done={(c) => setOpen({ name: c.name, edit: false })} />

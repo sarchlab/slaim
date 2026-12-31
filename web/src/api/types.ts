@@ -156,6 +156,7 @@ export interface SlurmView {
   /** By cluster name, formerly the address of the login node. */
   clusters: {
     address: string;
+    registration?: string;
     login?: string;
     transfer?: string | null;
     /** Null if no account is connected. */

@@ -34,6 +34,22 @@ describe("the database's schema version", () => {
     }
   });
 
+  it("assigns a persistent registration to earlier cluster settings and keeps it across restarts", () => {
+    const path = join(tempDir(), "slaim.db");
+    new Store(path).close();
+    const legacy = new DatabaseSync(path);
+    const settings = { host: "login", port: null, workDir: "slaim", transfer: null, jumpHost: null, transferLimit: 2 };
+    legacy.prepare("INSERT INTO slurm_clusters (name, settings) VALUES (?, ?)").run("site", JSON.stringify(settings));
+    legacy.close();
+    const store = new Store(path);
+    const site = store.getCluster("site")!;
+    expect(site).toEqual({ ...settings, name: "site", registration: expect.any(String) });
+    store.close();
+    const again = new Store(path);
+    expect(again.getCluster("site")).toEqual(site);
+    again.close();
+  });
+
   it("stays the same for a table that came later: a database without it gets it, and keeps what it has", () => {
     const path = join(tempDir(), "slaim.db");
     const store = new Store(path);

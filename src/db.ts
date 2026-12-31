@@ -1659,6 +1659,20 @@ export class Store {
     return { name, ...saved };
   }
 
+  /** Delete only this empty registration. Account deletion also drops every
+   * transfer check by foreign key, so a stale reply cannot authorize its successor. */
+  deleteCluster({ name, registration }: SlurmCluster): boolean {
+    return this.transaction(() => {
+      const removed = this.run(
+        `DELETE FROM slurm_clusters WHERE name = ? AND json_extract(settings, '$.registration') = ?
+         AND NOT EXISTS (SELECT 1 FROM machines WHERE cluster = ?)`, name, registration, name,
+      );
+      if (!removed.changes) return false;
+      this.run("DELETE FROM slurm_accounts WHERE address = ?", name);
+      return true;
+    });
+  }
+
   /** Require a fresh check for each account before dispatching through a new transfer route. */
   changeTransfers({ name, ...settings }: SlurmCluster): void {
     this.transaction(() => {
