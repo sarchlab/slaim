@@ -57,12 +57,16 @@ Slaim can also fetch work from [a service of yours](./task-sources.md).
 
 </section>
 
-<section>
+<section class="beside">
+<div>
 
 ## Your agent talks to ours
 
 Yours knows your work, ours knows the cluster. If something is missing, ours asks, and yours
 answers. You can [read every word](./policy-agent.md#sessions), and step in.
+
+</div>
+<div>
 
 <ol class="talk" role="list">
 <li class="yours"><b>Your agent</b><p>Urgent, paper deadline Friday, needs Python 3.13.</p></li>
@@ -73,6 +77,7 @@ answers. You can [read every word](./policy-agent.md#sessions), and step in.
 
 <p class="note">The session of the job above. It is made up.</p>
 
+</div>
 </section>
 
 <section>
@@ -134,13 +139,15 @@ also takes a moment to answer: [times are not exact](./policy-agent.md#rules-tha
 
 </section>
 
-<section>
+<section class="beside">
+<div>
 
 ## You never set how many run at once
 
 No single number fits: tasks differ, and so do machines. The policy agent looks at how much
 memory similar tasks used, and fills each machine accordingly.
 
+</div>
 <figure class="fills">
 <ul role="list">
 <li><strong>Small tasks</strong><span>8 at once, all cores busy</span><div class="fill" aria-hidden="true"><i v-for="n in 8" style="--gb: 7"></i></div></li>
@@ -152,7 +159,7 @@ memory similar tasks used, and fills each machine accordingly.
 
 </section>
 
-<section class="record">
+<section class="beside record">
 <div>
 
 ## It learns from what happened, and says why
