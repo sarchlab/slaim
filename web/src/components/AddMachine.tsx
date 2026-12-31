@@ -3,24 +3,26 @@ import { Button, SegmentedControl, SimpleGrid, Stack, Text, TextInput } from "@m
 import { useState } from "react";
 import { api } from "../api/client.ts";
 import { POLL, useAction, useApiQuery } from "../api/hooks.ts";
-import type { JoinInfo, Machine } from "../api/types.ts";
+import type { JoinInfo, Machine, SlurmCluster } from "../api/types.ts";
 import { CopyBlock, Section } from "./bits.tsx";
 import { MACHINE_CHANGED } from "./machine.tsx";
+import { CLUSTERS, SlurmClusters, Ungrouped, type ClusterList } from "./SlurmClusters.tsx";
 import { LimitFields, limitsOf, NO_LIMITS } from "./MachineLimits.tsx";
 
 const ADMIN = "/api/admin/machines";
 
-const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", ...NO_LIMITS, partition: "", jumpHost: "", setup: "", sbatchArgs: "" };
+const BLANK = { name: "", host: "", port: "", sshUser: "", workDir: "", labels: "", ...NO_LIMITS, partition: "", setup: "", sbatchArgs: "" };
 type Field = keyof typeof BLANK;
 const optional = (text: string) => text.trim() || undefined;
 const optionalNumber = (text: string) => (text.trim() ? Number(text) : undefined);
 
 /** What is entered of a machine by hand, whether slaim runs the tasks there itself or gives them to Slurm. */
-function useMachineForm(slurm: boolean) {
+function useMachineForm(cluster?: SlurmCluster) {
+  const slurm = !!cluster;
   const [form, setForm] = useState(BLANK);
   const add = useAction({
     run: () =>
-      api<Machine>("POST", ADMIN, {
+      api<Machine>("POST", cluster ? `${ADMIN}?registration=${encodeURIComponent(cluster.registration)}` : ADMIN, {
         name: form.name.trim(),
         host: optional(form.host),
         port: optionalNumber(form.port),
@@ -28,13 +30,13 @@ function useMachineForm(slurm: boolean) {
         workDir: optional(form.workDir),
         labels: form.labels.split(",").map((l) => l.trim()).filter(Boolean),
         ...limitsOf(form),
-        slurm: slurm ? { partition: form.partition.trim(), jumpHost: optional(form.jumpHost), setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
+        slurm: slurm ? { partition: form.partition.trim(), cluster: cluster?.name, setup: optional(form.setup), sbatchArgs: optional(form.sbatchArgs) } : undefined,
       }),
     success: (m) =>
       m.status === "ready" ? `${m.name} added and ready`
       : m.slurm && !m.error ? `${m.name} added. It is ready once a user has connected an account that works there`
       : `${m.name} added, but the probe failed: ${m.error ?? m.status}`,
-    invalidates: MACHINE_CHANGED,
+    invalidates: [...MACHINE_CHANGED, CLUSTERS, "/api/slurm"],
   });
   const field = (key: Field, label: string, placeholder = "", numeric = false) => (
     <TextInput
@@ -50,31 +52,24 @@ function useMachineForm(slurm: boolean) {
   return { form, field, limits, pending: add.isPending, submit: (e: React.FormEvent) => (e.preventDefault(), add.mutate(undefined, { onSuccess: () => setForm(BLANK) })) };
 }
 
-/** A partition of a Slurm cluster is known by its login node; the accounts are its users'. */
-function AddPartition() {
-  const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
-  const { form, field, limits, pending, submit } = useMachineForm(true);
+/** Each partition owns its environment and capacity, even when Slurm calls two by the same name. */
+function AddPartition({ cluster }: { cluster: SlurmCluster }) {
+  const { form, field, limits, pending, submit } = useMachineForm(cluster);
   return (
     <>
       <Text size="sm">
-        One partition of a Slurm cluster counts as one machine. Slaim gives tasks to Slurm on its login node, each under the account of the user it belongs to: users connect theirs on
-        the partition's page. The work directory is relative to each user's home, or an absolute path with {"{user}"} in place of their username there; the compute nodes must see it too.
-        Max cores is how much Slaim hands to Slurm at a time, for all users together.
-        The setup line makes Slurm's commands available there, and must end with status 0.
+        Add a partition to <b>{cluster.name}</b>. Give each environment a unique machine name in Slaim.
+        Max cores applies to all users together. The setup line must make Slurm's commands available and exit successfully.
       </Text>
       <form onSubmit={submit}>
         <Stack gap="sm" align="flex-start">
           <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="sm" w="100%">
             {field("name", "Name")}
-            {field("host", "Login node", "defaults to the name")}
-            {field("port", "Port", "22", true)}
             {field("partition", "Partition")}
             {limits}
-            {field("workDir", "Work directory", `${join.data?.workDir ?? "slaim"}, or e.g. /scratch/{user}/slaim`)}
             {field("labels", "Labels", "comma separated")}
           </SimpleGrid>
-          <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm" w="100%">
-            {field("jumpHost", "Jump host, if the head cannot reach the login node", "[user@]host[:port]")}
+          <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm" w="100%">
             {field("setup", "Setup line for Slurm's commands", "e.g. . /etc/profile; module load slurm")}
             {field("sbatchArgs", "Further arguments for sbatch", "e.g. --qos=low")}
           </SimpleGrid>
@@ -87,7 +82,7 @@ function AddPartition() {
 
 function AddOverSsh() {
   const join = useApiQuery<JoinInfo>("/api/admin/join", { poll: POLL.never });
-  const { form, field, limits, pending, submit } = useMachineForm(false);
+  const { form, field, limits, pending, submit } = useMachineForm();
   return (
     <>
       <Text size="sm">
@@ -131,14 +126,16 @@ function AddOverSsh() {
 
 /** The two ways to add one: a machine that slaim reaches over SSH, or a partition of a Slurm cluster. */
 export function AddMachine() {
+  const clusters = useApiQuery<ClusterList>(CLUSTERS);
   const [kind, setKind] = useState("ssh");
   return (
     <Section title="Add a machine">
+      {clusters.data && <Ungrouped rows={clusters.data.ungrouped} />}
       <SegmentedControl
         aria-label="What to add" value={kind} onChange={setKind} style={{ alignSelf: "flex-start" }}
-        data={[{ value: "ssh", label: "Machine over SSH" }, { value: "slurm", label: "Partition of a Slurm cluster" }]}
+        data={[{ value: "ssh", label: "Machine over SSH" }, { value: "slurm", label: "Slurm clusters" }]}
       />
-      {kind === "slurm" ? <AddPartition /> : <AddOverSsh />}
+      {kind === "slurm" ? <SlurmClusters addPartition={(cluster) => <AddPartition cluster={cluster} />} /> : <AddOverSsh />}
     </Section>
   );
 }

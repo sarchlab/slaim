@@ -34,6 +34,22 @@ describe("the database's schema version", () => {
     }
   });
 
+  it("assigns a persistent registration to earlier cluster settings and keeps it across restarts", () => {
+    const path = join(tempDir(), "slaim.db");
+    new Store(path).close();
+    const legacy = new DatabaseSync(path);
+    const settings = { host: "login", port: null, workDir: "slaim", transfer: null, jumpHost: null, transferLimit: 2 };
+    legacy.prepare("INSERT INTO slurm_clusters (name, settings) VALUES (?, ?)").run("site", JSON.stringify(settings));
+    legacy.close();
+    const store = new Store(path);
+    const site = store.getCluster("site")!;
+    expect(site).toEqual({ ...settings, name: "site", registration: expect.any(String) });
+    store.close();
+    const again = new Store(path);
+    expect(again.getCluster("site")).toEqual(site);
+    again.close();
+  });
+
   it("stays the same for a table that came later: a database without it gets it, and keeps what it has", () => {
     const path = join(tempDir(), "slaim.db");
     const store = new Store(path);
@@ -140,6 +156,21 @@ describe("the database's schema version", () => {
       return { path, db };
     };
 
+    it("leaves conflicting registrations ungrouped without changing the accounts or attempts", () => {
+      const { path, db } = version14();
+      db.exec("UPDATE machines SET workDir = 'different' WHERE name = 'fresh'");
+      db.close();
+      for (let restart = 0; restart < 2; restart++) {
+        const store = new Store(path);
+        expect(store.clusters()).toEqual([]);
+        const registrations = store.partitionsAt("login:22");
+        expect(registrations.map((m) => [m.id, m.cluster, m.workDir])).toEqual([[4, undefined, "slaim"], [5, undefined, "different"]]);
+        expect(store.slurmAccess(registrations[0]!)).toMatchObject([{ username: "ada", checkedAt: 1 }]);
+        expect(store.getTask(5)).toMatchObject({ state: "running", machine: "cluster", runTag: null });
+        store.close();
+      }
+    });
+
     it("is converted where it is, and keeps all that it holds", () => {
       const others = {
         ssh: { user: "runner", workDir: "w", extraArgs: ["-v"] },
@@ -162,6 +193,8 @@ describe("the database's schema version", () => {
         { id: 3, name: "m3", sshUser: "runner", workDir: "work", slurm: null, status: "ready", cores: 4, memoryMb: 8000 },
       ]);
       expect(store.getMachine("cluster")!.slurm).toEqual(batch);
+      expect(store.clusters()).toEqual([{ registration: expect.any(String), name: "login:22", host: "login", port: null, jumpHost: null, workDir: "slaim", transfer: null, transferLimit: 3 }]);
+      expect(store.partitionsAt("login:22").map((m) => m.cluster)).toEqual(["login:22", "login:22"]);
       expect(store.hasSlurmAccess({ id: 4 }, "alice")).toBe(true);
       // What refers to machines still does.
       const { at, machines } = store.machineHistory(0);

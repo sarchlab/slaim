@@ -52,6 +52,7 @@ test("the website's API types match the server's", () => {
   type MachineUse = "capacity" | "runningTasks" | "usedCores" | "usedMemoryMb" | "scheduledMemoryMb" | "usedGpus" | "queue" | "inSlurm";
   expectTypeOf<Omit<Web.Machine, MachineUse>>().toEqualTypeOf<Db.Machine>();
   expectTypeOf<Web.Machine["inSlurm"]>().toEqualTypeOf<MachineView["inSlurm"]>();
+  expectTypeOf<Web.SlurmCluster>().toEqualTypeOf<Db.SlurmCluster>();
   expectTypeOf<Web.SlurmView>().toEqualTypeOf<SlurmView>();
   expectTypeOf<Web.SlurmAccess>().toEqualTypeOf<Db.SlurmAccess>();
   expectTypeOf<Omit<Web.MemoryGroup, "mismatch">>().toEqualTypeOf<Db.MemoryGroup>();

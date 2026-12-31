@@ -502,31 +502,38 @@ only to hardware safety.
 Nobody may run programs on the nodes of a Slurm cluster but through Slurm, and
 accounts there are personal.
 
-- **One partition is one machine**, with a queue like any other. Partitions of a
-  cluster are added one by one. What they have in common is the address of the
-  login node: a user's account belongs to that address.
-- An admin adds it by hand: name, address and port of the login node,
-  partition, the most cores that Slaim may have there at a time (required),
-  optionally the most memory, work directory, labels, a jump host, a line of
-  shell that makes Slurm's commands available, and further arguments for
-  `sbatch`. Of these settings only the most cores and memory can be changed, like
-  the limits of any machine; for the others it is removed and added again. All
-  users can read them.
-- **Jump host**: if the head cannot reach the login node directly, it goes
-  through another machine, where it logs in as itself, with its own key and
-  everything that holds for its other logins. The user's key is offered to the
-  login node alone. That there is no way through is told as what it is, not as a
-  fault of the user's account. All partitions at one address are reached in the
-  same way.
+- **One partition is one machine**, with its own queue. An admin creates a
+  named cluster and adds its partitions one by one. Each registration has a
+  unique Slaim name, a Slurm partition name, a core limit, optional memory
+  limit, labels, setup line and additional `sbatch` arguments. Two setups
+  can select a partition with the same Slurm name.
+- The **cluster** holds the login host and port, optional transfer host and
+  port, optional jump host, shared work directory, per-user accounts and the
+  concurrency limit shared by upload, download and archive streams. A limit
+  change takes effect immediately without interrupting active streams or
+  rechecking accounts. Short file commands use separate control sessions.
+  Login addresses alone do not identify shared storage. Migration preserves
+  machine IDs, accounts, history, active tasks and paths, leaving conflicting
+  settings for admin review.
+- An admin may remove an empty cluster after confirmation. This removes its
+  account associations and transfer checks while preserving job history
+  and remote files. A reused name identifies a fresh registration.
+- The login node handles Slurm commands. Input uploads, task files, results
+  and archives use the transfer host, or the login node if none is set. Slaim
+  verifies the account can access the same files in both directions and
+  reports any failure without changing the route.
+- The head logs in to the **jump host** as itself and offers the user's key
+  only to the login node and transfer host behind it. A jump host failure is
+  reported separately from an account failure.
 - **Accounts**: each user's tasks run under that user's own account, with their
-  own files. For each address a user enters their username there and, if the
+  own files. For each cluster a user enters their username there and, if the
   cluster needs it, the Slurm account to charge. The head makes an SSH key pair
   for each such user and keeps the private half; the user puts the public half
   into their account. That the key opens an account proves that it is theirs, so
   nobody approves anything. For such a login only this key is offered, and a
   connection is shared only by commands with the same key. What Slaim keeps in
   the account, uploaded inputs included, is for its owner only.
-- The **work directory** of a partition is in each account's home, or outside of the
+- The **work directory** of a cluster is in each account's home, or outside of the
   homes: then it is an absolute path that contains `{user}`, for which Slaim puts in
   the username of the account. An admin sets it once, for storage that is larger than
   the homes; without `{user}` all accounts would share a directory, so that is refused.
@@ -540,7 +547,7 @@ accounts there are personal.
   the work directory. The free disk that is shown is that of the storage with the
   work directory.
 - An account is **checked** without submitting anything (`sbatch --test-only`):
-  when it is saved, on demand, when a partition is added at its address, and
+  when it is saved, on demand, when a partition is added to its cluster, and
   every few minutes while it does not work. The result is per partition, as an
   account may be allowed on one and not on another. A user without an account
   that works on a partition gets no tasks there; when one stops working, the

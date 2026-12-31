@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
+import { transferCheck } from "./transfers.ts";
 import * as slurm from "./slurm.ts";
-import { addressKey, isRefused, type CachedFile, type Executor, type Login, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
+import { LoginUnavailable, addressKey, isRefused, transferTarget, type CachedFile, type Executor, type Login, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -16,7 +17,7 @@ export interface SshOptions {
   hostKeysDir: string;
   /** Extra arguments for every ssh invocation; asked each time, so a change applies to the next command. */
   extraArgs?: () => string[];
-  /** Kills a command that takes longer, and the transfer of an input file that moves nothing for as long. */
+  /** Deadline for commands and maximum idle time for uploads and shared-cluster downloads. */
   timeoutMs?: number;
   /** How long a job of Slurm may be over before it is given up for having left no exit code, which shared storage may show late. */
   slurmGraceSeconds?: number;
@@ -24,11 +25,44 @@ export interface SshOptions {
 
 /**
  * Sessions per host. sshd accepts 10 per connection by default (MaxSessions);
- * stay below. File transfers, either way, can last long, so they have a limit of
- * their own and can never hold up the short control commands (poll, probe, start).
+ * stay below. Streams use separate sessions from short commands. On clusters,
+ * only long-lived streams count towards the shared transfer limit.
  */
 const MAX_SESSIONS = { control: 4, stream: 3 };
 type SessionKind = keyof typeof MAX_SESSIONS;
+
+/** One live budget per cluster registration. Resizing never cancels a stream
+ * that already owns a slot. Removing a registration rejects its waiters. */
+class StreamBudget {
+  readonly registration?: string;
+  private limit: number | null;
+  private running = 0;
+  private waiting: (() => void)[] = [];
+
+  constructor(limit: number, registration?: string) {
+    this.limit = limit;
+    this.registration = registration;
+  }
+
+  resize(limit: number | null): void {
+    this.limit = limit;
+    while (this.waiting.length && (limit === null || this.running < limit)) {
+      if (limit !== null) this.running++;
+      this.waiting.shift()!();
+    }
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.limit === null) throw new Error("Slurm cluster removed");
+    if (this.running >= this.limit) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.running++;
+    if (this.limit === null) throw new Error("Slurm cluster removed");
+    return () => {
+      this.running--;
+      this.resize(this.limit);
+    };
+  }
+}
 
 /** `newHostKey`: a file with the only host key to accept on a connection made for this command alone. */
 type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: string };
@@ -58,6 +92,7 @@ export class SshExecutor implements Executor {
   private controlDir = `/tmp/slaim-ssh-${userInfo().uid}`;
   /** The commands that close the connections which may be open, each once, by its text. */
   private closing = new Map<string, string[]>();
+  private transfers = new Map<string, StreamBudget>();
   private sessions = new Map<string, { active: number; waiting: (() => void)[] }>();
 
   private options: SshOptions;
@@ -192,16 +227,60 @@ export class SshExecutor implements Executor {
   /** Waits for a free session of this kind on the host; the result gives it back. */
   private async acquire(target: Connection, kind: SessionKind): Promise<() => void> {
     const key = `${kind} ${target.user}@${target.host}:${target.port} ${target.keyPath}`;
+    return this.slot(key, MAX_SESSIONS[kind]);
+  }
+
+  private async slot(key: string, limit: number): Promise<() => void> {
     let s = this.sessions.get(key);
     if (!s) this.sessions.set(key, (s = { active: 0, waiting: [] }));
     const slot = s;
-    if (slot.active >= MAX_SESSIONS[kind]) await new Promise<void>((resolve) => slot.waiting.push(resolve));
+    if (slot.active >= limit) await new Promise<void>((resolve) => slot.waiting.push(resolve));
     else slot.active++;
     return () => {
       const next = slot.waiting.shift();
       if (next) next();
-      else slot.active--;
+      else if (--slot.active === 0) this.sessions.delete(key);
     };
+  }
+
+  setTransferLimit(cluster: string, limit: number | null, registration?: string): void {
+    const budget = this.transfers.get(cluster);
+    if (limit === null) {
+      if (budget && budget.registration === registration) {
+        budget.resize(null);
+        this.transfers.delete(cluster);
+      }
+    } else if (budget && budget.registration === registration) {
+      budget.resize(limit);
+    } else {
+      budget?.resize(null);
+      this.transfers.set(cluster, new StreamBudget(limit, registration));
+    }
+  }
+
+  private budget(t: NonNullable<Target["transfer"]>): StreamBudget {
+    // The head registers its persisted clusters explicitly. An executor used
+    // on its own can initialize an unnamed registration from the first target.
+    if (!t.registration && !this.transfers.has(t.cluster)) this.setTransferLimit(t.cluster, t.limit);
+    const budget = this.transfers.get(t.cluster);
+    if (!budget || budget.registration !== t.registration) throw new Error("Slurm cluster removed or replaced");
+    return budget;
+  }
+
+  private async acquireStream(target: Target): Promise<() => void> {
+    // A user already at their SSH limit must not reserve a cluster-wide slot.
+    const releaseSession = await this.acquire(target, "stream");
+    if (!target.transfer) return releaseSession;
+    try {
+      const releaseCluster = await this.budget(target.transfer).acquire();
+      return () => {
+        releaseCluster();
+        releaseSession();
+      };
+    } catch (e) {
+      releaseSession();
+      throw e;
+    }
   }
 
   private spawnCommand(target: Connection, remoteCommand?: string, signal?: AbortSignal): ChildProcess {
@@ -236,6 +315,18 @@ export class SshExecutor implements Executor {
     const release = await this.acquire(target, "control");
     try {
       if (!stillWanted()) return null;
+      return await this.outcome(target, this.spawnShell(target, script));
+    } finally {
+      release();
+    }
+  }
+
+  private async fileCommand(target: Target, script: string, signal?: AbortSignal): Promise<ScriptResult> {
+    target = transferTarget(target);
+    const release = await this.acquire(target, "control");
+    try {
+      if (target.transfer?.registration) this.budget(target.transfer);
+      signal?.throwIfAborted();
       return await this.outcome(target, this.spawnShell(target, script));
     } finally {
       release();
@@ -289,7 +380,8 @@ export class SshExecutor implements Executor {
    * cannot pass for a complete one.
    */
   protected async stream(target: Target, script: string): Promise<Readable> {
-    const release = await this.acquire(target, "stream");
+    target = transferTarget(target);
+    const release = await this.acquireStream(target);
     let child: ChildProcess;
     try {
       child = this.spawnShell(target, script);
@@ -301,21 +393,47 @@ export class SshExecutor implements Executor {
     let stderr = "";
     child.stderr!.on("data", (d) => (stderr += d));
     child.stdout!.pipe(out, { end: false });
+    // Watch the source of the pipe. A data listener on the returned stream
+    // would put it into flowing mode and discard bytes before a reader arrives.
+    let buffered = 0;
+    const watch = target.transfer && setTimeout(() => {
+      // A slow reader may still be draining the previous chunk while the
+      // pipe is paused. Give it another interval as long as it made progress.
+      if (out.readableLength < buffered) {
+        buffered = out.readableLength;
+        watch?.refresh();
+        return;
+      }
+      out.destroy(new Error(`stream from ${target.host} failed: no progress for ${this.timeoutMs / 1000} s`));
+      child.kill("SIGKILL");
+      child.stderr!.destroy();
+    }, this.timeoutMs);
+    if (watch) child.stdout!.on("data", () => {
+      buffered = out.readableLength;
+      watch.refresh();
+    });
     child.on("error", (e) => out.destroy(e));
     // `close` comes after the exit and after stdout has been read to its end.
     child.on("close", (code) => {
+      clearTimeout(watch);
       release();
       if (code === 0) out.end();
       else out.destroy(new Error(`stream from ${target.host} broke off (exit ${code}): ${stderr.trim()}`));
     });
-    out.on("close", () => child.kill()); // the reader went away
+    out.on("close", () => {
+      clearTimeout(watch);
+      // Unread, back-pressured stdout can hold the child's close event (and
+      // the shared cluster slot) even after ssh has been killed.
+      child.stdout!.destroy();
+      child.kill();
+    });
     return out;
   }
 
   /** Whether the task directory, or a file in it, exists. */
   private async exists(target: Target, runDir: string, path?: string): Promise<boolean> {
-    const r = await this.run(target, reading(target, scripts.existsScript(target.workDir, runDir, path)));
-    if (r.code !== 0 && r.code !== scripts.NOT_FOUND) throw new Error(`reading from ${target.host} failed: ${r.stderr.trim()}`);
+    const r = await this.fileCommand(target, reading(target, scripts.existsScript(target.workDir, runDir, path)));
+    if (r.code !== 0 && r.code !== scripts.NOT_FOUND) throw new Error(`reading from ${transferTarget(target).host} failed: ${r.stderr.trim()}`);
     return r.code === 0;
   }
 
@@ -334,6 +452,34 @@ export class SshExecutor implements Executor {
     await this.runOk(target, slurm.checkScript(target.workDir, target.slurm!));
   }
 
+  async checkTransfer(target: Target): Promise<void> {
+    const endpoint = transferTarget(target);
+    const check = transferCheck(target);
+    const onLogin = (cmd: string) => this.runOk(target, cmd).catch((e) => {
+      if (e instanceof NoAnswer) throw new LoginUnavailable(e.message);
+      throw e;
+    });
+    const onTransfer = async (cmd: string) => this.ok(endpoint, await this.fileCommand(target, cmd));
+    try {
+      await onLogin(check.write);
+      try {
+        await onTransfer(check.respond);
+        // A failed upload cleans up within its own SSH session. Do not retry
+        // a rejected key to remove a file that was never written.
+        try {
+          await onLogin(check.verify);
+        } finally {
+          await onTransfer(check.clearReply);
+        }
+      } finally {
+        await onLogin(check.clearRequest).catch(() => {});
+      }
+    } catch (e) {
+      if (e instanceof LoginUnavailable) throw e;
+      throw new Error(`File transfer check failed at ${addressKey(endpoint)}. Check SSH access, tools and shared directory ${target.workDir} on both hosts. ${(e as Error).message}`);
+    }
+  }
+
   async startTask(target: Target, spec: TaskSpec, stillWanted = () => true): Promise<boolean> {
     const script = target.slurm ? slurm.startScript(target.workDir, target.slurm, spec) : scripts.startScript(target.workDir, spec);
     try {
@@ -348,13 +494,13 @@ export class SshExecutor implements Executor {
   }
 
   async missingInputs(target: Target, files: CachedFile[], signal: AbortSignal): Promise<string[]> {
-    const r = await this.run(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), () => !signal.aborted);
-    if (r === null) throw signal.reason;
-    return (await this.ok(target, r)).split("\n").filter(Boolean);
+    const r = await this.fileCommand(target, inCache(target, scripts.missingInputsScript(target.workDir, files)), signal);
+    return (await this.ok(transferTarget(target), r)).split("\n").filter(Boolean);
   }
 
   async putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {
-    const release = await this.acquire(target, "stream");
+    target = transferTarget(target);
+    const release = await this.acquireStream(target);
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
@@ -404,9 +550,9 @@ export class SshExecutor implements Executor {
   }
 
   async listFiles(target: Target, runDir: string): Promise<OutputFile[] | null> {
-    const r = await this.run(target, reading(target, scripts.listScript(target.workDir, runDir)));
+    const r = await this.fileCommand(target, reading(target, scripts.listScript(target.workDir, runDir)));
     if (r.code === scripts.NOT_FOUND) return null;
-    if (r.code !== 0) throw new Error(`listing files on ${target.host} failed: ${r.stderr.trim()}`);
+    if (r.code !== 0) throw new Error(`listing files on ${transferTarget(target).host} failed: ${r.stderr.trim()}`);
     return scripts.parseList(r.stdout);
   }
 

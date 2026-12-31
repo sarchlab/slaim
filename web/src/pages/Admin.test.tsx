@@ -526,23 +526,98 @@ test("machines are added in a tab of their own: with the join command, or by han
   await screen.findByRole("link", { name: "m10" });
 });
 
-test("a partition of a Slurm cluster has fields of its own", async () => {
+test("an admin defines a Slurm cluster once and registers its partitions by name", async () => {
   const added = partition({ status: "unprobed" });
-  const writes = serveMachines([], { "POST /api/admin/machines": () => json(added, 201) });
+  const cluster = {
+    registration: "original", name: "hpc", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", jumpHost: { host: "gate", port: 2222, user: "slaim" },
+    transfer: { host: "files", port: null }, transferLimit: 3, partitions: [],
+  };
+  let created = false;
+  const writes = serveMachines([], {
+    "GET /api/admin/clusters": () => json({ clusters: created ? [cluster] : [], ungrouped: [{ name: "legacy", login: "other:22", workDir: "scratch", jumpHost: null }] }),
+    "POST /api/admin/clusters": () => { created = true; return json(cluster, 201); },
+    "POST /api/admin/machines?registration=original": () => json(added, 201),
+    "PUT /api/admin/clusters/hpc/transfers?registration=original": () => json(cluster),
+  });
   renderApp(<Admin />, "/admin?tab=machines");
-  await userEvent.click(await screen.findByLabelText("Partition of a Slurm cluster"));
+  expect(await screen.findByText("Review ungrouped Slurm partitions")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "legacy" }).getAttribute("href")).toBe("/machines/legacy");
+  await userEvent.click(await screen.findByLabelText("Slurm clusters"));
   expect(screen.queryByText("curl | sudo sh")).toBeNull();
   expect(screen.queryByLabelText("SSH user")).toBeNull();
-  const button = screen.getByRole("button", { name: "Add partition" }) as HTMLButtonElement;
-  for (const [label, text] of [["Name", "cluster"], ["Login node", "login"], ["Port", "2222"], ["Partition", "batch"]] as const) await userEvent.type(screen.getByLabelText(label), text);
-  expect(button.disabled).toBe(true); // it must be said how much of it slaim may take
-  await userEvent.type(screen.getByLabelText("Max cores"), "64");
-  await userEvent.type(screen.getByLabelText("Work directory"), "/scratch/{{user}/slaim"); // a brace is typed as two
+  for (const [label, value] of [["Cluster name", "hpc"], ["Login node", "login"], ["Login port", "2222"], ["File transfer host", "files"]] as const) {
+    await userEvent.type(screen.getByLabelText(label), value);
+  }
+  await userEvent.type(screen.getByLabelText("Work directory"), "/scratch/{{user}/slaim");
   await userEvent.type(screen.getByLabelText(/^Jump host/), "gate:2222");
+  await userEvent.click(screen.getByText("Create cluster"));
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Add partition" });
+  expect(screen.queryByLabelText("Login node")).toBeNull();
+  await userEvent.type(screen.getByLabelText("Name"), "cluster");
+  await userEvent.type(screen.getByLabelText("Partition"), "batch");
+  expect(button.disabled).toBe(true);
+  await userEvent.type(screen.getByLabelText("Max cores"), "64");
   await userEvent.type(screen.getByLabelText(/^Setup line/), "module load slurm");
   await userEvent.click(button);
   expect(await screen.findByText("cluster added. It is ready once a user has connected an account that works there")).toBeTruthy();
-  expect(writes).toEqual([{ path: "POST /api/admin/machines", body: { name: "cluster", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", labels: [], capCores: 64, slurm: { partition: "batch", jumpHost: "gate:2222", setup: "module load slurm" } } }]);
+  await userEvent.click(screen.getByText("Transfer settings"));
+  await userEvent.type(screen.getByLabelText("Transfer port"), "2200");
+  await userEvent.click(screen.getByText("Save transfer settings"));
+  expect(writes).toEqual([
+    { path: "POST /api/admin/clusters", body: {
+      name: "hpc", host: "login", port: 2222, workDir: "/scratch/{user}/slaim", jumpHost: "gate:2222", transfer: cluster.transfer, transferLimit: 3,
+    } },
+    { path: "POST /api/admin/machines?registration=original", body: { name: "cluster", labels: [], capCores: 64, slurm: { cluster: "hpc", partition: "batch", setup: "module load slurm" } } },
+    { path: "PUT /api/admin/clusters/hpc/transfers?registration=original", body: { transfer: { host: "files", port: 2200 } } },
+  ]);
+});
+
+test("editing only a stream limit does not overwrite a concurrent change of transfer host", async () => {
+  let host = "first";
+  const current = () => ({
+    registration: "original", name: "hpc", host: "login", port: null, workDir: "slaim", jumpHost: null,
+    transfer: { host, port: null }, transferLimit: 3, partitions: ["batch"],
+  });
+  const path = "PUT /api/admin/clusters/hpc/transfers?registration=original";
+  const writes = serveMachines([], {
+    "GET /api/admin/clusters": () => json({ clusters: [current()], ungrouped: [] }),
+    [path]: () => json(current()),
+  });
+  const { queryClient } = renderApp(<Admin />, "/admin?tab=machines");
+  await userEvent.click(await screen.findByLabelText("Slurm clusters"));
+  await userEvent.click(await screen.findByText("Transfer settings"));
+  const limit = screen.getByLabelText("Concurrent transfers");
+  await userEvent.clear(limit);
+  await userEvent.type(limit, "8");
+  host = "second";
+  await queryClient.invalidateQueries();
+  expect(await screen.findByText(/Files second:22/)).toBeTruthy();
+  await userEvent.click(screen.getByText("Save transfer settings"));
+  expect(writes).toEqual([{ path, body: { transferLimit: 8 } }]);
+});
+
+test("only empty clusters can be removed and confirmation names the registration shown", async () => {
+  const empty = { registration: "original", name: "hpc", host: "login", port: null, workDir: "slaim", jumpHost: null, transfer: null, transferLimit: 3, partitions: [] };
+  const populated = { ...empty, registration: "other", name: "busy", partitions: ["batch"] };
+  let clusters = [empty, populated];
+  const path = "DELETE /api/admin/clusters/hpc?registration=original";
+  const writes = serveMachines([], {
+    "GET /api/admin/clusters": () => json({ clusters, ungrouped: [] }),
+    [path]: () => { clusters = [populated]; return json({ ok: true }); },
+  });
+  renderApp(<Admin />, "/admin?tab=machines");
+  await userEvent.click(await screen.findByLabelText("Slurm clusters"));
+  await userEvent.click(await screen.findByText("Remove cluster"));
+  const first = within(await screen.findByRole("dialog"));
+  expect(first.getByText("Remove cluster hpc?")).toBeTruthy();
+  expect(first.getByText(/Remote files and job history stay in place/)).toBeTruthy();
+  await userEvent.click(first.getByText("Go back"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writes).toEqual([]);
+  await userEvent.click(screen.getByText("Remove cluster"));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByText("Remove"));
+  await waitFor(() => expect(screen.queryByText("Remove cluster")).toBeNull());
+  expect(writes).toEqual([{ path, body: undefined }]);
 });
 
 test("all machines are listed with what they have and how much of it slaim may use, which can be changed there", async () => {

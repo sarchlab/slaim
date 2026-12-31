@@ -5,33 +5,102 @@ accounts are personal. Slaim uses such a cluster as follows: one **partition**
 counts as one machine, and each user's tasks run there under that user's own
 account. The tasks' files are in the home of that account, or
 [where the admin says](#the-work-directory). Either must be on storage that the login
-node and the compute nodes share. The nodes need no access to the head: Slaim talks to
-the login node only.
+node, compute nodes and any transfer host share. Compute nodes need no
+connection to the head.
 
 Slaim's support for Slurm is new, and [some things](#what-is-not-supported) are not
 supported yet.
 
+## Configure a cluster
+
+In **Admin > Machines > Slurm clusters**, create a cluster. Use **New cluster**
+if there are already entries. Choose a unique name, the login node and its SSH
+port (default 22), a [work directory](#the-work-directory) and, if needed, a
+[jump host](#through-a-jump-host). The cluster name identifies the group of
+partitions sharing these settings and the users' account associations. Two
+clusters can use the same login address with separate accounts and storage.
+
+Slaim submits, checks and cancels jobs on the login node. For input staging,
+file listings, downloads, Task Source results and archives, it uses the **file
+transfer host** and its SSH port (default 22). Leave that host empty to use the
+login node and its configured port. **Concurrent transfers** limits file
+streams across all users and partitions of the cluster, with a default of
+three. Uploads, downloads and archives consume slots. Each SSH connection
+also has a maximum of three streams. Short operations such as checking for
+cached inputs or listing files use separate control sessions on the transfer
+host. If a download makes no progress for the SSH timeout, Slaim closes it to
+free the slot.
+
+When an account is checked, Slaim writes a test file on the login node,
+reads it and writes a reply on the transfer host, and checks that reply on
+the login node. The transfer host must accept the same user's SSH key and
+run shell commands with standard file tools including `tar`, `gzip` and
+either `sha256sum` or `shasum`. It does not need Slurm. If the check fails,
+look at the user's Account page or the list of accounts on the partition.
+A configured transfer host is never bypassed. Slaim records the file check
+separately from Slurm's decision to accept jobs. After a successful check,
+you can still download completed results through the transfer host during a
+login node outage or when Slurm rejects new jobs. A different account or
+transfer host needs a new check. A failed file check blocks that route until
+a check succeeds again.
+
+Use **Transfer settings** to change the limit at any time. Raising it lets
+queued streams begin immediately. Lowering it lets active streams finish and
+holds new streams until the count falls below the new limit. To change the
+host or port, wait until the cluster has no starting or running tasks, jobs
+waiting in Slurm or outstanding cancellations. Slaim checks the accounts
+again when the endpoint changes. For a different login node, jump host or
+work directory, create a separate cluster.
+
+### Remove an empty cluster
+
+If you mistype the login address or want to retire a cluster, select **Remove
+cluster** and confirm. This action is available only when no partitions
+remain. It removes the cluster settings and all users' account connections
+for this cluster. Job history, SSH keys and remote files remain in place.
+Creating another cluster with the same name gives it a new registration.
+Users must reconnect their accounts.
+
+API clients can send `DELETE /api/admin/clusters/:name?registration=<id>`
+with the `registration` from `GET /api/admin/clusters`. The server rejects
+an outdated registration or a cluster with partitions with HTTP 409. The
+same optional guard applies to transfer settings and partition creation.
+
+### Upgrading an existing installation
+
+The schema 17 migration keeps machine IDs, account associations, task history
+and attempt directories. Partitions at a common login address with matching
+work directories and jump hosts form one cluster named after the old
+`host:port` account key. It initially transfers through that login node. Use
+**Transfer settings** to add a dedicated endpoint.
+
+If those settings conflict, the admin page lists the ungrouped registrations
+for review. They keep their original routes and paths. Compare the listed
+directories and jump hosts with the site configuration before creating the
+appropriate clusters. Let active work finish and retain any needed results
+before replacing a registration. Removing a machine disconnects its files
+from the head.
+
 ## Add a partition
 
-An admin adds a partition in Admin > Machines ("Partition of a Slurm cluster"):
+Select **New partition** on the cluster. Repeat for each environment. For
+example, `cpu-batch` and `gpu-tools-batch` can both select the Slurm partition
+`batch` with different module setup lines. They keep separate queues,
+resource limits, labels and Slurm wall times.
 
 | Field | Meaning |
 | --- | --- |
 | Name, labels | As of any machine. |
-| Login node, port | Where the head logs in, and how it knows the cluster: partitions at the same address share the users' accounts. |
-| Jump host | `[user@]host[:port]` of a machine through which the head gets to the login node; only if it cannot reach that directly. See [Through a jump host](#through-a-jump-host). |
 | Partition | Its name in Slurm. All of its nodes must have the same architecture: Slaim goes by that of one of them. |
 | Max cores | A whole number: how many cores Slaim may have in Slurm at a time, for all users together, those of tasks that still wait there included. If Slaim cannot get into a user's account to cancel their tasks, more can be in use for that time: cancelled tasks do not count, so that nobody else has to wait for that account. The limit is of this machine of Slaim's: the same partition can be added again under another name, e.g. with other arguments for `sbatch`, and then each has its own. |
 | Max memory | The same for memory; may be left empty. |
-| Work directory | Relative to the home of each account, or an absolute path with `{user}` in it, e.g. `/scratch/{user}/slaim`: Slaim puts each account's username there, so that nobody has to set anything up. |
 | Setup line | A line of shell that makes Slurm's commands available to a shell that does not log in, e.g. `. /etc/profile; module load slurm`. It must end with status 0: if not, Slaim does nothing there, as Slurm's commands may be those of another cluster then. |
 | Further arguments for `sbatch` | E.g. `--qos=low --nice=100`. They come after Slaim's own, so they win over them. If they change what Slaim sets itself (time, memory or cores), say so in the machine's note: the policy agent and the website go by the partition's own limits, and by what is booked. `--clusters` must not be among them: Slaim looks for its jobs only in the cluster that the login node belongs to or that the setup line chooses, and would take them for lost. |
 
 All users of Slaim can read these settings: they must hold no secrets, the setup
 line and the arguments for `sbatch` in particular. Max cores and max memory can be
 changed at any time, on the partition's page or in Admin > Machines; to change the
-others, remove the partition and add it again. Several partitions of a cluster are added
-one by one.
+other partition settings, remove the partition and add it again.
 
 ## The work directory
 
@@ -69,7 +138,7 @@ A user without an account that works on a partition gets no tasks there. If an a
 stops working, its user's pending tasks go back to the global queue. While tasks
 of a user run on a cluster, the account there can neither be changed nor removed.
 
-The first connection to a login node trusts the host key that it shows, and
+The first connection to a login node or transfer host trusts the host key that it shows, and
 later ones only that key. For these logins Slaim uses the user's key and
 nothing else: neither the head's key nor an agent, and also not the head
 account's `~/.ssh/config` nor the extra arguments for `ssh` under Admin > SSH
@@ -82,11 +151,11 @@ The head goes through a jump host with a login of its own, one for all users.
 It logs in there as on any other machine: with its key, its `~/.ssh/config` and
 the extra arguments, and as the user of the SSH defaults if none is given. An
 admin puts `id_ed25519.pub` from the data directory into that account, which must
-be allowed to forward connections. The users' keys are for the login node behind
-it, and neither host is offered the key that is for the other. If there is no way
+be allowed to forward connections. The users' keys are for the login node and file transfer host behind
+it. The jump host receives only the head's key. If there is no way
 through, the Account page says that the account is not at fault. A jump host that
-wants to see each user's own account does not work. All partitions at one address
-must be reached in the same way.
+wants to see each user's own account does not work. All partitions in the cluster
+use the same jump host.
 
 ## What is different from other machines
 

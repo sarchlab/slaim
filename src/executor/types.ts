@@ -17,6 +17,23 @@ export interface Target extends Login {
   jumpHost?: Login | null;
   /** Tasks run there as jobs of Slurm, and the machine reached is only the cluster's login node. */
   slurm?: SlurmTarget;
+  /** Effective file endpoint, shared storage identity and total transfer limit of a configured cluster. */
+  transfer?: { cluster: string; registration?: string; owner: string; host: string; port: number | null; limit: number };
+}
+
+/** File operations use the same SSH account, key, jump host and directory as job management. */
+export function transferTarget(target: Target): Target {
+  const t = target.transfer;
+  return t ? { ...target, host: t.host, port: t.port } : target;
+}
+
+/** Only transfers within one authorized storage context may share work. Partition and module setup are immaterial. */
+export function transferScope(target: Target): string {
+  const { transfer, user, workDir, keyPath, jumpHost, slurm } = target;
+  return JSON.stringify([
+    transfer?.cluster, transfer?.registration, transfer?.owner, addressKey(transferTarget(target)), user, keyPath,
+    jumpHost && [addressKey(jumpHost), jumpHost.user], workDir, slurm?.ownDir,
+  ]);
 }
 
 /** How jobs are given to one partition of a Slurm cluster. */
@@ -141,6 +158,9 @@ export const isRefused = ({ user, host }: Pick<Login, "user" | "host">, said: st
 /** A partition cannot be used, whoever asks. Without what ssh says: everybody may read it. */
 export class PartitionError extends Error {}
 
+/** No reply from the login node during verification gives no evidence about a previously verified file route. */
+export class LoginUnavailable extends Error {}
+
 export interface OutputFile {
   path: string;
   size: number;
@@ -151,6 +171,8 @@ export interface OutputFile {
  * cannot be reached.
  */
 export interface Executor {
+  /** Resize a live cluster's stream budget, or remove the registration with null. */
+  setTransferLimit(cluster: string, limit: number | null, registration?: string): void;
   /**
    * With `hostKey` (`ssh-ed25519 AAAA…`), over a connection of its own and
    * only if the machine shows this host key; it is not remembered.
@@ -158,6 +180,8 @@ export interface Executor {
   probe(target: Target, hostKey?: string): Promise<ProbeResult>;
   /** Rejects, with the reason, if Slurm would not take a task for the partition from this account. Submits nothing. */
   checkAccess(target: Target): Promise<void>;
+  /** Checks shared storage independently of Slurm. Throws LoginUnavailable if the login node did not answer. */
+  checkTransfer(target: Target): Promise<void>;
   /**
    * From now on this host key is the only one accepted at the address,
    * whatever was known before. An address for which this was never called is

@@ -62,9 +62,18 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   for (const login of config.auth.admins) store.upsertUser(login, true);
   const settings = new Settings(store);
   const { executor } = deps;
+  for (const c of store.clusters()) executor.setTransferLimit(c.name, c.transferLimit, c.registration);
 
   const userKeys = new UserKeys(deps.dataDir);
   const target: ApiContext["target"] = (machine, user) => targetFor(store, userKeys, machine, user);
+  // A failed transfer check must not turn an unrelated directory into a source
+  // of downloads or results. Control operations still need access to running jobs.
+  const fileTarget: ApiContext["target"] = (machine, user) => {
+    if (machine.cluster && store.getCluster(machine.cluster)?.transfer && !store.transferVerified(user, machine.cluster)) {
+      throw new Error("File transfer is not verified for this account. Check the cluster on the Account page.");
+    }
+    return target(machine, user);
+  };
   const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
   const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
@@ -105,7 +114,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
   const monitor = new Monitor(store, executor, dispatcher, taskPolls, partitions, (e) => policy.emit(e), monitorOptions);
   const sources = new Sources({
-    dataDir: deps.dataDir, store, executor, target, policy,
+    dataDir: deps.dataDir, store, executor, target: fileTarget, policy,
     publicUrl: config.publicUrl,
     anywhere: config.auth.devMode,
     killsWaiting: () => void monitor.requestTick().catch((e) => console.error("monitor tick failed:", e)),
@@ -130,7 +139,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     chatgpt,
     auth,
     executor,
-    target,
+    target: fileTarget,
     userKeys,
     dispatcher,
     partitions,

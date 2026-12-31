@@ -34,19 +34,25 @@ function outcome(view: SlurmView, address: string): string {
 }
 
 /** The fields and buttons with which a user connects, checks, changes and removes their account on a cluster. */
-function AccountForm({ cluster: { address, username, account, partitions } }: { cluster: Cluster }) {
-  const saved = { of: JSON.stringify([username, account]), username: username ?? "", account: account ?? "" };
+function AccountForm({ cluster: { address, registration, username, account, partitions } }: { cluster: Cluster }) {
+  const saved = { of: JSON.stringify([registration, username, account]), username: username ?? "", account: account ?? "" };
   const [form, setForm] = useState(saved);
   // Once another account is saved, here or elsewhere, what was entered for the last one must not be saved over it.
   if (form.of !== saved.of) setForm(saved);
   const path = `${SLURM}/${encodeURIComponent(address)}`;
+  const query = (force = false) => {
+    const params = new URLSearchParams();
+    if (registration) params.set("registration", registration);
+    if (force) params.set("force", "true");
+    return params.size ? `?${params}` : "";
+  };
   // The last is for an admin, who has all users' accounts below their own on a partition's page.
   const invalidates = [SLURM, ...MACHINE_CHANGED, "/api/admin/machines"];
   const said = (view: SlurmView) => outcome(view, address);
-  const save = useAction({ run: () => api<SlurmView>("PUT", path, { username: form.username.trim(), account: form.account.trim() || null }), success: said, invalidates });
-  const check = useAction({ run: () => api<SlurmView>("POST", `${path}/check`), success: said, invalidates });
+  const save = useAction({ run: () => api<SlurmView>("PUT", path + query(), { username: form.username.trim(), account: form.account.trim() || null }), success: said, invalidates });
+  const check = useAction({ run: () => api<SlurmView>("POST", `${path}/check${query()}`), success: said, invalidates });
   const remove = useAction({
-    run: ({ force }: { force: boolean }) => api<SlurmView>("DELETE", `${path}${force ? "?force=true" : ""}`),
+    run: ({ force }: { force: boolean }) => api<SlurmView>("DELETE", path + query(force)),
     success: `Your account at ${address} is no longer used`,
     invalidates,
     onError: (error, { force }) => !force && offerForce(error, { title: "Remove it all the same?", onlyIf: "the cluster is gone for good", onConfirm: () => remove.mutate({ force: true }) }),
@@ -84,6 +90,7 @@ function AccountForm({ cluster: { address, username, account, partitions } }: { 
 const ClusterAccount = ({ cluster }: { cluster: Cluster }) => (
   <Stack gap="xs">
     <Text size="sm" fw={600}>{cluster.address}</Text>
+    {cluster.login && <Text size="sm">Login {cluster.login}{cluster.transfer && ` · Files ${cluster.transfer}`}</Text>}
     <AccountForm cluster={cluster} />
     {cluster.partitions.map((p) => (
       <Text key={p.machine} size="sm" component="div">
@@ -96,7 +103,7 @@ const ClusterAccount = ({ cluster }: { cluster: Cluster }) => (
 /** The key that a user puts there, once they have one. */
 const YourKey = ({ publicKey }: { publicKey: string }) => (
   <div>
-    <Text size="sm" mb={4}>Your key, the same for every cluster. Add this line to <code>~/.ssh/authorized_keys</code> in your account there, or where the cluster's site asks for SSH keys; then check again.</Text>
+    <Text size="sm" mb={4}>Your key, the same for every cluster. Add this line to <code>~/.ssh/authorized_keys</code> for both login and file transfers, or where the cluster's site asks for SSH keys; then check again.</Text>
     <CopyBlock value={publicKey} label="Copy key" />
   </div>
 );

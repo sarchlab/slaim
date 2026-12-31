@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, type Store } from "./db.ts";
-import { PartitionError, addressKey, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
+import { accountKey, ownerOf, userKey, type Machine, type SlurmAccess, type SlurmAccount, type Store } from "./db.ts";
+import { LoginUnavailable, PartitionError, isRefused, type Executor, type ProbeResult, type Target } from "./executor/types.ts";
 import type { MonitorOptions } from "./monitor.ts";
 import type { PolicyEvent } from "./policy/events.ts";
 import { DIRECTORY_NOT_SEEN, dirOf, type TaskPolls } from "./taskpolls.ts";
@@ -157,11 +157,24 @@ export class Partitions {
   private async check(user: string, partitions: Machine[], stillDue = (_: Machine) => true): Promise<void> {
     let refused: string | null = null;
     const before = new Map(partitions.map((m) => [m.id, this.access(m, user)]));
+    // All partitions here use one account and storage route. Verify it once,
+    // before asking Slurm, so even a rejected allocation can retrieve old files.
+    const first = partitions[0];
+    if (!first) return;
+    const account = this.store.getSlurmAccount(user, accountKey(first));
+    if (!account) return;
+    const route = first.cluster ? this.store.beginTransferCheck(user, first.cluster) : null;
+    if (route) {
+      const failure = await this.executor.checkTransfer(this.target(first, user)).then(() => null, (e: Error) => e);
+      if (!route.current()) return;
+      refused = failure?.message ?? null;
+      if (!(failure instanceof LoginUnavailable)) route.record(refused);
+    }
     for (const m of partitions) {
-      const account = this.store.getSlurmAccount(user, addressKey(m));
-      if (!account) return;
-      const error: string | null = refused ?? (await this.executor.checkAccess(this.target(m, user)).then(() => null, (e) => (e as Error).message));
+      const target = this.target(m, user);
+      const error: string | null = refused ?? (await this.executor.checkAccess(target).then(() => null, (e) => (e as Error).message));
       // If the user has changed the account meanwhile, that has a check of its own.
+      if (route && !route.current()) return;
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
       if (keyIsRefused(m, account, error)) refused = error;
       if (!this.store.isRegistered(m) || !stillDue(m)) continue;
@@ -185,8 +198,9 @@ export class Partitions {
 
   /** A user has connected an account or asks how it is: checks it on all partitions of the cluster, and probes those that nobody could before. */
   async checkAccount(user: string, address: string): Promise<void> {
-    await this.check(user, this.store.partitionsAt(address));
-    await Promise.all(this.store.partitionsAt(address).filter((m) => m.status !== "ready").map((m) => this.probe(m)));
+    const partitions = this.store.partitionsAt(address);
+    await this.check(user, partitions);
+    await Promise.all(partitions.filter((m) => m.status !== "ready" && this.store.isRegistered(m)).map((m) => this.probe(m)));
   }
 
   /** A partition was added: checks the accounts that users have there already. */

@@ -40,9 +40,12 @@ export interface InSlurm {
 export interface SlurmView {
   /** What the user adds to ~/.ssh/authorized_keys in these accounts; null until they connect the first. */
   publicKey: string | null;
-  /** By the address of the login node. */
+  /** By cluster name, formerly the address of the login node. */
   clusters: {
     address: string;
+    registration?: string;
+    login?: string;
+    transfer?: string | null;
     /** Null if no account is connected. */
     username: string | null;
     /** The Slurm account that their jobs are charged to; null: as the cluster has it. */

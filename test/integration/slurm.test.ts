@@ -114,7 +114,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     await docker("build", "-q", "-t", IMAGE, join(import.meta.dirname, "slurm"));
     await docker("network", "create", network);
     for (const host of ["head", "apart"]) {
-      containers.set(host, await docker("run", "-d", "--rm", "--network", network, "--hostname", host, "--network-alias", host, "-p", "127.0.0.1::22", IMAGE));
+      containers.set(host, await docker("run", "-d", "--rm", "--network", network, "--hostname", host, "--network-alias", host, ...(host === "head" ? ["--network-alias", "transfer"] : []), "-p", "127.0.0.1::22", IMAGE));
     }
     [address, gate] = await Promise.all(["head", "apart"].map(async (host) => (await docker("port", containers.get(host)!, "22")).split("\n")[0]!)) as [string, string];
     await vi.waitFor(async () => expect(await onHead("sinfo --noheader --format=%T | sort -u")).toBe("idle"), { timeout: 60_000, interval: 500 });
@@ -123,7 +123,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const executor = new SshExecutor({ keyPath, hostKeysDir: join(dataDir, "host_keys"), slurmGraceSeconds: 2 });
     // As the first connection would find it, which would leave it in the known hosts of whoever runs the tests.
     const hostKey = (await onHead("cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub")).trim(); // of the image, so of both
-    for (const at of [address, gate, "head:22"]) executor.trustHostKey(place(at), hostKey);
+    for (const at of [address, gate, "head:22", "transfer:22"]) executor.trustHostKey(place(at), hostKey);
     slaim = createSlaim(parseConfig({ auth: { admins: ["admin"], devMode: true } }), { dataDir, executor, headPublicKey: publicKey });
     slaim.settings.update("monitor", { pollIntervalSeconds: 0.5, slurmPollSeconds: 1, unreachableAfterPolls: 2, reprobeMinutes: 0.05 }, "admin");
     for (const user of ["alice", "bob"]) slaim.store.upsertUser(user, false);
@@ -430,5 +430,23 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
     const taskId = await start("alice", "behind", 'echo "$(whoami) at $(hostname)"');
     expect(await waitFor(taskId, finished)).toMatchObject({ state: "succeeded", machine: "behind" });
     expect(await stdout(taskId)).toBe("alice at head\n");
+  });
+
+  it("runs on a named cluster and returns a staged file through its second SSH address", async () => {
+    // The two addresses lead through the jump host to the same filesystem.
+    const cluster = { name: "shared", host: "head", jumpHost: `gate@${gate}`, transfer: { host: "transfer" }, transferLimit: 1 };
+    expect((await api("admin", "POST", "/api/admin/clusters", cluster)).status).toBe(201);
+    const machine = { name: "shared-batch", capCores: 4, slurm: { cluster: "shared", partition: "batch" } };
+    expect((await api("admin", "POST", "/api/admin/machines", machine)).status).toBe(201);
+    await connect("alice", "alice", "shared");
+    expect(await access("alice", machine.name)).toMatchObject({ works: true, error: null });
+    const { body: job } = await api("alice", "POST", "/api/jobs", {
+      hold: true, resources: { cores: 1, memoryMb: 100 }, tasks: [{ command: "cat in > out", inputs: { in: "content" } }],
+    });
+    expect((await api("alice", "PUT", `/api/jobs/${job.id}/inputs/content`, "shared storage")).status).toBe(201);
+    await api("alice", "POST", `/api/jobs/${job.id}/start`);
+    const id = enqueue(job.id, machine.name);
+    expect(await waitFor(id, finished)).toMatchObject({ state: "succeeded", machine: machine.name });
+    expect(await api("alice", "GET", `/api/tasks/${id}/files/out`)).toMatchObject({ status: 200, body: "shared storage" });
   });
 });

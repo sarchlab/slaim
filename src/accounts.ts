@@ -1,5 +1,5 @@
-import type { Job, Machine, Store, Task } from "./db.ts";
-import { addressKey, type Target } from "./executor/types.ts";
+import { accountKey, userKey, type Job, type Machine, type Store, type Task } from "./db.ts";
+import type { Target } from "./executor/types.ts";
 import type { UserKeys } from "./keys.ts";
 
 /** How slaim reaches a machine on which it runs the tasks itself: as its one account there, whoever they belong to. */
@@ -17,13 +17,19 @@ export const targetOf = ({ host, port, sshUser, workDir }: Pick<Machine, "host" 
  */
 export function targetFor(store: Store, keys: UserKeys, machine: Machine, user: string): Target {
   if (!machine.slurm) return targetOf(machine);
-  const own = store.getSlurmAccount(user, addressKey(machine));
-  if (!own) throw new Error(`${user} has connected no account at ${addressKey(machine)}`);
+  const own = store.getSlurmAccount(user, accountKey(machine));
+  if (!own) throw new Error(`${user} has connected no account at ${accountKey(machine)}`);
   const { host, port, workDir, slurm: { size, jumpHost, ...slurm } } = machine;
+  const cluster = machine.cluster && store.getCluster(machine.cluster);
+  if (machine.cluster && !cluster) throw new Error(`missing Slurm cluster ${machine.cluster}`);
   const named = (path: string) => path.replaceAll("{user}", own.username);
   const [ownDir] = /^.*?\{user\}[^/]*/.exec(workDir) ?? [];
   return {
     host, port, user: own.username, workDir: named(workDir), keyPath: keys.path(user), jumpHost,
+    ...(cluster && { transfer: {
+      cluster: cluster.name, registration: cluster.registration, owner: userKey(user), limit: cluster.transferLimit,
+      host: (cluster.transfer ?? cluster).host, port: (cluster.transfer ?? cluster).port,
+    } }),
     slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes, ...(ownDir && { ownDir: named(ownDir) }) },
   };
 }
@@ -33,7 +39,7 @@ export function filesOn(store: Store, task: Pick<Task, "machine" | "state">, job
   // A pending task's machine is the one in whose queue it waits.
   const machine = task.machine && task.state !== "pending" ? store.getMachine(task.machine) : undefined;
   if (!machine) return "the task has no files: it has not started, or its machine was removed";
-  if (machine.slurm && !store.getSlurmAccount(job.user, addressKey(machine))) {
+  if (machine.slurm && !store.getSlurmAccount(job.user, accountKey(machine))) {
     return "the task's files are in an account on the cluster that its owner has disconnected from Slaim";
   }
   return machine;
