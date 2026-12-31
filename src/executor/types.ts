@@ -17,6 +17,23 @@ export interface Target extends Login {
   jumpHost?: Login | null;
   /** Tasks run there as jobs of Slurm, and the machine reached is only the cluster's login node. */
   slurm?: SlurmTarget;
+  /** Effective file endpoint, shared storage identity and total transfer limit of a configured cluster. */
+  transfer?: { cluster: string; owner: string; host: string; port: number | null; limit: number };
+}
+
+/** File operations use the same SSH account, key, jump host and directory as job management. */
+export function transferTarget(target: Target): Target {
+  const t = target.transfer;
+  return t ? { ...target, host: t.host, port: t.port } : target;
+}
+
+/** Only transfers within one authorized storage context may share work. Partition and module setup are immaterial. */
+export function transferScope(target: Target): string {
+  const { transfer, user, workDir, keyPath, jumpHost, slurm } = target;
+  return JSON.stringify([
+    transfer?.cluster, transfer?.owner, addressKey(transferTarget(target)), user, keyPath,
+    jumpHost && [addressKey(jumpHost), jumpHost.user], workDir, slurm?.ownDir,
+  ]);
 }
 
 /** How jobs are given to one partition of a Slurm cluster. */
