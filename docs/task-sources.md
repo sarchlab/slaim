@@ -331,8 +331,8 @@ of the end. Slaim does not start a command again that failed.
 The files of one report have 4 MB at most, all together; as base64, a request can
 have nearly 6 MB. See whether your host takes that much, or name only small files.
 Of a run that failed you get the files as well, as far as it wrote them. If the
-machine with the files cannot be reached, Slaim waits up to an hour with the
-report.
+machine with the files cannot be reached, Slaim tries again for an hour from the
+first try before it reports without them.
 
 On Slurm clusters, the head reads results together across partitions that
 share an authorized account, storage and transfer endpoint. Each command
