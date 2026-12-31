@@ -1,6 +1,6 @@
 {
   "name": "slaim",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Slurm in the AI era: a lightweight SSH cluster job scheduler with an LLM policy agent",
   "license": "MIT",
   "private": true,
