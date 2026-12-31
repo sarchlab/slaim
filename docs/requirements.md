@@ -671,7 +671,7 @@ fetches it. The service implements four calls, which
   is refused, and the source is told why.
 - The report has the content of the **result files** that the run names, 4 MB at most:
   the service cannot get at them otherwise. If the machine that has them is away, the report
-  waits for up to an hour.
+  waits for up to an hour from the first try to read them, however long ago the run ended.
 - What has ended stays to be reported until the source has taken it, also over a
   restart of the head. A run that the source does not want any more is cancelled.
 - When a **lease is over** the source may give the work out again, but until it says so

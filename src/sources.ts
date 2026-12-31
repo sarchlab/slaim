@@ -43,6 +43,8 @@ const RENEW_MS = (LEASE_SECONDS * SECOND) / 3;
 const PAUSE: [number, number] = [MINUTE, 5 * MINUTE];
 /** The same after a run's end could not be told, which others need not wait for. */
 const RUN_PAUSE: [number, number] = [MINUTE, 15 * MINUTE];
+/** For so long after the first read that failed a machine may come back with a run's files, while the lease is renewed. Not after the run's end: many results may wait for their turn. */
+const AWAY_MS = HOUR;
 /** How long to wait before looking again whether slaim could use more work. */
 const ENOUGH_MS = 10 * SECOND;
 /** The most runs that one call asks for. */
@@ -159,6 +161,8 @@ export class Sources {
   private stopping = new AbortController();
   private pauses = new Pauses();
   private reporting = new Map<number, Reports>();
+  /** Until when to try again to read the files of runs, by their id in the database, whose last read failed. A restart of the head gives them the time anew. */
+  private giveUpAt = new Map<number, number>();
   /** What is being done now, by a key that says what: nothing is done twice at the same time. */
   private underWay = new Map<string, Promise<void>>();
   /** Runs that slaim was given and whose files it is still fetching, by source. They are not in the database: if the head stops, their leases end. */
@@ -568,6 +572,7 @@ export class Sources {
   private settle(run: SourceRun): void {
     const { store, policy } = this.ctx;
     store.settleSourceRun(run.id);
+    this.giveUpAt.delete(run.id);
     if (run.taskId !== null) cancelTask(store, (e) => policy.emit(e), run.taskId);
   }
 
@@ -576,12 +581,11 @@ export class Sources {
   /** Capture the attempt and its file access. A later look may see a different attempt or account. */
   private attempt(source: Source, run: SourceRun): Attempt {
     const { store, target } = this.ctx;
-    if (run.taskId === null) return { run, dir: "", machine: null, finishedAt: null, scope: "" };
+    if (run.taskId === null) return { run, dir: "", machine: null, scope: "" };
     const task = store.getTask(run.taskId)!;
     const job = { id: task.jobId, user: source.user };
     const dir = runDir(job, task);
-    const { machine, finishedAt } = task;
-    const attempt = { run, dir, machine, finishedAt, scope: "" };
+    const attempt = { run, dir, machine: task.machine, giveUpAt: this.giveUpAt.get(run.id), scope: "" };
     if (task.state === "cancelled" || !run.results.length) return attempt;
     const worker = filesOn(store, task, job);
     if (typeof worker === "string") return { ...attempt, target: worker };
@@ -634,6 +638,8 @@ export class Sources {
       const { run } = report.attempt;
       if (!wanted() || !store.isOpenSourceRun(run.id)) return;
       const pause = `${source.id}/run/${run.id}`;
+      if (!report.unread) this.giveUpAt.delete(run.id);
+      else if (!this.giveUpAt.has(run.id)) this.giveUpAt.set(run.id, Date.now() + AWAY_MS);
       try {
         if (!report.retry) {
           const end = this.endOf(source, report);
@@ -642,6 +648,7 @@ export class Sources {
           const { body } = await this.call(source, "report", end, [409, 410]);
           void body.dump();
           store.settleSourceRun(run.id);
+          this.giveUpAt.delete(run.id);
           this.pauses.end(pause);
           return;
         }

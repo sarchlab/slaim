@@ -38,7 +38,7 @@ describe("one remote result command", () => {
     writeFileSync(executor.dir("1-0/result"), "ok");
     const attempt: Attempt = {
       run: { id: 1, runId: "r", taskId: 1, refusal: null, results: ["result"], state: "succeeded" },
-      machine: "batch", finishedAt: Date.now() - 3_600_000, dir: "1-0", target, scope: "hpc",
+      machine: "batch", giveUpAt: Date.now(), dir: "1-0", target, scope: "hpc",
     };
     const held = await executor.streamOf({ ...target, user: "other" }, "cat /dev/zero");
     const reports: Report[] = [];

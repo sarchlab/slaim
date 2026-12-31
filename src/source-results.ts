@@ -7,8 +7,9 @@ import type { Executor, Target } from "./executor/types.ts";
 export interface Attempt {
   run: SourceRun;
   machine: string | null;
-  finishedAt: number | null;
   dir: string;
+  /** After a read that failed: until when to try again. */
+  giveUpAt?: number | undefined;
   target?: Target | string | null;
   scope: string;
 }
@@ -18,6 +19,8 @@ export class Report {
   files: Record<string, string> = Object.create(null);
   missing: Record<string, string> = Object.create(null);
   room = MAX_RESULT_BYTES;
+  /** Whether a file could not be read this time, and whether to try that again. */
+  unread = false;
   retry = false;
 
   constructor(attempt: Attempt) {
@@ -26,8 +29,8 @@ export class Report {
 
   add(name: string, content: ResultFile): void {
     if (content === "retry") {
-      // Give the machine an hour to come back, while the run's lease is renewed.
-      if (Date.now() - this.attempt.finishedAt! < 60 * 60_000) this.retry = true;
+      this.unread = true;
+      if (Date.now() < (this.attempt.giveUpAt ?? Infinity)) this.retry = true;
       else this.missing[name] = `the machine ${this.attempt.machine} could not be reached`;
     } else if (content === "missing") this.missing[name] = "there is no such file";
     else if (content === "large" || content.length > this.room) this.missing[name] = "too large: the files in a report have 4 MB at most, all together";

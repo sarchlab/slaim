@@ -588,12 +588,13 @@ describe("the files of a report", () => {
     expect(pool.runs()).toMatchObject([{ state: "succeeded", error: "result.json: the machine m1 could not be reached" }]);
   });
 
-  it("come once the machine is back", async () => {
+  it.each([0, 2 * HOUR])("come once the machine is back, though the run ended %d ms before", async (ms) => {
     const { pool, c } = await started();
     c.enqueue(1, "m1");
     await c.tick();
     c.executor.finish(dir("1-0"), 0, 100, { "result.json": "1" });
     await c.tick();
+    later(ms);
     c.executor.workers.get("m1")!.reachable = false;
     await look(c);
     c.executor.workers.get("m1")!.reachable = true;
@@ -701,6 +702,50 @@ describe("collecting reports across partitions", () => {
     await flush();
     expect(read.mock.calls.at(-1)![1]).toEqual([{ runDir: dir("2-0"), name: "result.json" }]);
     expect(pool.asked("report").map((r) => r.id).sort()).toEqual(["1", "2", "3"]);
+  });
+
+  it("waits an hour from the first read that failed, however long the results have waited", async () => {
+    const { pool, finish, flush, read } = await setup();
+    for (let i = 0; i < 100; i++) finish("a");
+    later(2 * HOUR);
+    for (let i = 0; i < 4; i++) read.mockRejectedValueOnce(new Error("connection lost"));
+    await flush();
+    later(50 * MINUTE);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(pool.asked("report")).toEqual([]);
+    later(5 * MINUTE);
+    await flush();
+    const reports = pool.asked("report");
+    expect(reports).toHaveLength(100);
+    for (const r of reports) expect(r).toMatchObject({ files: { "result.json": expect.any(String) }, missing: {} });
+  });
+
+  it("gives the hour anew after a read that succeeded, but no longer than that", async () => {
+    const { pool, finish, flush, read } = await setup();
+    finish("a");
+    read.mockRejectedValueOnce(new Error("connection lost"));
+    await flush();
+    later(MINUTE);
+    const answer = pool.instead!;
+    const failing: typeof answer = (call, res, body) => call === "report" ? (res.writeHead(500).end(), true) : answer(call, res, body);
+    pool.instead = failing;
+    await flush();
+    expect(pool.asked("report")).toMatchObject([{ missing: {} }]);
+    pool.instead = answer;
+    read.mockRejectedValue(new Error("connection lost"));
+    later(2 * HOUR);
+    await flush();
+    expect(pool.asked("report")).toHaveLength(1);
+    // Nor does it begin once more if the source fails at the report without them.
+    const without = { files: {}, missing: { "result.json": "the machine a could not be reached" } };
+    pool.instead = failing;
+    later(HOUR);
+    await flush();
+    pool.instead = answer;
+    later(15 * MINUTE);
+    await flush();
+    expect(pool.asked("report").slice(1)).toMatchObject([without, without]);
   });
 
   it("keeps renewing while a batch hangs, lets a later healthy endpoint pass and drops revoked or reassigned results", async () => {
