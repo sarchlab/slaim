@@ -56,6 +56,20 @@ it("uses a single account for two environments called batch, but not for another
   expect((await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transfer: null })).status).toBe(409);
 });
 
+it("tries a refused key on the transfer host only once across the cluster", async () => {
+  const c = testCluster();
+  c.executor.addCluster("login", { batch: {} });
+  await c.api("admin", "POST", clusters, definition);
+  for (const name of ["a", "b"]) {
+    await c.api("admin", "POST", "/api/admin/machines", { name, capCores: 2, slurm: { cluster: "hpc", partition: "batch" } });
+  }
+  const checks = vi.spyOn(c.executor, "checkAccess").mockRejectedValue(new Error("ada@data: Permission denied (publickey)."));
+  await c.api("alice", "PUT", "/api/slurm/hpc", { username: "ada" });
+  expect(checks).toHaveBeenCalledTimes(1);
+  await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transferLimit: 1 });
+  expect(checks).toHaveBeenCalledTimes(2);
+});
+
 it("inherits a migrated transfer route for legacy additions and closes access on a failed route change", async () => {
   const c = testCluster();
   const login = c.executor.addCluster("login", { batch: {} });
@@ -130,6 +144,7 @@ it("rejects a different home and never retries an inaccessible transfer on the l
   e.transferHome = tempDir();
   mkdirSync(join(e.transferHome, "slaim", "users"), { recursive: true });
   await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory.*cannot see files/);
+  expect(e.commands.filter((at) => at === "data:2022")).toHaveLength(1);
   expect(readdirSync(e.dir("users"))).toEqual([]);
   e.transferHome = join(tempDir(), "inaccessible");
   await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory/);

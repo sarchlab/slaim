@@ -1266,7 +1266,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       store.changeTransfers(after);
       store.addAudit(c.get("user").login, `clusters.${before.name}.transfers`, JSON.stringify(before), JSON.stringify(after));
     });
-    await Promise.all(machines.map((m) => ctx.partitions.checkAll(m)));
+    // Check one user's partitions together so that a refused key is only tried once.
+    const accounts = machines.length ? store.slurmAccess(machines[0]!) : [];
+    await Promise.all(accounts.map((a) => ctx.partitions.checkAccount(a.user, before.name)));
     machinesChanged();
     return c.json(after);
   });

@@ -18,18 +18,22 @@ umask 077`;
   return {
     write: `${begin}
 mkdir -m 700 users/${marker}
-echo ${token} > users/${marker}/request`,
+trap 'rm -f users/${marker}/request; rmdir users/${marker}' EXIT
+echo ${token} > users/${marker}/request
+trap - EXIT`,
     respond: `${begin}
-for tool in cat mkdir chmod mv rm wc tr find head tar gzip; do
+for tool in cat mkdir chmod mv rm rmdir touch wc tr find head tar gzip; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
 done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo 'missing sha256sum or shasum' >&2; exit 1; }
 [ -O users/${marker} ] && [ "$(cat users/${marker}/request)" = ${token} ] || { echo 'cannot see files from the login node' >&2; exit 1; }
 tar -czf /dev/null --exclude ./.slaim users/${marker}/request
 mkdir -m 700 cache/${marker}
+trap 'rm -f cache/${marker}/part cache/${marker}/reply; rmdir cache/${marker}' EXIT
 cat users/${marker}/request > cache/${marker}/part
 chmod 700 cache/${marker}/part
-mv cache/${marker}/part cache/${marker}/reply`,
+mv cache/${marker}/part cache/${marker}/reply
+trap - EXIT`,
     verify: `${begin}
 [ -O cache/${marker} ] && [ "$(cat cache/${marker}/reply)" = ${token} ] || { echo 'login node cannot see the uploaded file' >&2; exit 1; }`,
     clearRequest: `${begin}
