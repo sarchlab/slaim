@@ -85,6 +85,8 @@ try {
   store.upsertUser("alice", false);
   const shared = { host: "login", port: null, workDir: "slaim" };
   store.addCluster({ ...shared, name: "hpc", jumpHost: null, transfer: { host: "data", port: null }, transferLimit: 3 });
+  // Match head startup. The individual-read baseline predates live stream budgets.
+  for (const c of store.clusters()) executor.setTransferLimit?.(c.name, c.transferLimit, c.registration);
   store.saveSlurmAccount({ user: "alice", address: "hpc", username: "ada", account: null });
   for (const name of ["a", "b"]) {
     store.addMachine({
