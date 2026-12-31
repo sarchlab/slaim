@@ -24,9 +24,12 @@ Slaim submits, checks and cancels jobs on the login node. For input staging,
 file listings, downloads, Task Source results and archives, it uses the **file
 transfer host** and its SSH port (default 22). Leave that host empty to use the
 login node and its configured port. **Concurrent transfers** limits file
-operations across all users and partitions of the cluster, with a default of
-three. Slurm control commands have separate slots. If a download makes no
-progress for the SSH timeout, Slaim closes it to free the slot.
+streams across all users and partitions of the cluster, with a default of
+three. Uploads, downloads and archives consume slots. Each SSH connection
+also has a maximum of three streams. Short operations such as checking for
+cached inputs or listing files use separate control sessions on the transfer
+host. If a download makes no progress for the SSH timeout, Slaim closes it to
+free the slot.
 
 Partitions share an input upload only within the same cluster, working
 directory, user account, credentials and transfer route. The head combines
@@ -55,10 +58,27 @@ login node outage or when Slurm rejects new jobs. A different account or
 transfer host needs a new check. A failed file check blocks that route until
 a check succeeds again.
 
-Use **Transfer settings** to change the host, port or limit when the cluster
-has no starting or running tasks, jobs waiting in Slurm or outstanding
-cancellations. Slaim checks the accounts again. For a different login node,
-jump host or work directory, create a separate cluster.
+Use **Transfer settings** to change the limit at any time. Raising it lets
+queued streams begin immediately. Lowering it lets active streams finish and
+holds new streams until the count falls below the new limit. To change the
+host or port, wait until the cluster has no starting or running tasks, jobs
+waiting in Slurm or outstanding cancellations. Slaim checks the accounts
+again when the endpoint changes. For a different login node, jump host or
+work directory, create a separate cluster.
+
+### Remove an empty cluster
+
+If you mistype the login address or want to retire a cluster, select **Remove
+cluster** and confirm. This action is available only when no partitions
+remain. It removes the cluster settings and all users' account connections
+for this cluster. Job history, SSH keys and remote files remain in place.
+Creating another cluster with the same name gives it a new registration.
+Users must reconnect their accounts.
+
+API clients can send `DELETE /api/admin/clusters/:name?registration=<id>`
+with the `registration` from `GET /api/admin/clusters`. The server rejects
+an outdated registration or a cluster with partitions with HTTP 409. The
+same optional guard applies to transfer settings and partition creation.
 
 ### Upgrading an existing installation
 

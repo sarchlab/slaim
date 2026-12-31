@@ -656,6 +656,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   // ---- users' own accounts on Slurm clusters: each user sees and changes theirs only
 
+  // The UI sends the registration that was displayed, including when an
+  // older confirmation dialog is still open after the name was reused.
+  const requireRegistration = (c: Context, actual: string | undefined) => {
+    const expected = c.req.query("registration");
+    if (expected !== undefined && expected !== actual) throw new HTTPException(409, { message: "this Slurm cluster was replaced" });
+  };
   const slurmView = (login: string): SlurmView => {
     const accounts = new Map(store.slurmAccounts(login).map((a) => [a.address, a]));
     // Also those with an account at which no partition is left, so that it can be removed.
@@ -670,6 +676,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
         });
         const cluster = store.getCluster(address);
         const endpoints = cluster && {
+          registration: cluster.registration,
           login: addressKey(cluster),
           transfer: cluster.transfer && addressKey(cluster.transfer),
         };
@@ -701,7 +708,9 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     }
   };
   const ownAccount = (c: Context<Env>) => {
-    const account = store.getSlurmAccount(c.get("user").login, c.req.param("address") ?? "");
+    const address = c.req.param("address") ?? "";
+    requireRegistration(c, store.getCluster(address)?.registration);
+    const account = store.getSlurmAccount(c.get("user").login, address);
     if (!account) throw new HTTPException(404, { message: "you have connected no account at this address" });
     return account;
   };
@@ -715,7 +724,10 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   app.put("/api/slurm/:address", async (c) => {
     const { login } = c.get("user");
     const address = c.req.param("address");
+    const registration = store.getCluster(address)?.registration;
+    requireRegistration(c, registration);
     const wanted = parse(slurmAccountSchema, await json(c));
+    if (store.getCluster(address)?.registration !== registration) throw new HTTPException(409, { message: "this Slurm cluster was replaced" });
     if (store.partitionsAt(address).length === 0) throw new HTTPException(404, { message: "no Slurm partition is registered at this address" });
     ctx.userKeys.ensure(login);
     const before = store.getSlurmAccount(login, address);
@@ -1244,19 +1256,38 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (store.getCluster(input.name)) throw new HTTPException(409, { message: "a cluster with this name already exists" });
     const defaults = settings.get("ssh");
     const cluster = { ...input, workDir: workDir ?? defaults.workDir, jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null };
-    store.transaction(() => {
-      store.addCluster(cluster);
-      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, "(not registered)", JSON.stringify(cluster));
+    const saved = store.transaction(() => {
+      const created = store.addCluster(cluster);
+      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, "(not registered)", JSON.stringify(created));
+      return created;
     });
-    return c.json(cluster, 201);
+    executor.setTransferLimit(saved.name, saved.transferLimit, saved.registration);
+    return c.json(saved, 201);
+  });
+  app.delete("/api/admin/clusters/:name", (c) => {
+    const cluster = store.getCluster(c.req.param("name"));
+    if (!cluster) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    requireRegistration(c, cluster.registration);
+    store.transaction(() => {
+      if (!store.deleteCluster(cluster)) throw new HTTPException(409, { message: "remove all partitions before removing this cluster" });
+      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, JSON.stringify(cluster), "(removed)");
+    });
+    executor.setTransferLimit(cluster.name, null, cluster.registration);
+    return c.json({ ok: true });
   });
   app.put("/api/admin/clusters/:name/transfers", async (c) => {
+    const initial = store.getCluster(c.req.param("name"));
+    if (!initial) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    requireRegistration(c, initial.registration);
     const settings = parse(transfersSchema.partial(), await json(c));
-    const before = store.getCluster(c.req.param("name"));
-    if (!before) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    const before = store.getCluster(initial.name);
+    if (!before || before.registration !== initial.registration) {
+      throw new HTTPException(409, { message: "this Slurm cluster was replaced" });
+    }
     const after = { ...before, ...settings };
     if (isDeepStrictEqual(before, after)) return c.json(before);
-    const machines = store.partitionsAt(before.name).filter((m) => m.cluster === before.name);
+    const routeChanged = !isDeepStrictEqual(before.transfer, after.transfer);
+    const machines = routeChanged ? store.partitionsAt(before.name).filter((m) => m.cluster === before.name) : [];
     for (const m of machines) {
       if (store.runningTasks(m.name).length || dispatcher.startingOn(m.name) || store.pendingKills(m.name).length) {
         throw new HTTPException(409, { message: `wait until all tasks and cancellations on ${m.name} have finished` });
@@ -1266,6 +1297,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       store.changeTransfers(after);
       store.addAudit(c.get("user").login, `clusters.${before.name}.transfers`, JSON.stringify(before), JSON.stringify(after));
     });
+    executor.setTransferLimit(after.name, after.transferLimit, after.registration);
+    if (!routeChanged) return c.json(after);
     // Check one user's partitions together so that a refused key is only tried once.
     const accounts = machines.length ? store.slurmAccess(machines[0]!) : [];
     await Promise.all(accounts.map((a) => ctx.partitions.checkAccount(a.user, before.name)));
@@ -1292,6 +1325,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
    */
   app.post("/api/admin/machines", async (c) => {
     const m = newMachine(parse(machineSchema, await json(c)));
+    requireRegistration(c, m.cluster ? store.getCluster(m.cluster)?.registration : undefined);
     if (store.getMachine(m.name)) throw new HTTPException(409, { message: `machine ${m.name} exists` });
     const other = m.slurm && !m.cluster && store.partitionsAt(addressKey(m)).find((p) => !isDeepStrictEqual(p.slurm.jumpHost, m.slurm!.jumpHost));
     if (other) {

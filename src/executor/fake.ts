@@ -129,6 +129,8 @@ export class FakeExecutor implements Executor {
     return { ...w.probe, cores: total("cores"), memoryMb: total("memoryMb"), load1: null, freeMemoryMb: null, partition };
   }
 
+  setTransferLimit(_cluster: string, _limit: number | null, _registration?: string): void {}
+
   async checkTransfer(target: Target): Promise<void> {
     if (!this.workers.get(target.host)?.reachable) throw new LoginUnavailable(`cannot reach ${target.host}`);
     this.worker(target);

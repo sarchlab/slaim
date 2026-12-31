@@ -51,8 +51,8 @@ export type LoginResult =
   | { status: "failed"; error: string }
   | { status: "not_allowed"; login: string };
 
-/** A machine as `GET /api/machines` returns it: the registration plus capacity and current use. */
 export interface SlurmCluster {
+  registration: string;
   name: string;
   host: string;
   port: number | null;
@@ -62,6 +62,7 @@ export interface SlurmCluster {
   transferLimit: number;
 }
 
+/** A machine as `GET /api/machines` returns it: the registration plus capacity and current use. */
 export interface Machine {
   /** The shared configuration of this partition, absent for standalone or ungrouped registrations. */
   cluster?: string;
@@ -155,6 +156,7 @@ export interface SlurmView {
   /** By cluster name, formerly the address of the login node. */
   clusters: {
     address: string;
+    registration?: string;
     login?: string;
     transfer?: string | null;
     /** Null if no account is connected. */

@@ -176,7 +176,6 @@ export class Partitions {
       // If the user has changed the account meanwhile, that has a check of its own.
       if (route && !route.current()) return;
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
-      if (!isDeepStrictEqual(this.target(m, user).transfer, target.transfer)) return;
       if (keyIsRefused(m, account, error)) refused = error;
       if (!this.store.isRegistered(m) || !stillDue(m)) continue;
       // What a task has found out since, no check can see.
@@ -199,8 +198,9 @@ export class Partitions {
 
   /** A user has connected an account or asks how it is: checks it on all partitions of the cluster, and probes those that nobody could before. */
   async checkAccount(user: string, address: string): Promise<void> {
-    await this.check(user, this.store.partitionsAt(address));
-    await Promise.all(this.store.partitionsAt(address).filter((m) => m.status !== "ready").map((m) => this.probe(m)));
+    const partitions = this.store.partitionsAt(address);
+    await this.check(user, partitions);
+    await Promise.all(partitions.filter((m) => m.status !== "ready" && this.store.isRegistered(m)).map((m) => this.probe(m)));
   }
 
   /** A partition was added: checks the accounts that users have there already. */
