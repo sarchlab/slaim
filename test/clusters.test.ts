@@ -63,7 +63,7 @@ it("tries a refused key on the transfer host only once across the cluster", asyn
   for (const name of ["a", "b"]) {
     await c.api("admin", "POST", "/api/admin/machines", { name, capCores: 2, slurm: { cluster: "hpc", partition: "batch" } });
   }
-  const checks = vi.spyOn(c.executor, "checkAccess").mockRejectedValue(new Error("ada@data: Permission denied (publickey)."));
+  const checks = vi.spyOn(c.executor, "checkTransfer").mockRejectedValue(new Error("ada@data: Permission denied (publickey)."));
   await c.api("alice", "PUT", "/api/slurm/hpc", { username: "ada" });
   expect(checks).toHaveBeenCalledTimes(1);
   await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transferLimit: 1 });
@@ -78,7 +78,7 @@ it("inherits a migrated transfer route for legacy additions and closes access on
   const add = (extra = {}) => c.api("admin", "POST", "/api/admin/machines", { name: "a", host: "login", port: 2222, slurm: { partition: "batch" }, capCores: 2, ...extra });
   expect((await add({ workDir: "other" })).status).toBe(409);
   expect((await add()).body).toMatchObject({ cluster: "login:2222", workDir: definition.workDir });
-  const checks = vi.spyOn(c.executor, "checkAccess");
+  const checks = vi.spyOn(c.executor, "checkTransfer");
   await c.api("alice", "PUT", "/api/slurm/login:2222", { username: "ada" });
   expect(checks.mock.calls[0]![0].transfer).toMatchObject(endpoint);
   await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transferLimit: 1 });
@@ -96,6 +96,62 @@ it("inherits a migrated transfer route for legacy additions and closes access on
   expect(files).not.toHaveBeenCalled();
   await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transfer: null });
   expect(checks.mock.calls.at(-1)![0].transfer).toMatchObject({ host: "login", port: 2222 });
+});
+
+async function completedTask() {
+  const c = testCluster();
+  const login = c.executor.addCluster("login", { batch: {} });
+  login.slurm.keys.set("ada", [join(c.dataDir, "user_keys", "alice", "id_ed25519")]);
+  await c.api("admin", "POST", clusters, definition);
+  await c.api("admin", "POST", "/api/admin/machines", { name: "a", capCores: 2, slurm: { cluster: "hpc", partition: "batch" } });
+  const store = c.slaim.store;
+  store.createJob(newJob(1));
+  startOn(store, store.getTask(1)!, "a");
+  store.finishTask(1, 0);
+  const reads = vi.spyOn(c.executor, "readFile").mockImplementation(async () => Readable.from([Buffer.from("done")]));
+  const connect = (username = "ada") => c.api("alice", "PUT", "/api/slurm/hpc", { username });
+  const check = () => c.api("alice", "POST", "/api/slurm/hpc/check");
+  const result = () => c.api("alice", "GET", "/api/tasks/1/files/result");
+  return { ...c, login, store, reads, connect, check, result };
+}
+
+it("keeps a verified file route through sbatch rejection, poll failure and a login outage", async () => {
+  const c = await completedTask();
+  c.login.slurm.refuses = "sbatch: expired allocation";
+  expect((await c.connect()).body.clusters[0].partitions[0]).toMatchObject({ works: false, error: c.login.slurm.refuses });
+  expect(await c.result()).toMatchObject({ status: 200, body: "done" });
+  c.store.setSlurmAccess(c.store.getMachine("a")!, "alice", "poll failed");
+  expect(await c.result()).toMatchObject({ status: 200, body: "done" });
+  c.login.reachable = false;
+  expect((await c.check()).body.clusters[0].partitions[0].works).toBe(false);
+  expect(await c.result()).toMatchObject({ status: 200, body: "done" });
+  // An actual endpoint change must invalidate the proof even while the login node is down.
+  await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transfer: { host: "new" } });
+  expect((await c.result()).status).toBe(503);
+  expect(c.reads).toHaveBeenCalledTimes(3);
+});
+
+it("rejects an obsolete success after a failed recheck and revokes a proof on account replacement", async () => {
+  const c = await completedTask();
+  await c.connect();
+  expect((await c.result()).status).toBe(200);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const checks = vi.spyOn(c.executor, "checkTransfer").mockReturnValueOnce(held).mockRejectedValueOnce(new Error("different directory"));
+  const stale = c.check();
+  await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+  await c.check();
+  expect((await c.result()).status).toBe(503);
+  release();
+  await stale;
+  expect((await c.result()).status).toBe(503);
+  expect(c.store.hasSlurmAccess(c.store.getMachine("a")!, "alice")).toBe(false);
+  await c.check();
+  expect((await c.result()).status).toBe(200);
+  c.login.reachable = false;
+  await c.connect("different-user");
+  expect((await c.result()).status).toBe(503);
+  expect(c.reads).toHaveBeenCalledTimes(2);
 });
 
 /** Run both endpoints locally and record which side actually received each command. */
@@ -117,7 +173,7 @@ const target: Target = {
 it.each([endpoint, { host: "login", port: 2222 }])("stages and downloads through $host:$port only", async (place) => {
   const e = new HostPair();
   const t = { ...target, transfer: { ...target.transfer!, ...place } };
-  await e.checkAccess(t);
+  await e.checkTransfer(t);
   expect(readdirSync(e.dir("cache"))).toEqual([]);
   expect(readdirSync(e.dir("users"))).toEqual([]);
   expect(e.commands[0]).toBe("login:2222");
@@ -143,11 +199,11 @@ it("rejects a different home and never retries an inaccessible transfer on the l
   const e = new HostPair();
   e.transferHome = tempDir();
   mkdirSync(join(e.transferHome, "slaim", "users"), { recursive: true });
-  await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory.*cannot see files/);
+  await expect(e.checkTransfer(target)).rejects.toThrow(/data:2022.*shared directory.*cannot see files/);
   expect(e.commands.filter((at) => at === "data:2022")).toHaveLength(1);
   expect(readdirSync(e.dir("users"))).toEqual([]);
   e.transferHome = join(tempDir(), "inaccessible");
-  await expect(e.checkAccess(target)).rejects.toThrow(/data:2022.*shared directory/);
+  await expect(e.checkTransfer(target)).rejects.toThrow(/data:2022.*shared directory/);
   e.commands = [];
   expect(await e.readFile(target, "task", "output")).toBeNull();
   expect(e.commands).toEqual(["data:2022"]);

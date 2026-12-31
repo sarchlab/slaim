@@ -25,7 +25,8 @@ file listings, downloads, Task Source results and archives, it uses the **file
 transfer host** and its SSH port (default 22). Leave that host empty to use the
 login node and its configured port. **Concurrent transfers** limits file
 operations across all users and partitions of the cluster, with a default of
-three. Slurm control commands have separate slots.
+three. Slurm control commands have separate slots. If a download makes no
+progress for the SSH timeout, Slaim closes it to free the slot.
 
 When an account is checked, Slaim writes a test file on the login node,
 reads it and writes a reply on the transfer host, and checks that reply on
@@ -33,7 +34,12 @@ the login node. The transfer host must accept the same user's SSH key and
 run shell commands with standard file tools including `tar`, `gzip` and
 either `sha256sum` or `shasum`. It does not need Slurm. If the check fails,
 look at the user's Account page or the list of accounts on the partition.
-A configured transfer host is never bypassed.
+A configured transfer host is never bypassed. Slaim records the file check
+separately from Slurm's decision to accept jobs. After a successful check,
+you can still download completed results through the transfer host during a
+login node outage or when Slurm rejects new jobs. A different account or
+transfer host needs a new check. A failed file check blocks that route until
+a check succeeds again.
 
 Use **Transfer settings** to change the host, port or limit when the cluster
 has no starting or running tasks, jobs waiting in Slurm or outstanding

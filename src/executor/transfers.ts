@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { taskRoot } from "./scripts.ts";
-import { beforeReading } from "./slurm.ts";
+import { beforeReading, ownDirectories } from "./slurm.ts";
 import type { Target } from "./types.ts";
 
 /**
@@ -16,13 +16,14 @@ export function transferCheck({ workDir, slurm }: Target) {
 ${beforeReading(workDir, slurm!)}cd ${taskRoot(workDir)}
 umask 077`;
   return {
-    write: `${begin}
+    write: `${ownDirectories(workDir, slurm!)} || exit 1
+${begin}
 mkdir -m 700 users/${marker}
 trap 'rm -f users/${marker}/request; rmdir users/${marker}' EXIT
 echo ${token} > users/${marker}/request
 trap - EXIT`,
     respond: `${begin}
-for tool in cat mkdir chmod mv rm rmdir touch wc tr find head tar gzip; do
+for tool in cat mkdir chmod mv rm rmdir touch wc tr find head stat tar gzip; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
 done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo 'missing sha256sum or shasum' >&2; exit 1; }

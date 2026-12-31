@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import * as scripts from "./scripts.ts";
 import { transferCheck } from "./transfers.ts";
 import * as slurm from "./slurm.ts";
-import { addressKey, isRefused, transferTarget, type CachedFile, type Executor, type Login, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
+import { LoginUnavailable, addressKey, isRefused, transferTarget, type CachedFile, type Executor, type Login, type OutputFile, type PollResult, type ProbeResult, type Target, type TaskSpec } from "./types.ts";
 
 export interface SshOptions {
   /** Private key of the head. */
@@ -387,25 +387,32 @@ export class SshExecutor implements Executor {
 
   async checkAccess(target: Target): Promise<void> {
     await this.runOk(target, slurm.checkScript(target.workDir, target.slurm!));
-    if (!target.transfer) return;
+  }
+
+  async checkTransfer(target: Target): Promise<void> {
     const endpoint = transferTarget(target);
     const check = transferCheck(target);
+    const onLogin = (cmd: string) => this.runOk(target, cmd).catch((e) => {
+      if (e instanceof NoAnswer) throw new LoginUnavailable(e.message);
+      throw e;
+    });
     const onTransfer = async (cmd: string) => this.ok(endpoint, await this.fileCommand(target, cmd));
     try {
-      await this.runOk(target, check.write);
+      await onLogin(check.write);
       try {
         await onTransfer(check.respond);
         // A failed upload cleans up within its own SSH session. Do not retry
         // a rejected key to remove a file that was never written.
         try {
-          await this.runOk(target, check.verify);
+          await onLogin(check.verify);
         } finally {
           await onTransfer(check.clearReply);
         }
       } finally {
-        await this.runOk(target, check.clearRequest);
+        await onLogin(check.clearRequest).catch(() => {});
       }
     } catch (e) {
+      if (e instanceof LoginUnavailable) throw e;
       throw new Error(`File transfer check failed at ${addressKey(endpoint)}. Check SSH access, tools and shared directory ${target.workDir} on both hosts. ${(e as Error).message}`);
     }
   }
