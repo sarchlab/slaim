@@ -289,6 +289,7 @@ export function MachineDetail({ name, me }: { name: string; me: User }) {
             <Fact label="Free disk" value={m.freeDiskMb == null ? "not measured" : size(m.freeDiskMb)} />
             <Fact label="System" value={m.os ? `${m.os} ${m.arch}` : "not probed"} />
             <Fact label="Labels" value={m.labels.join(", ") || "none"} />
+            {m.cluster && <Fact label="Slurm cluster" value={m.cluster} />}
             <Fact label={m.slurm ? "Login node" : "Address"} value={login({ ...m, user: m.sshUser })} />
             {m.slurm && m.inSlurm && <PartitionFacts slurm={m.slurm} inSlurm={m.inSlurm} taken={now.partition?.takenCores == null ? null : { cores: now.partition.takenCores, of: m.cores! }} starts={expectedStarts(m)} />}
             <Fact label="Work directory" value={m.workDir.startsWith("/") ? m.workDir : `~/${m.workDir}`} />

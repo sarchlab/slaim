@@ -84,6 +84,7 @@ function AccountForm({ cluster: { address, username, account, partitions } }: { 
 const ClusterAccount = ({ cluster }: { cluster: Cluster }) => (
   <Stack gap="xs">
     <Text size="sm" fw={600}>{cluster.address}</Text>
+    {cluster.login && <Text size="sm">Login {cluster.login}{cluster.transfer && ` · Files ${cluster.transfer}`}</Text>}
     <AccountForm cluster={cluster} />
     {cluster.partitions.map((p) => (
       <Text key={p.machine} size="sm" component="div">
@@ -96,7 +97,7 @@ const ClusterAccount = ({ cluster }: { cluster: Cluster }) => (
 /** The key that a user puts there, once they have one. */
 const YourKey = ({ publicKey }: { publicKey: string }) => (
   <div>
-    <Text size="sm" mb={4}>Your key, the same for every cluster. Add this line to <code>~/.ssh/authorized_keys</code> in your account there, or where the cluster's site asks for SSH keys; then check again.</Text>
+    <Text size="sm" mb={4}>Your key, the same for every cluster. Add this line to <code>~/.ssh/authorized_keys</code> for both login and file transfers, or where the cluster's site asks for SSH keys; then check again.</Text>
     <CopyBlock value={publicKey} label="Copy key" />
   </div>
 );
