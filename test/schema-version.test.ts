@@ -177,7 +177,7 @@ describe("the database's schema version", () => {
         { id: 3, name: "m3", sshUser: "runner", workDir: "work", slurm: null, status: "ready", cores: 4, memoryMb: 8000 },
       ]);
       expect(store.getMachine("cluster")!.slurm).toEqual(batch);
-      expect(store.clusters()).toEqual([{ name: "login:22", host: "login", port: null, jumpHost: null, workDir: "slaim", transfer: null, transferLimit: 3 }]);
+      expect(store.clusters()).toEqual([{ registration: expect.any(String), name: "login:22", host: "login", port: null, jumpHost: null, workDir: "slaim", transfer: null, transferLimit: 3 }]);
       expect(store.partitionsAt("login:22").map((m) => m.cluster)).toEqual(["login:22", "login:22"]);
       expect(store.hasSlurmAccess({ id: 4 }, "alice")).toBe(true);
       // What refers to machines still does.

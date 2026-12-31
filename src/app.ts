@@ -62,6 +62,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   for (const login of config.auth.admins) store.upsertUser(login, true);
   const settings = new Settings(store);
   const { executor } = deps;
+  for (const c of store.clusters()) executor.setTransferLimit(c.name, c.transferLimit, c.registration);
 
   const userKeys = new UserKeys(deps.dataDir);
   const target: ApiContext["target"] = (machine, user) => targetFor(store, userKeys, machine, user);

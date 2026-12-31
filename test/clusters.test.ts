@@ -53,7 +53,19 @@ it("uses a single account for two environments called batch, but not for another
     user: "ada", host: "login", port: 2222, workDir: "/scratch/ada/jobs", jumpHost: { host: "gate", user: "via" },
     transfer: { ...endpoint, cluster: "hpc", owner: "alice", limit: 2 },
   });
-  expect((await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transfer: null })).status).toBe(409);
+  const store = c.slaim.store;
+  const m = store.getMachine("a")!;
+  const before = store.slurmAccess(m);
+  const checks = vi.spyOn(c.executor, "checkTransfer");
+  const resize = vi.spyOn(c.executor, "setTransferLimit");
+  const put = (change: object) => c.api("admin", "PUT", `${clusters}/hpc/transfers`, change);
+  expect((await put({ transferLimit: 5, transfer: endpoint })).status).toBe(200);
+  expect(resize).toHaveBeenCalledWith("hpc", 5, store.getCluster("hpc")!.registration);
+  expect(store.slurmAccess(m)).toEqual(before);
+  expect(store.transferVerified("alice", "hpc")).toBe(true);
+  expect(checks).not.toHaveBeenCalled();
+  expect((await put({ transfer: null })).status).toBe(409);
+  expect(resize).toHaveBeenCalledTimes(1);
 });
 
 it("tries a refused key on the transfer host only once across the cluster", async () => {
@@ -67,7 +79,7 @@ it("tries a refused key on the transfer host only once across the cluster", asyn
   await c.api("alice", "PUT", "/api/slurm/hpc", { username: "ada" });
   expect(checks).toHaveBeenCalledTimes(1);
   await c.api("admin", "PUT", `${clusters}/hpc/transfers`, { transferLimit: 1 });
-  expect(checks).toHaveBeenCalledTimes(2);
+  expect(checks).toHaveBeenCalledTimes(1);
 });
 
 it("inherits a migrated transfer route for legacy additions and closes access on a failed route change", async () => {
@@ -82,7 +94,8 @@ it("inherits a migrated transfer route for legacy additions and closes access on
   await c.api("alice", "PUT", "/api/slurm/login:2222", { username: "ada" });
   expect(checks.mock.calls[0]![0].transfer).toMatchObject(endpoint);
   await c.api("admin", "PUT", `${clusters}/login:2222/transfers`, { transferLimit: 1 });
-  expect(checks.mock.calls.at(-1)![0].transfer).toMatchObject({ ...endpoint, limit: 1 });
+  expect(checks).toHaveBeenCalledTimes(1);
+  expect(c.slaim.store.getCluster("login:2222")).toMatchObject({ transfer: endpoint, transferLimit: 1 });
   const store = c.slaim.store;
   store.createJob(newJob(1));
   startOn(store, store.getTask(1)!, "a");
@@ -225,9 +238,10 @@ it("frees a stalled reader's only transfer slot for a different user's input sta
   const blocked = await e.streamOf(target, "exec head -c 8000000 /dev/zero");
   const failed = new Promise<Error>((resolve) => blocked.once("error", resolve));
   const other = { ...target, user: "other", transfer: { ...target.transfer!, owner: "bob" } };
-  const staging = e.missingInputs(other, [], new AbortController().signal);
+  const f = { hash: createHash("sha256").update("ok").digest("hex"), size: 2 };
+  const staging = e.putInput(other, f, Readable.from(["ok"]), new AbortController().signal);
   expect(await failed).toMatchObject({ message: expect.stringContaining("no progress") });
-  expect(await staging).toEqual([]);
+  await staging;
   expect(e.commands).toEqual(["data:2022", "data:2022"]);
 });
 
@@ -235,4 +249,68 @@ it("keeps streaming while data moves even past the idle timeout", async () => {
   const e = new HostPair({ timeoutMs: 1000 });
   const active = await e.streamOf(target, "for i in 1 2 3 4; do printf %s $i; sleep 0.4; done");
   expect(await text(active)).toBe("1234");
+});
+
+it("changes only the limit while a submission check is pending or a cancellation is outstanding", async () => {
+  const c = await completedTask();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => (release = resolve));
+  const checks = vi.spyOn(c.executor, "checkAccess").mockReturnValueOnce(pending);
+  const connecting = c.connect();
+  await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+  const put = (change: object) => c.api("admin", "PUT", `${clusters}/hpc/transfers`, change);
+  expect((await put({ transferLimit: 7 })).status).toBe(200);
+  release();
+  await connecting;
+  expect(c.store.hasSlurmAccess(c.store.getMachine("a")!, "alice")).toBe(true);
+  const starting = vi.spyOn(c.slaim.dispatcher, "startingOn").mockReturnValue(1);
+  expect((await put({ transferLimit: 6 })).status).toBe(200);
+  expect((await put({ transfer: null })).status).toBe(409);
+  starting.mockRestore();
+  c.store.addKill("a", "users/alice/jobs/1/1-0");
+  expect((await put({ transferLimit: 5 })).status).toBe(200);
+  expect((await put({ transfer: null })).status).toBe(409);
+  expect(checks).toHaveBeenCalledTimes(1);
+});
+
+const hold = (e: HostPair, user: string, limit = 1) =>
+  e.streamOf({ ...target, user, transfer: { ...target.transfer!, owner: user, limit } }, "exec head -c 8000000 /dev/zero");
+
+it("resizes a live stream queue in both directions and ignores stale targets after the queue drains", async () => {
+  const e = new HostPair();
+  const first = await hold(e, "a");
+  const second = hold(e, "b");
+  const third = hold(e, "c");
+  const fourth = hold(e, "d");
+  // A short cache lookup uses the transfer host even with the only stream slot busy.
+  expect(await e.missingInputs(target, [], new AbortController().signal)).toEqual([]);
+  expect(e.commands).toEqual(["data:2022", "data:2022"]);
+  e.setTransferLimit("hpc", 3);
+  const running = await Promise.all([second, third]);
+  expect(e.commands).toHaveLength(4);
+  e.setTransferLimit("hpc", 1);
+  for (const stream of running) {
+    expect((await buffer(stream)).length).toBe(8000000);
+    expect(e.commands).toHaveLength(4);
+  }
+  await buffer(first);
+  expect((await buffer(await fourth)).length).toBe(8000000);
+  expect(e.commands).toHaveLength(5);
+  const old = await hold(e, "a", 3);
+  const queued = hold(e, "b", 3);
+  await e.missingInputs(target, [], new AbortController().signal);
+  expect(e.commands).toHaveLength(7);
+  old.destroy();
+  (await queued).destroy();
+});
+
+it("does not reserve cluster slots while a user waits for one of their own SSH sessions", async () => {
+  const e = new HostPair();
+  const three = await Promise.all([hold(e, "a", 4), hold(e, "a", 4), hold(e, "a", 4)]);
+  const fourth = hold(e, "a", 4);
+  const other = await hold(e, "b", 4);
+  expect(e.commands).toHaveLength(4);
+  for (const s of three) s.destroy();
+  other.destroy();
+  (await fourth).destroy();
 });

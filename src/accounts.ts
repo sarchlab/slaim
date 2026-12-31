@@ -27,7 +27,7 @@ export function targetFor(store: Store, keys: UserKeys, machine: Machine, user: 
   return {
     host, port, user: own.username, workDir: named(workDir), keyPath: keys.path(user), jumpHost,
     ...(cluster && { transfer: {
-      cluster: cluster.name, owner: userKey(user), limit: cluster.transferLimit,
+      cluster: cluster.name, registration: cluster.registration, owner: userKey(user), limit: cluster.transferLimit,
       host: (cluster.transfer ?? cluster).host, port: (cluster.transfer ?? cluster).port,
     } }),
     slurm: { ...slurm, account: own.account, maxMinutes: size?.maxMinutes, ...(ownDir && { ownDir: named(ownDir) }) },

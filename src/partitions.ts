@@ -176,7 +176,6 @@ export class Partitions {
       // If the user has changed the account meanwhile, that has a check of its own.
       if (route && !route.current()) return;
       if (!isDeepStrictEqual(this.store.getSlurmAccount(user, account.address), account)) return;
-      if (!isDeepStrictEqual(this.target(m, user).transfer, target.transfer)) return;
       if (keyIsRefused(m, account, error)) refused = error;
       if (!this.store.isRegistered(m) || !stillDue(m)) continue;
       // What a task has found out since, no check can see.

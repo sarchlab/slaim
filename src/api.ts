@@ -1244,19 +1244,26 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     if (store.getCluster(input.name)) throw new HTTPException(409, { message: "a cluster with this name already exists" });
     const defaults = settings.get("ssh");
     const cluster = { ...input, workDir: workDir ?? defaults.workDir, jumpHost: jumpHost ? { ...jumpHost, user: jumpHost.user ?? defaults.user } : null };
-    store.transaction(() => {
-      store.addCluster(cluster);
-      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, "(not registered)", JSON.stringify(cluster));
+    const saved = store.transaction(() => {
+      const created = store.addCluster(cluster);
+      store.addAudit(c.get("user").login, `clusters.${cluster.name}`, "(not registered)", JSON.stringify(created));
+      return created;
     });
-    return c.json(cluster, 201);
+    executor.setTransferLimit(saved.name, saved.transferLimit, saved.registration);
+    return c.json(saved, 201);
   });
   app.put("/api/admin/clusters/:name/transfers", async (c) => {
+    const initial = store.getCluster(c.req.param("name"));
+    if (!initial) throw new HTTPException(404, { message: "no such Slurm cluster" });
     const settings = parse(transfersSchema.partial(), await json(c));
-    const before = store.getCluster(c.req.param("name"));
-    if (!before) throw new HTTPException(404, { message: "no such Slurm cluster" });
+    const before = store.getCluster(initial.name);
+    if (!before || before.registration !== (c.req.query("registration") ?? initial.registration)) {
+      throw new HTTPException(409, { message: "this Slurm cluster was replaced" });
+    }
     const after = { ...before, ...settings };
     if (isDeepStrictEqual(before, after)) return c.json(before);
-    const machines = store.partitionsAt(before.name).filter((m) => m.cluster === before.name);
+    const routeChanged = !isDeepStrictEqual(before.transfer, after.transfer);
+    const machines = routeChanged ? store.partitionsAt(before.name).filter((m) => m.cluster === before.name) : [];
     for (const m of machines) {
       if (store.runningTasks(m.name).length || dispatcher.startingOn(m.name) || store.pendingKills(m.name).length) {
         throw new HTTPException(409, { message: `wait until all tasks and cancellations on ${m.name} have finished` });
@@ -1266,6 +1273,8 @@ export function createApi(ctx: ApiContext): Hono<Env> {
       store.changeTransfers(after);
       store.addAudit(c.get("user").login, `clusters.${before.name}.transfers`, JSON.stringify(before), JSON.stringify(after));
     });
+    executor.setTransferLimit(after.name, after.transferLimit, after.registration);
+    if (!routeChanged) return c.json(after);
     // Check one user's partitions together so that a refused key is only tried once.
     const accounts = machines.length ? store.slurmAccess(machines[0]!) : [];
     await Promise.all(accounts.map((a) => ctx.partitions.checkAccount(a.user, before.name)));

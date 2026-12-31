@@ -24,8 +24,10 @@ Slaim submits, checks and cancels jobs on the login node. For input staging,
 file listings, downloads, Task Source results and archives, it uses the **file
 transfer host** and its SSH port (default 22). Leave that host empty to use the
 login node and its configured port. **Concurrent transfers** limits file
-operations across all users and partitions of the cluster, with a default of
-three. Slurm control commands have separate slots. If a download makes no
+streams across all users and partitions of the cluster, with a default of
+three. Uploads, downloads and archives consume slots. Each SSH connection
+also has a maximum of three streams. Short operations such as checking for
+cached inputs or listing files use separate control sessions on the transfer host. If a download makes no
 progress for the SSH timeout, Slaim closes it to free the slot.
 
 When an account is checked, Slaim writes a test file on the login node,
@@ -41,9 +43,12 @@ login node outage or when Slurm rejects new jobs. A different account or
 transfer host needs a new check. A failed file check blocks that route until
 a check succeeds again.
 
-Use **Transfer settings** to change the host, port or limit when the cluster
-has no starting or running tasks, jobs waiting in Slurm or outstanding
-cancellations. Slaim checks the accounts again. For a different login node,
+Use **Transfer settings** to change the limit at any time. Raising it lets
+queued streams begin immediately. Lowering it lets active streams finish and
+holds new streams until the count falls below the new limit. To change the
+host or port, wait until the cluster has no starting or running tasks, jobs
+waiting in Slurm or outstanding cancellations. Slaim checks the accounts
+again when the endpoint changes. For a different login node,
 jump host or work directory, create a separate cluster.
 
 ### Upgrading an existing installation

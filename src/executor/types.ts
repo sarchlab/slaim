@@ -18,7 +18,7 @@ export interface Target extends Login {
   /** Tasks run there as jobs of Slurm, and the machine reached is only the cluster's login node. */
   slurm?: SlurmTarget;
   /** Effective file endpoint, shared storage identity and total transfer limit of a configured cluster. */
-  transfer?: { cluster: string; owner: string; host: string; port: number | null; limit: number };
+  transfer?: { cluster: string; registration?: string; owner: string; host: string; port: number | null; limit: number };
 }
 
 /** File operations use the same SSH account, key, jump host and directory as job management. */
@@ -31,7 +31,7 @@ export function transferTarget(target: Target): Target {
 export function transferScope(target: Target): string {
   const { transfer, user, workDir, keyPath, jumpHost, slurm } = target;
   return JSON.stringify([
-    transfer?.cluster, transfer?.owner, addressKey(transferTarget(target)), user, keyPath,
+    transfer?.cluster, transfer?.registration, transfer?.owner, addressKey(transferTarget(target)), user, keyPath,
     jumpHost && [addressKey(jumpHost), jumpHost.user], workDir, slurm?.ownDir,
   ]);
 }
@@ -171,6 +171,8 @@ export interface OutputFile {
  * cannot be reached.
  */
 export interface Executor {
+  /** Resize a live cluster's stream budget, or remove the registration with null. */
+  setTransferLimit(cluster: string, limit: number | null, registration?: string): void;
   /**
    * With `hostKey` (`ssh-ed25519 AAAA…`), over a connection of its own and
    * only if the machine shows this host key; it is not remembered.

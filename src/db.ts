@@ -503,6 +503,7 @@ export const accessWorks = (a: Pick<SlurmAccess, "error" | "checkedAt">): boolea
 export const accountKey = (m: Pick<Machine, "host" | "port" | "cluster">) => m.cluster ?? addressKey(m);
 
 export interface SlurmCluster {
+  registration: string;
   name: string;
   host: string;
   port: number | null;
@@ -1418,6 +1419,10 @@ export class Store {
     this.transaction(() => {
       this.db.exec([...steps, SCHEMA, `PRAGMA user_version = ${SCHEMA_VERSION}`].join(";\n"));
       if (steps.length && SCHEMA_VERSION - steps.length < 17) this.groupPartitions();
+      // Early cluster settings lacked an identity independent of the reusable name.
+      for (const { name } of this.all<{ name: string }>("SELECT name FROM slurm_clusters WHERE json_extract(settings, '$.registration') IS NULL")) {
+        this.run("UPDATE slurm_clusters SET settings = json_set(settings, '$.registration', ?) WHERE name = ?", randomUUID(), name);
+      }
     });
   }
 
@@ -1648,8 +1653,10 @@ export class Store {
     }
   }
 
-  addCluster({ name, ...settings }: SlurmCluster): void {
-    this.run("INSERT INTO slurm_clusters (name, settings) VALUES (?, ?)", name, JSON.stringify(settings));
+  addCluster({ name, ...settings }: Omit<SlurmCluster, "registration">): SlurmCluster {
+    const saved = { ...settings, registration: randomUUID() };
+    this.run("INSERT INTO slurm_clusters (name, settings) VALUES (?, ?)", name, JSON.stringify(saved));
+    return { name, ...saved };
   }
 
   /** Require a fresh check for each account before dispatching through a new transfer route. */
@@ -1657,9 +1664,9 @@ export class Store {
     this.transaction(() => {
       if (!isDeepStrictEqual(this.getCluster(name)?.transfer, settings.transfer)) {
         this.run("DELETE FROM slurm_transfers WHERE address = ?", name);
+        this.run("DELETE FROM slurm_access WHERE machineId IN (SELECT id FROM machines WHERE cluster = ?)", name);
       }
       this.run("UPDATE slurm_clusters SET settings = ? WHERE name = ?", JSON.stringify(settings), name);
-      this.run("DELETE FROM slurm_access WHERE machineId IN (SELECT id FROM machines WHERE cluster = ?)", name);
     });
   }
 

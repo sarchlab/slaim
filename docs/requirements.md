@@ -509,7 +509,10 @@ accounts there are personal.
   can select a partition with the same Slurm name.
 - The **cluster** holds the login host and port, optional transfer host and
   port, optional jump host, shared work directory, per-user accounts and the
-  concurrency limit shared by all transfers. Login addresses alone do not
+  concurrency limit shared by upload, download and archive streams. A limit
+  change takes effect immediately without interrupting active streams or
+  rechecking accounts. Short file commands use separate control sessions.
+  Login addresses alone do not
   identify shared storage. Migration preserves machine IDs, accounts, history,
   active tasks and paths, leaving conflicting settings for admin review.
 - The login node handles Slurm commands. Input uploads, task files, results

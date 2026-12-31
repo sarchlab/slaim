@@ -26,10 +26,43 @@ export interface SshOptions {
 /**
  * Sessions per host. sshd accepts 10 per connection by default (MaxSessions);
  * stay below. Streams use separate sessions from short commands. On clusters,
- * all file traffic also shares one budget, independent of Slurm job control.
+ * only long-lived streams count towards the shared transfer limit.
  */
 const MAX_SESSIONS = { control: 4, stream: 3 };
 type SessionKind = keyof typeof MAX_SESSIONS;
+
+/** One live budget per cluster registration. Resizing never cancels a stream
+ * that already owns a slot. Removing a registration rejects its waiters. */
+class StreamBudget {
+  readonly registration?: string;
+  private limit: number | null;
+  private running = 0;
+  private waiting: (() => void)[] = [];
+
+  constructor(limit: number, registration?: string) {
+    this.limit = limit;
+    this.registration = registration;
+  }
+
+  resize(limit: number | null): void {
+    this.limit = limit;
+    while (this.waiting.length && (limit === null || this.running < limit)) {
+      if (limit !== null) this.running++;
+      this.waiting.shift()!();
+    }
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.limit === null) throw new Error("Slurm cluster removed");
+    if (this.running >= this.limit) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.running++;
+    if (this.limit === null) throw new Error("Slurm cluster removed");
+    return () => {
+      this.running--;
+      this.resize(this.limit);
+    };
+  }
+}
 
 /** `newHostKey`: a file with the only host key to accept on a connection made for this command alone. */
 type Connection = Login & Pick<Target, "keyPath" | "jumpHost"> & { newHostKey?: string };
@@ -59,6 +92,7 @@ export class SshExecutor implements Executor {
   private controlDir = `/tmp/slaim-ssh-${userInfo().uid}`;
   /** The commands that close the connections which may be open, each once, by its text. */
   private closing = new Map<string, string[]>();
+  private transfers = new Map<string, StreamBudget>();
   private sessions = new Map<string, { active: number; waiting: (() => void)[] }>();
 
   private options: SshOptions;
@@ -209,16 +243,44 @@ export class SshExecutor implements Executor {
     };
   }
 
-  /** The cluster budget is shared even by transfers over distinct users' SSH connections. */
-  private async acquireFile(target: Target, kind: SessionKind): Promise<() => void> {
-    const t = target.transfer;
-    if (!t) return this.acquire(target, kind);
-    const releaseCluster = await this.slot(`cluster ${t.cluster}`, t.limit);
-    const releaseSession = await this.acquire(target, kind);
-    return () => {
+  setTransferLimit(cluster: string, limit: number | null, registration?: string): void {
+    const budget = this.transfers.get(cluster);
+    if (limit === null) {
+      if (budget && budget.registration === registration) {
+        budget.resize(null);
+        this.transfers.delete(cluster);
+      }
+    } else if (budget && budget.registration === registration) {
+      budget.resize(limit);
+    } else {
+      budget?.resize(null);
+      this.transfers.set(cluster, new StreamBudget(limit, registration));
+    }
+  }
+
+  private budget(t: NonNullable<Target["transfer"]>): StreamBudget {
+    // The head registers its persisted clusters explicitly. An executor used
+    // on its own can initialize an unnamed registration from the first target.
+    if (!t.registration && !this.transfers.has(t.cluster)) this.setTransferLimit(t.cluster, t.limit);
+    const budget = this.transfers.get(t.cluster);
+    if (!budget || budget.registration !== t.registration) throw new Error("Slurm cluster removed or replaced");
+    return budget;
+  }
+
+  private async acquireStream(target: Target): Promise<() => void> {
+    // A user already at their SSH limit must not reserve a cluster-wide slot.
+    const releaseSession = await this.acquire(target, "stream");
+    if (!target.transfer) return releaseSession;
+    try {
+      const releaseCluster = await this.budget(target.transfer).acquire();
+      return () => {
+        releaseCluster();
+        releaseSession();
+      };
+    } catch (e) {
       releaseSession();
-      releaseCluster();
-    };
+      throw e;
+    }
   }
 
   private spawnCommand(target: Connection, remoteCommand?: string, signal?: AbortSignal): ChildProcess {
@@ -261,8 +323,9 @@ export class SshExecutor implements Executor {
 
   private async fileCommand(target: Target, script: string, signal?: AbortSignal): Promise<ScriptResult> {
     target = transferTarget(target);
-    const release = await this.acquireFile(target, "control");
+    const release = await this.acquire(target, "control");
     try {
+      if (target.transfer?.registration) this.budget(target.transfer);
       signal?.throwIfAborted();
       return await this.outcome(target, this.spawnShell(target, script));
     } finally {
@@ -318,7 +381,7 @@ export class SshExecutor implements Executor {
    */
   protected async stream(target: Target, script: string): Promise<Readable> {
     target = transferTarget(target);
-    const release = await this.acquireFile(target, "stream");
+    const release = await this.acquireStream(target);
     let child: ChildProcess;
     try {
       child = this.spawnShell(target, script);
@@ -437,7 +500,7 @@ export class SshExecutor implements Executor {
 
   async putInput(target: Target, file: CachedFile, content: Readable, signal: AbortSignal): Promise<void> {
     target = transferTarget(target);
-    const release = await this.acquireFile(target, "stream");
+    const release = await this.acquireStream(target);
     let watch: NodeJS.Timeout | undefined;
     try {
       signal.throwIfAborted();
