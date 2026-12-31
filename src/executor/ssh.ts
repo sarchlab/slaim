@@ -379,9 +379,15 @@ export class SshExecutor implements Executor {
       await this.runOk(target, check.write);
       try {
         await onTransfer(check.respond);
-        await this.runOk(target, check.verify);
+        // A failed upload cleans up within its own SSH session. Do not retry
+        // a rejected key to remove a file that was never written.
+        try {
+          await this.runOk(target, check.verify);
+        } finally {
+          await onTransfer(check.clearReply);
+        }
       } finally {
-        await Promise.allSettled([onTransfer(check.clearReply), this.runOk(target, check.clearRequest)]);
+        await this.runOk(target, check.clearRequest);
       }
     } catch (e) {
       throw new Error(`File transfer check failed at ${addressKey(endpoint)}. Check SSH access, tools and shared directory ${target.workDir} on both hosts. ${(e as Error).message}`);
