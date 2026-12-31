@@ -27,6 +27,13 @@ login node and its configured port. **Concurrent transfers** limits file
 operations across all users and partitions of the cluster, with a default of
 three. Slurm control commands have separate slots.
 
+Partitions share an input upload only within the same cluster, working
+directory, user account, credentials and transfer route. The head combines
+simultaneous requests for the same SHA-256. The transfer host verifies
+the digest before storing an upload and again before reusing a cached file.
+Each task receives its own copy. The first use after an upgrade may upload
+an input again because cluster caches now have separate directories.
+
 When an account is checked, Slaim writes a test file on the login node,
 reads it and writes a reply on the transfer host, and checks that reply on
 the login node. The transfer host must accept the same user's SSH key and

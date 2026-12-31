@@ -63,7 +63,36 @@ npm run typecheck
 npm test                  # unit tests: fake executor, mock model, scripts on local sh
 npm run test:integration  # Docker containers with sshd as workers, and one with Slurm; skipped without Docker
 npm run perf              # times the API calls of the website's pages against the demo's data
+node scripts/measure-results.ts  # 100 completed runs on two partitions, local shells and loopback HTTP
 ```
+
+### Measuring result collection
+
+Run `node scripts/measure-results.ts` with dependencies installed. To compare
+with individual reads, copy the same script to the revision with cluster
+support just before batching. It seeds 100 completed runs that alternate
+between two partitions sharing one account, work directory and transfer
+host. Each has a small `result.json`. It checks every response against its run
+and fails on duplicate reports or unsettled runs.
+
+The script exercises the head, database, transfer scripts and HTTP reporting.
+Local processes stand in for SSH and the HTTP server listens on loopback.
+Command count measures invocations sent to the transfer host, excluding
+commands inside a shell script. The clock starts when the head looks for
+ready runs and stops when its work settles. For each run it measures the wait
+for a read, the duration of the read (the entire batch when shared), the wait
+to send the report and the HTTP request until its response. Runs overlap.
+
+These are medians of three paired runs on arm64 macOS 27.2.1 with Node 26.4,
+using the original cluster implementation (`7a02898`) as the baseline. Times
+are milliseconds. The four per-run columns give the median of the three
+run means. They include local process startup and do not predict network or
+shared filesystem latency.
+
+| Method | Commands | Elapsed | Wait to read | Read | Wait to report | HTTP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Individual | 200 | 1230.65 | 586.27 | 47.54 | 0.08 | 0.66 |
+| Batches | 2 | 647.95 | 151.45 | 328.13 | 9.33 | 1.04 |
 
 ## The documentation
 
@@ -95,7 +124,7 @@ npm run dev               # or: npm run build
 | `src/join.ts` | The join command's script, and the machines that ask to join. |
 | `src/policy/` | Events, when they start a run, batches and retries; the agent and its tools; how much work each machine has. |
 | `src/submission.ts` | What a job and its tasks may be, from the API or a task source. |
-| `src/sources.ts`, `src/outside.ts` | Fetches work from task sources and reports what came of it; its HTTP client, which keeps out of the head's own network. |
+| `src/sources.ts`, `src/source-results.ts`, `src/outside.ts` | Fetches work from task sources and reports what came of it; its HTTP client, which keeps out of the head's own network. |
 | `src/api.ts`, `src/auth.ts` | REST API, GitHub device flow and tokens. |
 | `src/instructions.ts` | The instructions for users' agents, served at `/llms.txt`. |
 | `src/config.ts`, `src/settings.ts` | The start-up config file; the settings admins edit on the website. |
