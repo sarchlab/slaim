@@ -661,7 +661,7 @@ accounts there are personal.
 
 ## Task sources
 
-A service with work of its own cannot know how much of it Slaim can use, so Slaim
+A service with work of its own cannot know when Slaim is there to take it, so Slaim
 fetches it. The service implements six calls, which
 [task-sources.md](task-sources.md) describes for those who write one.
 
@@ -677,12 +677,11 @@ fetches it. The service implements six calls, which
   does for these tasks as for any.
 - The runs of one **job** of the source go into one open job, which Slaim closes when a
   day has passed without a run. To the policy agent it is a job like any other.
-- Slaim asks for **as many runs as it can use**: what fits on the machines now, or as
-  many tasks as ended in the last half hour if that is more, less all that waits
-  already; but always so many that ten of a source wait, or the agent would not know
-  of them. Sources that are asked at the same moment are each asked for that much, and
-  what is too much then waits. It asks for none while the source is paused, or the agent
-  is off or fails.
+- Slaim takes **all runs that the source has**, a hundred at a time, and they wait here: so
+  the agent knows of all work that there is, and machines never wait for more to be
+  fetched. It asks for none while the source is paused, or the agent is off or fails; and
+  for no more of a job while files of it are being fetched, as all runs of a job are
+  refused if one of its files is wrong.
 - A job names its **files** by their SHA-256. The head asks the source for each by that,
   checks it and puts it among the job's uploads. Where the source has its files is its
   own matter: it may answer with a redirect. They cannot change within a job, nor can
