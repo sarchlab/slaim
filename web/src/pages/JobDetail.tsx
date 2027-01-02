@@ -21,7 +21,7 @@ import { TaskModal } from "./TaskModal.tsx";
 
 const PAGE_SIZE = 25;
 
-/** A failure's last line as shown: groups keep it whole (up to the 500 bytes kept), pages shorten it. */
+/** A failure's last line as shown: groups keep it whole, as far as the end of stderr was kept, pages shorten it. */
 const shorten = (line: string, length = 200) => (line.length > length ? `${line.slice(0, length)}…` : line);
 
 /** The task filters, as the `state` the API takes; `all` takes none. */
@@ -123,7 +123,7 @@ function Tasks({ job, p, groups, mayChange }: { job: Job; p: Params; groups: Fai
             {group ? (
               <>
                 {group.exitCode === null ? "Failures without having run: " : <>Failures with exit {group.exitCode} and{" "}</>}
-                {group.errorLine === null ? "nothing on stderr" : <>{group.exitCode !== null && "last line "}<span className="mono" title={group.errorLine}>{shorten(group.errorLine)}</span></>}
+                {group.errorLine === null ? "nothing on stderr" : <>{group.exitCode !== null && "a last line like "}<span className="mono" title={group.errorLine}>{shorten(group.errorLine)}</span></>}
               </>
             ) : (
               "One group of failures"
@@ -159,7 +159,7 @@ function Failures({ progress, p }: { progress: JobProgress; p: Params }) {
   return (
     <section className="section">
       <h2>Failures, grouped</h2>
-      <p className="sub">By exit code and last line of stderr, or by why they did not run.</p>
+      <p className="sub">By exit code and last line of stderr, whatever the numbers and paths in it, or by why they did not run.</p>
       <div className="rule-list">
         {progress.failureGroups.map((g) => (
           <div key={g.key} className="group-row">

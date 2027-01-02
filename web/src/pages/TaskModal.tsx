@@ -8,11 +8,13 @@ import { CancelTask } from "../components/CancelTask.tsx";
 import { useIsNarrow } from "../components/DataTable.tsx";
 import { DownloadButton, FileList } from "../components/FileList.tsx";
 import { TaskHistory } from "../components/TaskHistory.tsx";
-import { by, duration, resources, size, when } from "../format.ts";
+import { by, count, duration, plural, resources, size, when } from "../format.ts";
 
 const PREVIEW_BYTES = 64 * 1024;
-/** How much of stderr the head keeps at most (see the poll script). */
-const STDERR_TAIL = 500;
+/** How many bytes of a failed task's output the head keeps (see the poll script): all of it, if it is no longer. */
+const KEPT = { stderr: { first: 1024, last: 3072 }, stdout: { first: 0, last: 1024 } };
+/** Of other tasks, and of those that failed before more was kept, it keeps this much of the end of stderr. */
+const KEPT_OF_OTHERS = 500;
 
 /**
  * What a task's files belong to, beyond the task: the attempt that wrote
@@ -42,6 +44,30 @@ function Preview({ task, file, live }: { task: Task; file: FileEntry; live: bool
           {preview.data.truncated && <Text size="xs" c="dimmed" mt={4}>The first {PREVIEW_BYTES / 1024} kB. Download the file to see all of it.</Text>}
         </>
       )}
+    </div>
+  );
+}
+
+/** What the head kept of a task's stderr or stdout, in which it wrote `bytes`; null: that was not recorded. */
+function Kept({ name, bytes, start = null, end }: { name: "stderr" | "stdout"; bytes: number | null; start?: string | null; end: string | null }) {
+  if (end === null) return null;
+  const { first, last } = KEPT[name];
+  const leftOut = (bytes ?? 0) - first - last;
+  const what =
+    bytes === null ? `Up to the last ${KEPT_OF_OTHERS} bytes`
+    : leftOut <= 0 ? `All ${plural(bytes, "byte")}`
+    : `${first ? `The first ${first / 1024} kB and the` : "The"} last ${last / 1024} kB of ${count(bytes)} bytes`;
+  return (
+    <div>
+      <Title order={5} mb={4}>{start === null ? "End" : "Start and end"} of {name}</Title>
+      <Text size="xs" c="dimmed" mb={4}>{what} as text, kept by the head when the task exited.</Text>
+      {start !== null && (
+        <>
+          <Code block className="mono mono-block">{start}</Code>
+          <Text size="xs" c="dimmed" my={4}>{plural(leftOut, "byte")} left out</Text>
+        </>
+      )}
+      <Code block className="mono mono-block">{end}</Code>
     </div>
   );
 }
@@ -95,13 +121,8 @@ function Details({ task, mayChange }: { task: Task; mayChange: boolean }) {
         </div>
       )}
       <TaskHistory task={task} />
-      {task.stderrTail && (
-        <div>
-          <Title order={5} mb={4}>End of stderr</Title>
-          <Text size="xs" c="dimmed" mb={4}>Up to the last {STDERR_TAIL} bytes as text, kept by the head when the task exited.</Text>
-          <Code block className="mono mono-block">{task.stderrTail}</Code>
-        </div>
-      )}
+      <Kept name="stderr" bytes={task.stderrBytes} start={task.stderrHead} end={task.stderrTail} />
+      <Kept name="stdout" bytes={task.stdoutBytes} end={task.stdoutTail} />
       {env.length > 0 && (
         <div>
           <Title order={5} mb={4}>Environment</Title>

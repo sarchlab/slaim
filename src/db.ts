@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { addressKey, type Login, type PartitionSize } from "./executor/types.ts";
+import { addressKey, NOTHING_KEPT, type KeptOutput, type Login, type PartitionSize } from "./executor/types.ts";
 import { addCounts, COUNT_EVENTS, isCount, type PolicyEvent } from "./policy/events.ts";
 import { nextDue, type Repeat } from "./recurrence.ts";
 import { DEFAULT_PARAMS, type Resources, type SchedulerParams } from "./scheduler.ts";
@@ -35,6 +35,12 @@ const STEPS = [
   "ALTER TABLE tasks ADD COLUMN runTag TEXT;",
   // To 17: named Slurm clusters. Bind compatible registrations after creating the cluster table.
   "ALTER TABLE machines ADD COLUMN cluster TEXT REFERENCES slurm_clusters(name);",
+  // To 18: more is kept of what a failed task printed, and failures are grouped by what is alike in their lines
+  // (Store.groupFailures). Of the failed tasks that are there no more is known.
+  `ALTER TABLE tasks ADD COLUMN stderrHead TEXT;
+   ALTER TABLE tasks ADD COLUMN stderrBytes INTEGER;
+   ALTER TABLE tasks ADD COLUMN stdoutTail TEXT;
+   ALTER TABLE tasks ADD COLUMN stdoutBytes INTEGER;`,
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
@@ -187,18 +193,24 @@ CREATE TABLE IF NOT EXISTS tasks (
   finishedAt INTEGER,
   stderrTail TEXT,                 -- text decoded from the end of stderr, read when the task exited
   errorLine TEXT,                  -- the last line of that; of a task that failed without having run, why
-  failureKey TEXT,                 -- of a failed task: names its group, by exit code and that line
+  failureKey TEXT,                 -- of a failed task: names its group, by exit code and what is alike in that line
   bookedMemoryMb REAL,             -- set aside for it on its machine, as the policy agent decided when it put it in the machine's queue; null while queued
   askMinutes INTEGER,              -- on a partition of a Slurm cluster: how long Slurm is to let it run, if the policy agent decided that then; null: it did not
   node TEXT,                       -- on a partition of a Slurm cluster: the node on which it runs or ran, once known
   slurmReason TEXT,                -- this and the next one count only while it waits in Slurm: why, in Slurm's words
   slurmStartsAt INTEGER,           -- and when Slurm expects to start it
-  takeBackUntil INTEGER            -- the last answer of Slurm was that it waits there, and counts until then (Store.dequeue); null: there was none, or another
+  takeBackUntil INTEGER,           -- the last answer of Slurm was that it waits there, and counts until then (Store.dequeue); null: there was none, or another
+  stderrHead TEXT,                 -- this and the next ones only of a task that exited with an error, and not of one from before version 18 (KeptOutput)
+  stderrBytes INTEGER,
+  stdoutTail TEXT,
+  stdoutBytes INTEGER
 );
 -- Holds all that is read of each task to sum up a job (Store.tasksByState) or
 -- what its tasks were seen to use (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS tasks_job_state ON tasks(jobId, state, fingerprint, memoryMb, peakMemoryMb, cores, gpus, diskMb);
 CREATE INDEX IF NOT EXISTS tasks_job_finished ON tasks(jobId, finishedAt);
+-- Holds all that is read of each task to tell where a job's tasks fail and where they succeed (Store.failures, Store.countSucceeded).
+CREATE INDEX IF NOT EXISTS tasks_job_ended ON tasks(jobId, state, machine, failureKey, finishedAt) WHERE state = 'succeeded' OR state = 'failed';
 CREATE INDEX IF NOT EXISTS tasks_state_finished ON tasks(state, finishedAt);
 CREATE INDEX IF NOT EXISTS tasks_machine_state ON tasks(machine, state);
 -- The global queue of each job, in submission order (Store.enqueue), and each machine's queue in its order.
@@ -658,9 +670,16 @@ export interface Task extends Resources {
   placedAt: number | null;
   startedAt: number | null;
   finishedAt: number | null;
-  /** The last bytes of the task's stderr, read when it exited; null before that. */
+  /** The end of the task's stderr, read when it exited: of a failed one up to 3 KB, or all of it if that is no more than 4 KB; of others, and of those that failed before more was kept, up to 500 bytes. Null before it exited, and if it wrote none. */
   stderrTail: string | null;
-  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and line are grouped. */
+  /** This and the next three only of a failed task, else null: the first 1 KB of a stderr of more than 4 KB. */
+  stderrHead: string | null;
+  /** How much it wrote to stderr; null also if it failed before this was recorded. */
+  stderrBytes: number | null;
+  /** The last 1 KB of its stdout, and how much it wrote there. */
+  stdoutTail: string | null;
+  stdoutBytes: number | null;
+  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and a line that is alike are grouped. */
   errorLine: string | null;
   /** Of a failed task: its failure group's key (see `failureKey`). */
   failureKey: string | null;
@@ -1069,10 +1088,22 @@ export interface FailureGroup {
   key: string;
   /** Null if they did not run. */
   exitCode: number | null;
+  /** That of one of them: the others' may have other numbers and paths (see `failureKey`). */
   errorLine: string | null;
   tasks: number;
   /** When the last of them finished. */
   lastAt: number;
+}
+
+/** Those of a failure group on one machine; with null those that did not run. */
+export interface FailuresThere {
+  machine: string | null;
+  key: string;
+  tasks: number;
+  firstAt: number;
+  lastAt: number;
+  /** One of them. */
+  taskId: number;
 }
 
 /** How a job is getting on: what `GET /api/jobs/<id>/summary` returns. */
@@ -1167,14 +1198,24 @@ export interface WaitingJob {
   since: number;
 }
 
+/** An absolute path, but not what follows the host in a web address. */
+const PATH = /(?<![\w./]|:(?=\/\/))\/(?:[^\s'",:;()[\]<>/]*\/)+([^\s'",:;()[\]<>/]+)/g;
+/** First a number that says what went wrong, which stays; then what does not: names of temporary files, hex strings, and other numbers. */
+const VARIES =
+  /((?<![a-z])(?:exit|return|error|status)?[ _-]?(?:status|code|signal|errno)["']?[\s:=(]{0,3}(?:0x[\da-f]+|-?\d+))|(?<![\da-z])(?:tmp[.\w]?\w{6,}|(?:0x[\da-f]+|[\da-f]{8,}(?:-[\da-f]{4,})*)(?![\da-z]|\.\d))|-?\d+(?:\.\d+)*(?:e[-+]?\d+)?/gi;
+
+/** An error line without what may differ from task to task though the error is the same: of paths only the last part stays, of numbers and random names nothing. */
+export const alikeLine = (line: string): string => line.replace(PATH, "…/$1").replace(VARIES, (_, stays?: string) => stays ?? "#");
+
 /**
- * Names a group of failures: those with the same exit code and the same
- * whole last line of stderr; without an exit code, tasks that did not run for
- * the same reason. A hash, so that a filter by group puts no task output in
- * addresses or logs.
+ * Names a group of failures: those with the same exit code whose last lines
+ * of stderr are alike (`alikeLine`); without an exit code, tasks that did not
+ * run for the same reason. A hash, so that a filter by group puts no task
+ * output in addresses or logs. A change of what is alike needs a step (see
+ * STEPS) that names all groups anew: else one error shows as two.
  */
 export function failureKey(exitCode: number | null, line: string | null): string {
-  return createHash("sha256").update(`${exitCode}\n${line ?? ""}`).digest("base64url").slice(0, 16);
+  return createHash("sha256").update(`${exitCode}\n${line === null ? "" : alikeLine(line)}`).digest("base64url").slice(0, 16);
 }
 
 const sorted = (record: Record<string, string>) => Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -1206,7 +1247,7 @@ export function contentHash(
 /** The last non-empty line of a text; what groups failures. */
 export function lastLine(text: string | null): string | null {
   const lines = (text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  // Whole, so that failures differing late in a long line stay apart; pages shorten it for display.
+  // Whole, so that failures differing late in a long line stay apart; it is shortened where it is shown.
   return lines.length ? lines.at(-1)! : null;
 }
 
@@ -1418,7 +1459,9 @@ export class Store {
     // Together, so that a head stopped in between leaves no tables without their version, nor a database half converted.
     this.transaction(() => {
       this.db.exec([...steps, SCHEMA, `PRAGMA user_version = ${SCHEMA_VERSION}`].join(";\n"));
-      if (steps.length && SCHEMA_VERSION - steps.length < 17) this.groupPartitions();
+      const before = SCHEMA_VERSION - steps.length;
+      if (before < 17) this.groupPartitions();
+      if (before < 18) this.groupFailures();
       // Early cluster settings lacked an identity independent of the reusable name.
       for (const { name } of this.all<{ name: string }>("SELECT name FROM slurm_clusters WHERE json_extract(settings, '$.registration') IS NULL")) {
         this.run("UPDATE slurm_clusters SET settings = json_set(settings, '$.registration', ?) WHERE name = ?", randomUUID(), name);
@@ -1651,6 +1694,12 @@ export class Store {
       this.addCluster({ name, host, port, workDir, jumpHost, transfer: null, transferLimit: 3 });
       for (const p of partitions) this.updateMachine(p.name, { cluster: name });
     }
+  }
+
+  /** Names the groups of the failed tasks that are there by the present rule. */
+  private groupFailures(): void {
+    this.db.function("failure_key", failureKey as (...args: SQLOutputValue[]) => string);
+    this.run("UPDATE tasks SET failureKey = failure_key(exitCode, errorLine) WHERE state = 'failed'");
   }
 
   addCluster({ name, ...settings }: Omit<SlurmCluster, "registration">): SlurmCluster {
@@ -2356,6 +2405,21 @@ export class Store {
     );
   }
 
+  /** A job's failed tasks, those that are alike on one machine together. */
+  failures(jobId: number): FailuresThere[] {
+    // This and the next one read the index tasks_job_ended alone.
+    return this.all<FailuresThere>(
+      `SELECT machine, failureKey AS key, count(*) AS tasks, min(finishedAt) AS firstAt, max(finishedAt) AS lastAt, max(id) AS taskId
+       FROM tasks WHERE jobId = ? AND state = 'failed' GROUP BY machine, failureKey`,
+      jobId,
+    );
+  }
+
+  /** How many of a job's tasks succeeded on a machine. */
+  countSucceeded(jobId: number, machine: string): number {
+    return this.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE jobId = ? AND state = 'succeeded' AND machine = ?", jobId, machine)!.n;
+  }
+
   /** How often Slurm ended a task of the job as its time was up. */
   countOutOfTime(jobId: number): number {
     return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE jobId = ? AND reason = 'time_limit'", jobId)!.n;
@@ -2734,14 +2798,16 @@ export class Store {
     this.run("UPDATE tasks SET peakMemoryMb = max(coalesce(peakMemoryMb, 0), ?) WHERE id = ?", peakMemoryMb, id);
   }
 
-  /** The task exited; `stderrTail` is a text preview of the end of its stderr. */
-  finishTask(id: number, exitCode: number, stderrTail: string | null = null): void {
+  /** The task exited, and left this output. */
+  finishTask(id: number, exitCode: number, output: Partial<KeptOutput> = {}): void {
+    const { stderrTail, stderrHead, stderrBytes, stdoutTail, stdoutBytes } = { ...NOTHING_KEPT, ...output };
     this.transaction(() => {
       const state = exitCode === 0 ? "succeeded" : "failed";
       this.record(state, "exited", "t.id = ? AND t.state = 'running'", [id], { exitCode });
       this.run(
-        "UPDATE tasks SET state = ?, exitCode = ?, finishedAt = ?, stderrTail = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ? AND state = 'running'",
-        state, exitCode, Date.now(), stderrTail, lastLine(stderrTail), exitCode === 0 ? null : failureKey(exitCode, lastLine(stderrTail)), id,
+        `UPDATE tasks SET state = ?, exitCode = ?, finishedAt = ?, stderrTail = ?, stderrHead = ?, stderrBytes = ?, stdoutTail = ?, stdoutBytes = ?,
+           errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ? AND state = 'running'`,
+        state, exitCode, Date.now(), stderrTail, stderrHead, stderrBytes, stdoutTail, stdoutBytes, lastLine(stderrTail), exitCode === 0 ? null : failureKey(exitCode, lastLine(stderrTail)), id,
       );
     });
   }
@@ -2896,8 +2962,10 @@ export class Store {
     const etaMs = job.cancelled || left === 0 ? 0 : recent > 0 ? Math.round((left / recent) * window) : null;
 
     const failureGroups = this.all<FailureGroup>(
-      `SELECT failureKey AS key, min(exitCode) AS exitCode, min(errorLine) AS errorLine, count(*) AS tasks, max(finishedAt) AS lastAt FROM tasks
-       WHERE jobId = ? AND state = 'failed' GROUP BY failureKey ORDER BY tasks DESC, lastAt DESC LIMIT ?`,
+      `SELECT key, exitCode, errorLine, g.tasks, lastAt FROM (
+         SELECT failureKey AS key, count(*) AS tasks, max(finishedAt) AS lastAt, max(id) AS one FROM tasks
+         WHERE jobId = ? AND state = 'failed' GROUP BY failureKey ORDER BY tasks DESC, lastAt DESC LIMIT ?
+       ) g JOIN tasks t ON t.id = g.one ORDER BY g.tasks DESC, lastAt DESC`,
       jobId, FAILURE_GROUPS,
     );
     const allGroups = this.get<{ n: number }>(

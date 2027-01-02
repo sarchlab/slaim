@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { describe, expect, it, vi } from "vitest";
 import { parsePoll, parseProbe } from "../src/executor/slurm.ts";
-import { PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
+import { NOTHING_KEPT, PartitionError, type SlurmTarget, type Target } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
 import { LocalExecutor } from "./local-executor.ts";
 
@@ -757,6 +757,24 @@ until [ $(wc -l < ${log}) -ge 8 ] || [ $tries = 400 ]; do sleep 0.05; tries=$((t
       c.queue(...dirs.map((dir): [string, string, string, string, string] => [dir, "FAILED", "0:07", "N/A", dir]));
       const { tasks } = await c.poll(dirs);
       expect(dirs.map((dir) => tasks.get(dir))).toMatchObject(dirs.map((dir) => ({ state: "exited", exitCode: 1, ranMs: 7000, stderrTail: said(dir) })));
+    });
+
+    it("brings more of a failed task than of one that succeeded, as from other machines, and reads no output of those that go on", async () => {
+      const c = cluster();
+      const [failed, whole, well, runs] = many(4) as [string, string, string, string];
+      const long = (bytes: number) => Array.from({ length: bytes }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
+      const exited = (exitCode: number, stderr: string) => ({ ".slaim/exit_code": `${exitCode}\n`, stderr, stdout: long(2000) });
+      leave(c, failed, exited(3, long(4097)));
+      leave(c, whole, exited(3, long(4096)));
+      leave(c, well, exited(0, long(4097)));
+      leave(c, runs, { stderr: long(4097) });
+      c.queue([failed, "FAILED"], [whole, "FAILED"], [well, "COMPLETED"], [runs, "RUNNING"]);
+      const { tasks } = await c.poll([failed, whole, well, runs]);
+      const stdout = { stdoutTail: long(2000).slice(-1024), stdoutBytes: 2000 };
+      expect(tasks.get(failed)).toMatchObject({ exitCode: 3, stderrTail: long(4097).slice(-3072), stderrHead: long(1024), stderrBytes: 4097, ...stdout });
+      expect(tasks.get(whole)).toMatchObject({ exitCode: 3, stderrTail: long(4096), stderrHead: null, stderrBytes: 4096, ...stdout });
+      expect(tasks.get(well)).toMatchObject({ exitCode: 0, ...NOTHING_KEPT, stderrTail: long(4097).slice(-500) });
+      expect(tasks.get(runs)).not.toHaveProperty("stderrTail");
     });
 
     it("fails if it cannot tell of some, whichever they are", async () => {

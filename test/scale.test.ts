@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { FAILURE_GROUPS, USAGE_KEEP_MS, USAGE_SAMPLE_MS, lastLine, type NewJob, type NewTask } from "../src/db.ts";
+import { alikeLine, FAILURE_GROUPS, lastLine, type NewJob, type NewTask, USAGE_KEEP_MS, USAGE_SAMPLE_MS } from "../src/db.ts";
 import { machineUse } from "../src/views.ts";
 import { anySize, dir, job, startOn, testCluster } from "./helpers.ts";
 
@@ -86,12 +86,52 @@ describe("paged and filtered lists", () => {
     const shared = "E".repeat(320);
     store.listTasks({ jobId: id, limit: 3 }).forEach((t, i) => {
       startOn(store, t, "m1");
-      store.finishTask(t.id, 1, `${shared} ${i === 2 ? "b" : "a"}\n`);
+      store.finishTask(t.id, 1, { stderrTail: `${shared} ${i === 2 ? "b" : "a"}\n` });
     });
     const groups = store.jobProgress(id)!.failureGroups;
     expect(groups.map((g) => [g.errorLine, g.tasks])).toEqual([[`${shared} a`, 2], [`${shared} b`, 1]]);
     expect(groups[0]!.key).not.toBe(groups[1]!.key);
     expect(store.countTasks({ jobId: id, failure: groups[1]!.key })).toBe(1);
+  });
+
+  it("groups failures whose last lines differ only in numbers, paths and random names, and shows the line of one", () => {
+    const store = testCluster().slaim.store;
+    const lines = [
+      "ValueError: cell[0]: step 4 row 2: token 262 score 11.21875", "ValueError: cell[17]: step 12 row 0: token 9 score -3.5e-07",
+      "Command '['bash', PosixPath('/srv/work/jobs/3/8-0-3f9a2c1b5d7e8064/helper.sh'), 'tier5']' returned non-zero exit status 128.", "Command '['bash', PosixPath('/srv/work/jobs/3/912-1-b07c44de19a3f256/helper.sh'), 'tier7']' returned non-zero exit status 128.",
+    ];
+    const id = store.createJob(newJob(lines.map((command) => ({ command, fingerprint: "x" }))));
+    store.listTasks({ jobId: id, limit: 9 }).forEach((t) => (startOn(store, t, "m1"), store.finishTask(t.id, 1, { stderrTail: `${t.command}\n` })));
+    const groups = store.jobProgress(id)!.failureGroups;
+    expect(groups.map((g) => g.tasks)).toEqual([2, 2]);
+    for (const g of groups) {
+      const tasks = store.listTasks({ jobId: id, failure: g.key, limit: 9 });
+      expect(tasks.map((t) => t.command)).toContain(g.errorLine);
+      expect(tasks).toHaveLength(2);
+    }
+  });
+
+  it.each([
+    ["FileNotFoundError: [Errno 2] No such file or directory: '/home/ada/run/17/tool'", "FileNotFoundError: [Errno 2] No such file or directory: '…/tool'"],
+    ["PermissionError: [Errno 13] Permission denied: 'incoming/source.tar'", "PermissionError: [Errno 13] Permission denied: 'incoming/source.tar'"],
+    ["Command '['./sim', '-out=/tmp/tmpab12cd34/output/replay.json']' died with <Signals.SIGKILL: 9>.", "Command '['./sim', '-out=…/replay.json']' died with <Signals.SIGKILL: #>."],
+    ["Command './sim' timed out after 3599.858980715275 seconds", "Command './sim' timed out after # seconds"],
+    ["IncompleteRead(80117760 bytes read, 12345678.25 more)", "IncompleteRead(# bytes read, # more)"],
+    ["rm: cannot remove '/home/ada/.venv/lib/python3.12/site-packages': Directory not empty", "rm: cannot remove '…/site-packages': Directory not empty"],
+    ["exited with code=137, signal 9, errno = 28, exit_code: -11, HTTP status code 503", "exited with code=137, signal 9, errno = 28, exit_code: -11, HTTP status code 503"],
+    ["barcode 12345, opcode 12 at 0x7ffdeadbeef", "barcode #, opcode # at #"],
+    ["cannot open tmpab12cd34, tmp.Ab12Cd34Ef or run_3f9a2c1b", "cannot open #, # or run_#"],
+    ["worker 550e8400-e29b-41d4-a716-446655440000 lost", "worker # lost"],
+    ["no route to https://data.example.com/a/b and https://other.example.com/a/b", "no route to https://data.example.com/a/b and https://other.example.com/a/b"],
+    ["AssertionError", "AssertionError"],
+  ])("takes %s for alike with what differs only in what it replaces", (line, alike) => {
+    expect(alikeLine(line)).toBe(alike);
+  });
+
+  it("does not take long over a line made to be slow", () => {
+    const start = performance.now();
+    for (const part of ["/", "/a", "1.", "code:", "deadbeef-", "tmp", "f"]) alikeLine(part.repeat(4096) + "!");
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it("pages all tasks in submission order across jobs without repeats", () => {
@@ -245,15 +285,16 @@ describe("job summary", () => {
     const store = c.slaim.store;
     // 25 groups: group g has g + 1 failed tasks, so groups 5..24 are the largest 20.
     const tasks = Array.from({ length: 25 }, (_, g) => Array.from({ length: g + 1 }, () => ({ command: `./run ${g}`, fingerprint: "./run _", group: g }))).flat();
+    const letter = (g: number) => String.fromCharCode(65 + g);
     const id = store.createJob(newJob(tasks));
     store.listTasks({ jobId: id, limit: tasks.length }).forEach((t, i) => {
       startOn(store, t, "m1");
-      store.finishTask(t.id, 1, `error ${tasks[i]!.group}\n`);
+      store.finishTask(t.id, 1, { stderrTail: `error ${letter(tasks[i]!.group)}\n` });
     });
     const progress = store.jobProgress(id)!;
     expect(progress.failureGroups).toHaveLength(FAILURE_GROUPS);
-    expect(progress.failureGroups[0]).toMatchObject({ errorLine: "error 24", tasks: 25 });
-    expect(progress.failureGroups.at(-1)).toMatchObject({ errorLine: "error 5", tasks: 6 });
+    expect(progress.failureGroups[0]).toMatchObject({ errorLine: "error Y", tasks: 25 });
+    expect(progress.failureGroups.at(-1)).toMatchObject({ errorLine: "error F", tasks: 6 });
     expect(progress.otherFailures).toEqual({ groups: 5, tasks: 1 + 2 + 3 + 4 + 5 });
   });
 

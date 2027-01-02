@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { LEFT_BEHIND, NOT_FOUND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
-import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
+import { PartitionError, type GoneReason, type KeptOutput, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
 export const NO_ANSWER = 255;
@@ -362,7 +362,7 @@ tell() {
     pk=$(peak "$t")
   fi
   say
-  if [ -n "$code" ]; then stderr "$t"; fi
+  if [ -n "$code" ]; then output "$t" "$code"; fi
 }
 ${inParts("cancel", "live", kill)}
 ${inParts("tell", "over", watch)}
@@ -380,7 +380,7 @@ function seconds(time: string): number | null {
 /** What has become of a task attempt; null as long as that cannot be said. `starts`: when it did or will, and why not yet. */
 function statusOf(
   [, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[],
-  stderrTail: string | null,
+  kept: KeptOutput,
   starts: { at: number | null; reason: string | null } = { at: null, reason: null },
 ): TaskStatus | null {
   const ranSeconds = seconds(ran);
@@ -401,16 +401,16 @@ function statusOf(
   // There may be one that is not seen yet, and it may be 0.
   if (exitCode === null && lost === "-") return null;
   // Its command has ended by itself, and well: whatever else Slurm says of the job, to run it again would repeat finished work.
-  if (exitCode === 0) return { state: "exited", exitCode, stderrTail, ...what };
+  if (exitCode === 0) return { state: "exited", exitCode, ...kept, ...what };
   if (state === "TIMEOUT") return gone("time_limit");
   const endedByItself = state === "COMPLETED" || state === "FAILED";
   if (state !== "-" && !endedByItself) return gone();
-  if (exitCode !== null) return { state: "exited", exitCode, stderrTail, ...what };
+  if (exitCode !== null) return { state: "exited", exitCode, ...kept, ...what };
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
 export function parsePoll(output: string, watch: string[], kill: string[], now = Date.now()): PollResult {
-  const { tasks: lines, stderr } = pollLines(output);
+  const { tasks: lines, kept } = pollLines(output);
   const clock = fields(output).get("clock");
   const starts = new Map(
     output.split("\n").flatMap((line) => {
@@ -419,7 +419,7 @@ export function parsePoll(output: string, watch: string[], kill: string[], now =
     }),
   );
   const statuses = lines.flatMap((line) => {
-    const status = statusOf(line, stderr.get(line[0]!) ?? null, starts.get(line[0]!));
+    const status = statusOf(line, kept(line[0]!), starts.get(line[0]!));
     return status ? [[line[0]!, status] as const] : [];
   });
   const told = new Set(lines.map(([dir]) => dir));
@@ -430,7 +430,7 @@ export function parsePoll(output: string, watch: string[], kill: string[], now =
   };
 }
 
-const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];
+const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "head", "tail", "wc", "od"];
 
 /** What a new task is taken to need when Slurm is asked by when it would start one. */
 const SMALL = { cores: 1, memoryMb: 2048 };

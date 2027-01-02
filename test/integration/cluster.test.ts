@@ -356,11 +356,17 @@ describe.skipIf(!hasDocker)("cluster of sshd containers", () => {
 
   it("marks a task that exits non-zero as failed and keeps its output", async () => {
     const { jobId, taskId } = await submit("echo boom >&2; exit 7");
-    expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", exitCode: 7 });
+    expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", exitCode: 7, stderrTail: "boom\n", stderrHead: null, stderrBytes: 5, stdoutTail: null, stdoutBytes: 0 });
     expect((await api("GET", `/api/jobs/${jobId}`)).body.state).toBe("failed");
     expect((await api("GET", `/api/tasks/${taskId}/files/stderr`)).body).toBe("boom\n");
     await new Promise((r) => setTimeout(r, 1500));
     expect((await api("GET", `/api/tasks/${taskId}`)).body).toMatchObject({ state: "failed", attempt: 0 }); // not retried
+    // Of more than 4 KB the head keeps the start and the end.
+    const lines = Array.from({ length: 3000 }, (_, i) => `${i + 1}\n`).join("");
+    const long = await submit("seq 3000 >&2; seq 3000; exit 7");
+    expect(await waitFor(long.taskId, finished)).toMatchObject({
+      state: "failed", stderrHead: lines.slice(0, 1024), stderrTail: lines.slice(-3072), stderrBytes: lines.length, stdoutTail: lines.slice(-1024), stdoutBytes: lines.length,
+    });
   });
 
   it("measures peak memory and shows the mismatch with the declaration", async () => {

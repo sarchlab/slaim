@@ -119,11 +119,11 @@ export class TaskPolls {
       // First, for the task's history.
       if (status.ranMs) this.store.recordRunTime(task.id, status.ranMs);
       if (status.state === "gone") return this.lose(machine, task, status);
-      const { exitCode, stderrTail } = status;
+      const { exitCode } = status;
       this.store.confirmTaskStart(task.id);
       // One too short to be sampled used next to nothing.
       this.store.recordTaskPeak(task.id, status.peakMemoryMb ?? 0);
-      this.store.finishTask(task.id, exitCode, stderrTail);
+      this.store.finishTask(task.id, exitCode, status);
       const succeeded = exitCode === 0 ? 1 : 0;
       this.emit({ type: "tasks_finished", jobId: task.jobId, machine: machine.name, succeeded, failed: 1 - succeeded, cancelled: 0 });
     });

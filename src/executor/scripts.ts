@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
-import { transferScope, type Target, type CachedFile, type OutputFile, type PollResult, type ProbeResult, type TaskSpec, type TaskStatus } from "./types.ts";
+import { NOTHING_KEPT, transferScope, type Target, type CachedFile, type KeptOutput, type OutputFile, type PollResult, type ProbeResult, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /**
  * The POSIX sh scripts that slaim runs on workers, and parsers for their
@@ -261,22 +261,48 @@ fi
 ${freeDisk('"$HOME"')}
 `.trim();
 
-/** How much of an exited task's stderr the poll brings back (as hex, so that any bytes fit on one line). */
+/**
+ * How many bytes of an exited task's output the poll brings back: of one that
+ * succeeded the end of its stderr. Of one that failed the start of its stderr,
+ * where the cause often is, and the end, or all of it if it is no longer than
+ * both, and the end of its stdout, where some programs write their errors.
+ */
 export const STDERR_TAIL_BYTES = 500;
+export const FAILED = { stderrHead: 1024, stderrTail: 3072, stdoutTail: 1024 };
+/** So much of its stderr is brought back whole. */
+export const STDERR_WHOLE = FAILED.stderrHead + FAILED.stderrTail;
 
 /**
  * What the task attempt in DIR has left: `peak DIR` prints its peak memory,
- * `stderr DIR` a line for the poll with the end of its stderr. Both read
- * regular files only: the task can reach .slaim, and may have made either a
- * FIFO or a link, and reading that could block the poll of all the others.
+ * `output DIR EXIT_CODE` lines for the poll with what is kept of its output, as
+ * hex, so that any bytes fit on one line: `stderr DIR HEX`, and if it failed
+ * `stderr DIR HEX SIZE`, `stdout DIR HEX SIZE`, and `head DIR HEX` with the
+ * start of a long stderr. Both read regular files only: the task can reach
+ * .slaim, and may have made any of them a FIFO or a link, and reading that could
+ * block the poll of all the others.
  */
 export const LEFT_BEHIND = `
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
 peak() {
-  if [ -f "$1/.slaim/peak_kb" ] && [ ! -L "$1/.slaim/peak_kb" ]; then cat "$1/.slaim/peak_kb" 2>/dev/null; fi
+  if plain "$1/.slaim/peak_kb"; then cat "$1/.slaim/peak_kb" 2>/dev/null; fi
 }
-stderr() {
-  if [ -f "$1/stderr" ] && [ ! -L "$1/stderr" ]; then
-    echo "stderr $1 $(tail -c ${STDERR_TAIL_BYTES} "$1/stderr" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n')"
+hex() { od -An -v -tx1 | tr -d ' \\n'; }
+output() {
+  if plain "$1/stderr"; then
+    size= last=${STDERR_TAIL_BYTES}
+    if [ "$2" != 0 ]; then
+      size=$(wc -c 2>/dev/null < "$1/stderr") last=${STDERR_WHOLE}
+      if [ \${size:-0} -gt $last ]; then
+        last=${FAILED.stderrTail}
+        echo "head $1 $(head -c ${FAILED.stderrHead} "$1/stderr" 2>/dev/null | hex)"
+      fi
+    fi
+    # Without quotes, as some systems' wc puts spaces before the number.
+    echo "stderr $1 $(tail -c $last "$1/stderr" 2>/dev/null | hex)" $size
+  fi
+  if [ "$2" != 0 ] && plain "$1/stdout"; then
+    size=$(wc -c 2>/dev/null < "$1/stdout")
+    echo "stdout $1 $(tail -c ${FAILED.stdoutTail} "$1/stdout" 2>/dev/null | hex)" $size
   fi
 }
 `.trim();
@@ -317,7 +343,7 @@ for t in ${watch.map(sq).join(" ")}; do
   fi
   pk=$(peak "$t")
   echo "task $t $st \${pk:--} $now"
-  case "$st" in exited*) stderr "$t" ;; esac
+  case "$st" in exited*) output "$t" "\${st#exited }" ;; esac
 done
 ${METRICS}
 echo done
@@ -345,31 +371,34 @@ export function number(map: Map<string, string>, key: string): number {
 /** Kilobytes as a poll prints them, in MB; null for `-`. */
 export const mb = (kb: string | undefined): number | null => (kb === undefined || kb === "-" ? null : Number(kb) / 1024);
 
-/** What a poll prints of tasks: the fields after `task` of each, and the end of the stderr of those that left one, by run directory. */
-export function pollLines(output: string): { tasks: string[][]; stderr: Map<string, string> } {
+/** What a poll prints of tasks: the fields after `task` of each, and what there is of the output of one, by run directory. */
+export function pollLines(output: string): { tasks: string[][]; kept: (dir: string) => KeptOutput } {
   const lines = output.trim().split("\n");
   if (lines.at(-1) !== "done") throw new Error("incomplete poll output");
   const tasks: string[][] = [];
-  const stderr = new Map<string, string>();
+  const kept = new Map<string, KeptOutput>();
+  const of = (dir: string) => kept.get(dir) ?? NOTHING_KEPT;
   for (const line of lines) {
     const [kind, ...rest] = line.split(" ");
-    if (kind === "stderr" && rest[0]) {
-      // Cut at an arbitrary byte, so the first character may be broken: it decodes as a replacement character.
-      const text = Buffer.from(rest[1] ?? "", "hex").toString("utf8");
-      if (text) stderr.set(rest[0], text);
-    } else if (kind === "task" && rest[0]) {
-      tasks.push(rest);
-    }
+    const [dir, hex, size] = rest;
+    if (!dir) continue;
+    // Cut at an arbitrary byte, so the first or last character may be broken: it decodes as a replacement character.
+    const text = () => Buffer.from(hex ?? "", "hex").toString("utf8") || null;
+    const bytes = size ? Number(size) : null;
+    if (kind === "task") tasks.push(rest);
+    else if (kind === "head") kept.set(dir, { ...of(dir), stderrHead: text() });
+    else if (kind === "stderr") kept.set(dir, { ...of(dir), stderrTail: text(), stderrBytes: bytes });
+    else if (kind === "stdout") kept.set(dir, { ...of(dir), stdoutTail: text(), stdoutBytes: bytes });
   }
-  return { tasks, stderr };
+  return { tasks, kept: of };
 }
 
 export function parsePoll(output: string): PollResult {
-  const { tasks: lines, stderr } = pollLines(output);
+  const { tasks: lines, kept } = pollLines(output);
   const tasks = new Map<string, TaskStatus>();
   for (const [dir, state, code, peak, now] of lines) {
     const peakMemoryMb = mb(peak);
-    if (state === "exited") tasks.set(dir!, { state, exitCode: Number(code), peakMemoryMb, stderrTail: stderr.get(dir!) ?? null });
+    if (state === "exited") tasks.set(dir!, { state, exitCode: Number(code), peakMemoryMb, ...kept(dir!) });
     else if (state === "running") tasks.set(dir!, { state, peakMemoryMb, memoryMb: mb(now) });
     else if (state === "gone") tasks.set(dir!, { state, peakMemoryMb });
   }
@@ -382,7 +411,7 @@ export function parsePoll(output: string): PollResult {
   };
 }
 
-const REQUIRED_TOOLS = ["curl", "ps", "awk", "nohup", "df", "find", "tar", "tail", "od"];
+const REQUIRED_TOOLS = ["curl", "ps", "awk", "nohup", "df", "find", "tar", "head", "tail", "wc", "od"];
 
 /** Prints which of the tools are not there; leaves them in `missing`. */
 export const missing = (tools: string[]) => `

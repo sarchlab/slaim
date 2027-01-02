@@ -1,8 +1,8 @@
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { MAX_RESULT_BYTES, type ResultFile, type ResultRequest } from "./results.ts";
-import { STDERR_TAIL_BYTES } from "./scripts.ts";
-import { LoginUnavailable, PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
+import { FAILED, STDERR_TAIL_BYTES, STDERR_WHOLE } from "./scripts.ts";
+import { LoginUnavailable, NOTHING_KEPT, PartitionError, type CachedFile, type Executor, type GoneReason, type OutputFile, type PartitionSize, type PollResult, type ProbeResult, type SlurmTarget, type Target, type TaskSpec, type TaskStatus } from "./types.ts";
 
 interface FakeTask {
   spec: TaskSpec;
@@ -99,14 +99,22 @@ export class FakeExecutor implements Executor {
     return undefined;
   }
 
-  /** Ends a running task, which leaves `files`; the end of a `stderr` among them is reported as a real worker does. */
+  /** Ends a running task, which leaves `files`; what there is of `stderr` and `stdout` among them is reported as a real worker does. */
   finish(runDir: string, exitCode: number, peakMemoryMb: number | null = null, files: Record<string, string> = {}): void {
     const t = this.task(runDir);
     if (!t) throw new Error(`no task ${runDir}`);
     for (const [path, content] of Object.entries(files)) t.files.set(path, content);
-    const stderr = t.files.get("stderr");
-    const stderrTail = stderr ? Buffer.from(stderr).subarray(-STDERR_TAIL_BYTES).toString("utf8") : null;
-    t.status = { ...t.status, state: "exited", exitCode, peakMemoryMb, stderrTail };
+    const bytes = (path: string) => Buffer.from(t.files.get(path) ?? "");
+    const text = (part: Buffer) => part.toString("utf8") || null;
+    const [stderr, stdout] = [bytes("stderr"), bytes("stdout")];
+    const long = stderr.length > STDERR_WHOLE;
+    const kept = exitCode === 0
+      ? { ...NOTHING_KEPT, stderrTail: text(stderr.subarray(-STDERR_TAIL_BYTES)) }
+      : {
+          stderrTail: text(long ? stderr.subarray(-FAILED.stderrTail) : stderr), stderrHead: long ? text(stderr.subarray(0, FAILED.stderrHead)) : null, stderrBytes: stderr.length,
+          stdoutTail: text(stdout.subarray(-FAILED.stdoutTail)), stdoutBytes: stdout.length,
+        };
+    t.status = { ...t.status, state: "exited", exitCode, peakMemoryMb, ...kept };
   }
 
   /** What a running task uses at the next polls; by default nothing is told. */
