@@ -88,7 +88,7 @@ describe("the memory booked for a task", () => {
     const refused = { ok: false, error: expect.stringContaining("more than m1 has for tasks: 8 cores, 14745 MB of memory") };
     expect(await book(c, id)).toMatchObject(refused); // what they declare
     expect(await book(c, id, 14_746)).toMatchObject({ ...refused, error: expect.stringContaining("with 14746 MB booked for each") });
-    const { memoryMb } = (snapshot(c.slaim.store) as any).machines.find((m: any) => m.name === "m1");
+    const { memoryMb } = (snapshot(c.slaim.store, (x) => x) as any).machines.find((m: any) => m.name === "m1");
     expect(await book(c, id, memoryMb, 1)).toMatchObject({ ok: true, tasks: 1, bookedMemoryMb: 14_745 }); // all that the agent is told of
     expect(await book(c, id, 4001, 1, "capped")).toMatchObject({ ok: false });
     expect(await book(c, id, 4000, 1, "capped")).toMatchObject({ ok: true, tasks: 1 });
@@ -353,7 +353,7 @@ describe("what the policy agent is shown of memory", () => {
     c.executor.use(dir("2-0"), 3500);
     c.executor.workers.get("m1")!.freeMemoryMb = 9999.6;
     await c.tick();
-    const state = snapshot(c.slaim.store) as any;
+    const state = snapshot(c.slaim.store, (x) => x) as any;
     expect(state.machines[0]).toMatchObject({ memoryMb: 14745, bookedMemoryMb: 6500, measuredFreeMemoryMb: 10000 });
     const used = { measured: 1, medianMb: 1500, highestMb: 1500, aboveDeclared: 1, highestOfRunningMb: 3500 };
     expect(state.activeJobs[0].memoryUsed).toEqual(used);
@@ -424,7 +424,7 @@ describe("what the policy agent is shown of memory", () => {
       startOn(store, t, "m1");
       store.loseTask({ id: t.id, attempt: 0 }, "process_gone", { kill: false });
     }
-    let state = snapshot(store) as any;
+    let state = snapshot(store, (x) => x) as any;
     expect(state.tasksSentBack).toHaveLength(20);
     expect(state.tasksSentBackNotListed).toBe(4);
     expect(state.tasksSentBack.slice(0, 2).map((t: any) => t.taskId)).toEqual([25, 23]);
@@ -446,10 +446,10 @@ describe("what the policy agent is shown of memory", () => {
     // Once it is placed it is not listed; stopped again, its latest entries are.
     for (let attempt = 1; attempt < 4; attempt++) {
       startOn(store, tasks[24]!, "m1");
-      expect((snapshot(store) as any).tasksSentBack[0].taskId).not.toBe(25);
+      expect((snapshot(store, (x) => x) as any).tasksSentBack[0].taskId).not.toBe(25);
       store.loseTask({ id: 25, attempt }, "low_memory", { kill: false, memoryMb: 5000 });
     }
-    state = snapshot(store) as any;
+    state = snapshot(store, (x) => x) as any;
     expect(state.tasksSentBack[0]).toMatchObject({ taskId: 25, earlierEntriesNotShown: 5 });
     expect(state.tasksSentBack[0].history).toHaveLength(8);
     const queried = await tools(c)("query_task", { taskId: 25 });

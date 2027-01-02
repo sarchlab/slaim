@@ -398,7 +398,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
             store.recordTaskPeak(t.id, declares(p, t.idx).memoryMb * r.log(0.3, 0.9));
             const fails = r.next() < plan.failRate;
             const [code, tail] = fails ? (r.next() < 0.85 ? failing : r.pick(p.failures)) : [0, ""];
-            store.finishTask(t.id, code, tail ? `${tail}\n` : null);
+            store.finishTask(t.id, code, fails ? { stderrTail: `${tail}\n`, stderrBytes: tail.length + 1, stdoutBytes: 0 } : {});
           });
         }
         if (plan.cancelled) {
@@ -472,7 +472,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
               start(jobId, t, machine);
               store.recordTaskPeak(t.id, t.memoryMb * 0.6);
             });
-            if (!last || !runningOfLast) at(addedAt + (10 + t.idx % 40) * MINUTE, () => store.finishTask(t.id, 0, null));
+            if (!last || !runningOfLast) at(addedAt + (10 + t.idx % 40) * MINUTE, () => store.finishTask(t.id, 0));
           }
           taskCount += n;
         });
@@ -543,7 +543,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
       at(now - 5.2 * HOUR, () => begin(again, heavy));
       at(now - 4.1 * HOUR, () => {
         store.recordTaskPeak(again.id, 81_500);
-        store.finishTask(again.id, 0, null);
+        store.finishTask(again.id, 0);
         stop(heavy, "epyc-021", 240 * 1024);
       });
       // As if a probe had found less memory there than before.
@@ -610,7 +610,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
         const node = `node${String(1 + (i % 40)).padStart(3, "0")}`;
         if (i < 28) {
           submit(t, "slurm-compute", 8.5, node);
-          at(now - (7 - i / 5) * HOUR, () => store.finishTask(t.id, 0, null));
+          at(now - (7 - i / 5) * HOUR, () => store.finishTask(t.id, 0));
         } else if (i < 78) submit(t, "slurm-compute", 1 + ((i * 7) % 10) / 10, i < 68 ? node : null);
         else if (i < 86) at(now - 20 * MINUTE, () => enqueue(t.jobId, t, "slurm-compute"));
       });

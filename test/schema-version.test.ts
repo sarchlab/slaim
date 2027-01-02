@@ -223,7 +223,7 @@ describe("the database's schema version", () => {
       expect(store.taskHistory(6).map((e) => [e.reason, e.askedMinutes, e.waitedMs])).toEqual([["handed_to_slurm", 60, null], ["time_limit", null, null], ["handed_to_slurm", 1440, null], ["started", 1440, 60000]]);
       expect(store.slurmStarts("cluster", 0, 10)).toEqual([{ at: 63000, jobId: 1, tasks: 1, cores: 2, askedMinutes: 1440, expectedWaitMs: 7000, waitedMs: 60000 }]);
       // What ran out of time before counts too.
-      expect(snapshot(store).activeJobs).toMatchObject([{ id: 1, ranOutOfTime: 1 }]);
+      expect(snapshot(store, (x) => x).activeJobs).toMatchObject([{ id: 1, ranOutOfTime: 1 }]);
       store.deleteMachine("m3");
       expect(Object.keys(store.machineHistory(0).machines).sort()).toEqual(["cluster", "m1"]);
       const notKnown = { cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };
@@ -269,6 +269,47 @@ describe("the database's schema version", () => {
       store.close();
       db.close();
     });
+  });
+
+  /** Version 17, of v0.1.3 and v0.1.4: of a failed task only 500 bytes of stderr were kept, and only the same line made a group. */
+  it("of version 17 is converted, and an error that shows before and after is one group", async () => {
+    const dataDir = tempDir();
+    const path = join(dataDir, "slaim.db");
+    const db = new DatabaseSync(path);
+    db.exec(schemaOf("b19a0a4"));
+    db.exec(`
+      INSERT INTO users (login, createdAt) VALUES ('alice', 1);
+      INSERT INTO machines (name, host, sshUser, workDir, status, cores, memoryMb, gpus, createdAt) VALUES ('m1', 'm1', 'slaim', 'slaim', 'ready', 8, 16000, 0, 1);
+      INSERT INTO sessions (user, openingId, createdAt) VALUES ('alice', 1, 1);
+      INSERT INTO messages (sessionId, author, text, at) VALUES (1, 'alice', '', 1);
+      INSERT INTO jobs (user, sessionId, token, defaultResources, waitingSince, createdAt) VALUES ('alice', 1, 't', '{}', 1, 1);
+      INSERT INTO tasks (jobId, idx, command, cores, memoryMb, gpus, diskMb, fingerprint, commandKey, state, machine, attempt, runTag, exitCode, startedAt, finishedAt, stderrTail, errorLine, failureKey) VALUES
+        (1, 0, './x 0', 1, 100, 0, 0, './x _', 'a', 'failed', 'm1', 0, 'aa', 1, 2, 3, 'step 4 failed', 'step 4 failed', 'old-1'),
+        (1, 1, './x 1', 1, 100, 0, 0, './x _', 'b', 'failed', 'm1', 0, 'bb', 1, 2, 4, 'step 5 failed', 'step 5 failed', 'old-2'),
+        (1, 2, './x 2', 1, 100, 0, 0, './x _', 'c', 'failed', 'm1', 0, 'cc', 2, 2, 5, NULL, NULL, 'old-3'),
+        (1, 3, './x 3', 1, 100, 0, 0, './x _', 'd', 'failed', NULL, 0, NULL, NULL, NULL, 6, NULL, 'no input file in/3.txt was uploaded for the job', 'old-4'),
+        (1, 4, './x 4', 1, 100, 0, 0, './x _', 'e', 'succeeded', 'm1', 0, 'ee', 0, 2, 7, 'a warning', 'a warning', NULL),
+        (1, 5, './x 5', 1, 100, 0, 0, './x _', 'f', 'running', 'm1', 0, 'ff', NULL, 2, NULL, NULL, NULL, NULL);
+      PRAGMA user_version = 17;
+    `);
+    db.close();
+    const store = new Store(path);
+    expect(versionOf(path)).toBe(SCHEMA_VERSION);
+    store.finishTask(6, 1, { stderrTail: "starting\nstep 6 failed\n", stderrBytes: 23, stdoutTail: "6\n", stdoutBytes: 2 });
+    expect(store.jobProgress(1)!.failureGroups).toMatchObject([
+      { exitCode: 1, errorLine: "step 6 failed", tasks: 3 }, { exitCode: null, errorLine: "no input file in/3.txt was uploaded for the job", tasks: 1 }, { exitCode: 2, errorLine: null, tasks: 1 },
+    ]);
+    const unknown = { stderrHead: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null };
+    expect(store.getTask(1)).toMatchObject({ stderrTail: "step 4 failed", errorLine: "step 4 failed", ...unknown });
+    expect(store.getTask(5)).toMatchObject({ stderrTail: "a warning", failureKey: null, ...unknown });
+    store.close();
+    const keys = () => {
+      const again = new Store(path);
+      const keys = [1, 2, 3, 4, 5, 6].map((id) => again.getTask(id)!.failureKey);
+      again.close();
+      return keys;
+    };
+    expect(keys()).toEqual([expect.stringMatching(/^[\w-]{16}$/), keys()[0], expect.any(String), expect.any(String), null, keys()[0]]);
   });
 
   /** Version 15, of v0.1.0: the directory of an attempt was named only by the task and the attempt. */

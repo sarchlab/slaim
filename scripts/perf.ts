@@ -58,7 +58,7 @@ const mixedJobId = slaim.store.transaction(() => {
     slaim.store.startTask(task.id);
     slaim.store.confirmTaskStart(task.id);
     slaim.store.recordTaskPeak(task.id, 300 + (task.idx % 500));
-    slaim.store.finishTask(task.id, 0, null);
+    slaim.store.finishTask(task.id, 0);
   }
   // The other run of each in the machines' queues, 1,000 to a machine, where the dispatcher looks at each.
   for (let k = 0; k * 1000 < MIXED; k++) slaim.store.enqueue({ machine: `epyc-${String((k % 168) + 1).padStart(3, "0")}`, jobId, count: 1000, fit: any });
@@ -141,7 +141,7 @@ console.log(
     `one pass ${scheduleMs.toFixed(0)} ms (${placements.length} placements). Machine views ${viewsMs.toFixed(0)} ms.`,
 );
 
-const [, snapshotMs] = time(() => snapshot(slaim.store));
+const [, snapshotMs] = time(() => snapshot(slaim.store, (x) => x));
 const [, workMs] = time(() => work(slaim.store));
 console.log(`The state that the policy agent is given, once per run: ${snapshotMs.toFixed(0)} ms; of that, how much work each machine has ${workMs.toFixed(0)} ms.`);
 

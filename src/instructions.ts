@@ -264,14 +264,23 @@ differs in part: see section 8.
   waits for an answer to a question in the job's session (section 7).
 - \`GET /api/jobs/<id>/summary\`: counts by task state, finished tasks per
   10 minutes, an estimate of the time left, and failures grouped by exit code
-  and the last line of stderr (those that did not run have \`exitCode\` null,
-  and why in place of that line): the 20 largest groups, each with a \`key\`,
-  and \`otherFailures\` counting the groups and failed tasks past those.
+  and the last line of stderr, whatever the numbers, paths and random names in
+  it; \`errorLine\` is that of one of them (those that did not run have
+  \`exitCode\` null, and why in place of that line): the 20 largest groups,
+  each with a \`key\`, and \`otherFailures\` counting the groups and failed
+  tasks past those.
 - \`GET /api/jobs/<id>/tasks?state=failed&limit=1000&offset=0\`: the tasks,
   with \`state\` as above and \`machine\`: for a pending task the machine in
-  whose queue it waits, else where it runs or ran. A finished task has \`stderrTail\` (a text preview of its stderr: up to
-  the last 500 bytes, decoded as UTF-8; null if stderr was empty or could
-  not be read) and \`errorLine\` (the last line of that, or null; why, if it failed without having run); a failed one has \`failureKey\`.
+  whose queue it waits, else where it runs or ran. A finished task has \`stderrTail\` (a text preview of the end of its stderr,
+  decoded as UTF-8; null if stderr was empty or could not be read) and
+  \`errorLine\` (the last line of that, or null; why, if it failed without having run).
+  Of a task that succeeded the preview is up to 500 bytes. Of a failed one it
+  is all of a stderr of up to 4096 bytes; of a longer one it is the last
+  3072, and \`stderrHead\` has the first 1024. A failed one also has
+  \`stdoutTail\` (up to the last 1024 bytes of its stdout), \`stderrBytes\`
+  and \`stdoutBytes\` (how much it wrote in all) and \`failureKey\`. Those
+  fields are null if it succeeded, and but for \`failureKey\` also if it
+  failed before Slaim kept them: then the preview is up to 500 bytes.
   More filters: \`exitCode=<n>\`, \`failure=<key>\` (one failure group, by
   its key from the summary), \`machine=<name>\` (tasks pending
   on, running on or finished on that machine), \`q=<text in the command or
@@ -301,8 +310,8 @@ for messages of its policy agent as section 7 says.
 
 Outputs stay on the worker, in the task's directory. \`stdout\` and
 \`stderr\` are captured there. The head reads files from the worker when you
-ask; of the outputs it keeps only a short text preview of the end of stderr
-(\`stderrTail\`), not an exact copy. Fetch what you need soon after the job finishes.
+ask; of the outputs it keeps only short text previews (section 4, \`stderrTail\`),
+not an exact copy. Fetch what you need soon after the job finishes.
 
 - \`GET /api/tasks/<taskId>/files\`: list of \`{path, size}\`
 - \`GET /api/tasks/<taskId>/files/<path>\`: one file, e.g. \`.../files/stdout\`
@@ -466,10 +475,10 @@ What is different there:
 - If the cluster enforces memory, Slurm also ends a task that uses more than is
   booked for it (\`memory_limit\`), also if its command ended with 0, as only
   one of its processes may have been killed. It is queued again and starts over.
-- If Slaim could not reach the cluster for some minutes, the reason may be
-  lost: such a task is queued again as \`process_gone\`, or has ended with the
-  exit code that was left behind, e.g. 137 or 143, or 0 although a process was
-  killed.
+- If Slaim could not reach the cluster for some minutes, and the cluster keeps
+  no accounting, the reason may be lost: such a task is queued again as
+  \`process_gone\`, or has ended with the exit code that was left behind, e.g.
+  137 or 143, or 0 although a process was killed.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.

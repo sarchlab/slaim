@@ -6,7 +6,7 @@ import { TaskModal } from "./TaskModal.tsx";
 
 const task = (change: Partial<Task>): Task => ({
   id: 7, jobId: 1, idx: 0, command: "./sim", env: {}, inputs: {}, fingerprint: "./sim", commandKey: "key", cores: 1, memoryMb: 512, gpus: 0, diskMb: 0, state: "running", machine: "epyc-020", node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 1, runTag: "3f9a2c1b5d7e8064", estimateMinutes: null,
-  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
+  exitCode: null, peakMemoryMb: null, placedAt: 1, startedAt: 2, finishedAt: null, stderrTail: null, stderrHead: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
 });
 
 test("the output shown is that of the task's current attempt, and is read again when the task ends", async () => {
@@ -70,6 +70,24 @@ test("a task that failed without having run says why, and its input files are li
   expect(await screen.findByText(`It did not run: ${errorLine}.`)).toBeTruthy();
   expect(await screen.findByText("Failed without having run on marin-1, as an input file was missing")).toBeTruthy();
   expect(screen.getByText(/^sim: bin\/sim-\{os\}-\{arch\}\s+data\/in\.txt: in\/7\.txt$/)).toBeTruthy();
+});
+
+test.each([
+  ["of one that succeeded, or failed before more was kept, the end of stderr", { stderrTail: "the end" }, ["End of stderr", "Up to the last 500 bytes as text, kept by the head when the task exited.", "the end"]],
+  ["all of what a failed one wrote, if that is short", { state: "failed", stderrTail: "x", stderrBytes: 1, stdoutTail: "said", stdoutBytes: 4 },
+    ["All of stderr", "1 byte as text, kept by the head when the task exited.", "x", "All of stdout", "4 bytes as text, kept by the head when the task exited.", "said"]],
+  ["the start and the end of more, with what is left out", { state: "failed", stderrHead: "the start", stderrTail: "the end", stderrBytes: 10_240, stdoutTail: "said", stdoutBytes: 6500 },
+    ["Start and end of stderr", "The first 1 kB and the last 3 kB of 10,240 bytes as text, kept by the head when the task exited.", "the start", "6,144 bytes left out", "the end",
+      "End of stdout", "The last 1 kB of 6,500 bytes as text, kept by the head when the task exited.", "said"]],
+  ["nothing of one that wrote nothing", { state: "failed", stderrBytes: 0, stdoutBytes: 0 }, []],
+] as [string, Partial<Task>, string[]][])("the output that the head kept is shown: %s", async (_, change, texts) => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+    String(input) === "/api/tasks/7" ? new Response(JSON.stringify(task({ state: "succeeded", finishedAt: 3, ...change }))) : new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
+  renderApp(<TaskModal taskId={7} cancelFor={null} onClose={() => {}} />);
+  await screen.findByText("Output files");
+  // In this order, and nothing else of the kind.
+  const found = [...document.querySelectorAll("h5, p, pre")].map((e) => e.textContent!).filter((t) => /std(err|out)|bytes? |^x$|^the (start|end)$|^said$/.test(t));
+  expect(found).toEqual(texts);
 });
 
 test("the files of a task are not asked for while its start is under way: there may be none yet", async () => {

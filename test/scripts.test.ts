@@ -8,7 +8,7 @@ import { text } from "node:stream/consumers";
 import { describe, expect, it, vi } from "vitest";
 import { putInputScript } from "../src/executor/scripts.ts";
 import { SshExecutor } from "../src/executor/ssh.ts";
-import type { Target, TaskStatus } from "../src/executor/types.ts";
+import { NOTHING_KEPT, type Target, type TaskStatus } from "../src/executor/types.ts";
 import { tempDir } from "./helpers.ts";
 import { LocalExecutor } from "./local-executor.ts";
 
@@ -85,22 +85,48 @@ describe("worker scripts on this machine", () => {
     expect(listing).not.toContain(".slaim");
   });
 
-  it("brings back only the end of a long stderr, any bytes intact", async () => {
+  it("brings back only the end of a long stderr of a task that succeeded, any bytes intact", async () => {
     const executor = new LocalExecutor();
-    await executor.startTask(here, { runDir: "14-0", command: `i=0; while [ $i -lt 200 ]; do echo "line $i" >&2; i=$((i+1)); done; printf 'ünïcode end\\n' >&2; exit 2`, env: {} });
+    await executor.startTask(here, { runDir: "14-0", command: `echo done; i=0; while [ $i -lt 200 ]; do echo "line $i" >&2; i=$((i+1)); done; printf 'ünïcode end\\n' >&2`, env: {} });
     const status = await until(executor, "14-0", (s) => s.state === "exited");
     if (status.state !== "exited") throw new Error("not exited");
     expect(Buffer.byteLength(status.stderrTail!)).toBeLessThanOrEqual(500 + 3);
     expect(status.stderrTail!.endsWith("line 199\nünïcode end\n")).toBe(true);
+    expect(status).toMatchObject({ stderrHead: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null });
     // A task that wrote nothing to stderr has no tail.
     await executor.startTask(here, { runDir: "15-0", command: "true", env: {} });
     expect(await until(executor, "15-0", (s) => s.state === "exited")).toMatchObject({ stderrTail: null });
   });
 
-  it("does not read a stderr or peak memory record that is a FIFO or a link: the poll of the other tasks and the machine comes back", async () => {
+  it("brings back more of what a failed task wrote: a stderr of up to 4 KB whole, of a longer one the start and the end, the end of stdout, and how long both are", async () => {
     const executor = new LocalExecutor();
-    await executor.startTask(here, { runDir: "16-0", command: `rm stderr && mkfifo stderr; exit 4`, env: {} });
-    await executor.startTask(here, { runDir: "17-0", command: `rm stderr && ln -s /etc/passwd stderr; exit 5`, env: {} });
+    /** What an attempt that exited with 1 has left. */
+    const leave = (dir: string, files: Record<string, string | Buffer>) => {
+      mkdirSync(join(executor.dir(dir), ".slaim"), { recursive: true });
+      for (const [name, content] of Object.entries({ ".slaim/exit_code": "1\n", ...files })) writeFileSync(join(executor.dir(dir), name), content);
+    };
+    const long = (bytes: number) => Array.from({ length: bytes }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
+    for (const bytes of [4095, 4096, 4097, 10_000]) leave(`${bytes}-0`, { stderr: long(bytes), stdout: long(bytes) });
+    leave("1-0", { stderr: "", stdout: "only here\n" });
+    leave("2-0", {});
+    // All bytes there are, and cuts inside of a character.
+    leave("3-0", { stderr: Buffer.from(Array.from({ length: 256 }, (_, i) => i)), stdout: "ü".repeat(600) + "." });
+    leave("4-0", { stderr: `.${"ü".repeat(4000)}.` });
+    const { tasks } = await executor.poll(here, ["4095-0", "4096-0", "4097-0", "10000-0", "1-0", "2-0", "3-0", "4-0"], []);
+    const of = (dir: string) => tasks.get(dir)!;
+    const exited = { state: "exited", exitCode: 1 };
+    for (const bytes of [4095, 4096]) expect(of(`${bytes}-0`)).toMatchObject({ ...exited, stderrTail: long(bytes), stderrHead: null, stderrBytes: bytes, stdoutTail: long(bytes).slice(-1024), stdoutBytes: bytes });
+    for (const bytes of [4097, 10_000]) expect(of(`${bytes}-0`)).toMatchObject({ ...exited, stderrTail: long(bytes).slice(-3072), stderrHead: long(bytes).slice(0, 1024), stderrBytes: bytes });
+    expect(of("1-0")).toMatchObject({ ...exited, stderrTail: null, stderrHead: null, stderrBytes: 0, stdoutTail: "only here\n", stdoutBytes: 10 });
+    expect(of("2-0")).toMatchObject({ ...exited, stderrTail: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null });
+    expect(of("3-0")).toMatchObject({ stderrTail: Buffer.from(Array.from({ length: 256 }, (_, i) => i)).toString("utf8"), stderrBytes: 256, stdoutTail: `\ufffd${"ü".repeat(511)}.`, stdoutBytes: 1201 });
+    expect(of("4-0")).toMatchObject({ stderrHead: `.${"ü".repeat(511)}\ufffd`, stderrTail: `\ufffd${"ü".repeat(1535)}.`, stderrBytes: 8002 });
+  });
+
+  it("does not read a stderr, stdout or peak memory record that is a FIFO or a link: the poll of the other tasks and the machine comes back", async () => {
+    const executor = new LocalExecutor();
+    await executor.startTask(here, { runDir: "16-0", command: `rm stderr stdout && mkfifo stderr stdout; exit 4`, env: {} });
+    await executor.startTask(here, { runDir: "17-0", command: `rm stderr stdout && ln -s /etc/passwd stderr && ln -s /etc/passwd stdout; exit 5`, env: {} });
     // A FIFO where the wrapper keeps the peak memory, made once the task has exited.
     await executor.startTask(here, { runDir: "19-0", command: "exit 6", env: {} });
     await executor.startTask(here, { runDir: "18-0", command: "echo fine >&2; exit 1", env: {} });
@@ -114,8 +140,8 @@ describe("worker scripts on this machine", () => {
       executor.poll(here, ["16-0", "17-0", "18-0", "19-0"], []),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the poll hung")), 5000)),
     ]);
-    expect(poll.tasks.get("16-0")).toMatchObject({ state: "exited", exitCode: 4, stderrTail: null });
-    expect(poll.tasks.get("17-0")).toMatchObject({ state: "exited", exitCode: 5, stderrTail: null });
+    expect(poll.tasks.get("16-0")).toEqual({ state: "exited", exitCode: 4, peakMemoryMb: expect.anything(), ...NOTHING_KEPT });
+    expect(poll.tasks.get("17-0")).toEqual({ state: "exited", exitCode: 5, peakMemoryMb: expect.anything(), ...NOTHING_KEPT });
     expect(poll.tasks.get("18-0")).toMatchObject({ state: "exited", exitCode: 1, stderrTail: "fine\n" });
     expect(poll.tasks.get("19-0")).toMatchObject({ state: "exited", exitCode: 6, peakMemoryMb: null });
     expect(poll.freeDiskMb).toBeGreaterThan(0);

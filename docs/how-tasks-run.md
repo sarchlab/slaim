@@ -32,9 +32,19 @@ When a new file comes, those that no task has used for 14 days are deleted.
 ## Outputs
 
 Outputs stay on the worker, and are read from there when someone asks for them
-through the API; the head keeps only a text preview of the end of an exited
-task's `stderr`, to group failures by their last line: up to the last 500 bytes,
-decoded as UTF-8, or nothing if `stderr` was empty or could not be read.
+through the API. Of an exited task's output the head keeps only text previews, decoded as
+UTF-8:
+
+| The task | `stderr` | `stdout` |
+| --- | --- | --- |
+| failed | all of it up to 4 KB, of more the first 1 KB and the last 3 KB; its size | the last 1 KB; its size |
+| succeeded | the last 500 bytes | nothing |
+
+They are on the task's page. A job's failures are grouped by exit code and the last line of
+`stderr`. Lines that differ only in numbers, in the directories of a path or in random names
+are one group, which shows the line of one of them; a number that says what went wrong, as
+in `exit status 128`, makes a group of its own. The policy agent is shown this too
+([When tasks fail](policy-agent.md#when-tasks-fail)).
 
 Slaim deletes no outputs, no uploads and nothing of a job's record by itself: that is left to
 you for now.

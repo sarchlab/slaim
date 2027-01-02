@@ -198,7 +198,7 @@ describe.skipIf(!hasDocker)("partitions of a Slurm cluster", () => {
       [alices, "alice\ncache\nusers\n", denied("/home/bob/slaim/cache") + denied("/home/bob/slaim/users")],
       [bobs, "bob\n", denied("/home/alice/slaim")],
     ] as const) {
-      expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", stderrTail });
+      expect(await waitFor(taskId, finished)).toMatchObject({ state: "failed", stderrTail, stderrBytes: stderrTail.length, stdoutTail: said, stdoutBytes: said.length });
       expect(await stdout(taskId)).toBe(said);
     }
   });

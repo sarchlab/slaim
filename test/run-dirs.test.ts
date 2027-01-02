@@ -120,7 +120,7 @@ describe("the directory of an attempt", () => {
     store.startTask(1);
     started();
     // Its files stay there.
-    store.finishTask(1, 0, null);
+    store.finishTask(1, 0);
     started();
     expect(tags.size).toBe(3);
     store.close();

@@ -116,13 +116,26 @@ export interface TaskSpec {
   minutes?: number | null;
 }
 
+/** What is kept of the output of a task that exited, as text decoded from its bytes. All but the first is only of one that failed, else null. */
+export interface KeptOutput {
+  /** The end of its stderr: of one that failed 3 KB, or all of it if there is no `stderrHead`; else 500 bytes. Null if it wrote none or it could not be read. */
+  stderrTail: string | null;
+  /** The first 1 KB, if it wrote more than 4 KB to stderr. */
+  stderrHead: string | null;
+  /** How much it wrote there; null if that could not be told. */
+  stderrBytes: number | null;
+  /** The last 1 KB of its stdout, and how much it wrote there; null as of stderr. */
+  stdoutTail: string | null;
+  stdoutBytes: number | null;
+}
+export const NOTHING_KEPT: KeptOutput = { stderrTail: null, stderrHead: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null };
+
 export type TaskStatus = (
   /** Slurm has it and has not started it: why, in Slurm's words, and when it expects to; null if it does not say. */
   | { state: "waiting"; reason?: string | null; startsAt?: number | null }
   /** `memoryMb`: what its processes use now, null if that could not be told. */
   | { state: "running"; memoryMb: number | null }
-  /** `stderrTail`: text decoded from the last bytes of the task's stderr, null if it wrote none or they could not be read. */
-  | { state: "exited"; exitCode: number; stderrTail: string | null }
+  | ({ state: "exited"; exitCode: number } & KeptOutput)
   /** No live process and no exit code that counts: never started, died with its worker, or ended by Slurm, which may tell why. */
   | { state: "gone"; why?: GoneReason | undefined }
 ) & {

@@ -300,9 +300,16 @@ export interface Task extends Resources {
   placedAt: number | null;
   startedAt: number | null;
   finishedAt: number | null;
-  /** The last bytes of the task's stderr, read when it exited; null before that. */
+  /** The end of the task's stderr, read when it exited: of a failed one up to 3 KB, or all of it if that is no more than 4 KB; of others, and of those that failed before more was kept, up to 500 bytes. Null before it exited, and if it wrote none. */
   stderrTail: string | null;
-  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and line are grouped. */
+  /** This and the next three only of a failed task, else null: the first 1 KB of a stderr of more than 4 KB. */
+  stderrHead: string | null;
+  /** How much it wrote to stderr; null also if it failed before this was recorded. */
+  stderrBytes: number | null;
+  /** The last 1 KB of its stdout, and how much it wrote there. */
+  stdoutTail: string | null;
+  stdoutBytes: number | null;
+  /** The last non-empty line of `stderrTail`, or why the task failed without having run: failures with the same exit code and a line that is alike are grouped. */
   errorLine: string | null;
   /** Of a failed task: its failure group's key. */
   failureKey: string | null;
@@ -361,6 +368,7 @@ export interface FailureGroup {
   key: string;
   /** Null if they did not run. */
   exitCode: number | null;
+  /** That of one of them: the others' may have other numbers and paths. */
   errorLine: string | null;
   tasks: number;
   lastAt: number;

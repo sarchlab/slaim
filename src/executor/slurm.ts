@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { LEFT_BEHIND, NOT_FOUND, fields, freeDisk, heredoc, mb, missing, missingTools, number, pollLines, prepare, sq, taskRoot } from "./scripts.ts";
-import { PartitionError, type GoneReason, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
+import { PartitionError, type GoneReason, type KeptOutput, type PollResult, type ProbeResult, type SlurmTarget, type TaskSpec, type TaskStatus } from "./types.ts";
 
 /** The exit status that ssh has for its own failures, and the start script if Slurm does not answer: whether there is a job then is not known. */
 export const NO_ANSWER = 255;
@@ -42,7 +42,7 @@ export const SETUP_FAILED = 97;
  * a time. SLURM_CLUSTERS stays, by which all of them go: the setup line may choose
  * the cluster with it.
  */
-const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
+const MISLEADING = "^((SQUEUE|SACCT|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
 
 /**
  * The start of every script here. The admin's line runs in the script's own
@@ -194,9 +194,50 @@ const inParts = (what: string, first: "live" | "over", tasks: string[]): string 
 };
 
 /**
+ * Adds to the list of jobs what Slurm's accounting has of the watched attempts
+ * that are not in it, in the same form. Only of those whose jobs are over: of
+ * another, it may not have heard yet that it ended, or that it is there.
+ *
+ * It is a help that must not harm: nothing that goes wrong here fails the poll,
+ * and it gets half of the time that is left for the files. An answer that breaks
+ * off counts for nothing, as its last line may be cut short. Without the reason
+ * for which a job waited, which old versions do not know. Each command has as many
+ * names as fit into one argument.
+ */
+const history = (workDir: string, watch: string[]): string =>
+  watch.length === 0 ? "" : `
+past=$(printf '%s\\n' ${sq(watch.map((dir) => `${workDir}/${dir}`).join("\n"))} '' "$jobs" | LC_ALL=C awk -F'|' '
+  !listed { if ($0 == "") listed = 1; else missing[$0]; next }
+  { delete missing[$1] }
+  END {
+    for (name in missing) {
+      if (length(names) + length(name) > 100000) { print names; names = "" }
+      names = names (names == "" ? "" : ",") name
+    }
+    if (names != "") print names
+  }
+' | while IFS= read -r names; do
+  spare=$(((deadline - $(date +%s)) / 2))
+  # Not through a pipe: what a site's own sacct has started may outlive it, and would keep that open, for the poll to wait on.
+  # The file has lost its name by then, so that none is left behind.
+  file=$(mktemp) && exec 4> "$file" 5< "$file" && rm "$file" || break
+  # It does not go by SLURM_CLUSTERS itself.
+  [ "$spare" -gt 0 ] && timeout -s KILL "$spare" sacct --user="$me" --allocations --name="$names" --starttime=now-7days \\
+    \${SLURM_CLUSTERS:+"--clusters=$SLURM_CLUSTERS"} --parsable2 --noheader --format=JobName,State,Elapsed,Start < /dev/null >&4 4>&- 5<&- || break
+  cat <&5
+done 2> /dev/null | awk -F'|' -v OFS='|' '{ sub(/ by .*/, "", $2) } $2 ~ /^(${OVER.join("|")})$/') || past=
+jobs="$jobs
+$past"`.trim();
+
+/**
  * Asks once for all jobs of the account, those that were over some minutes ago
  * among them. If Slurm does not answer, the script fails: that must not pass
  * for no jobs.
+ *
+ * But it forgets a job some minutes after its end, and with it why the job ended.
+ * For the watched attempts that are not in its list the script asks its accounting,
+ * which keeps that (see `history`). Not every cluster has one: without an answer
+ * their files are all there is to go by.
  *
  * Shared storage may show a file only some time after another node has
  * written it. So a job that is over and has no exit code is not given up before
@@ -237,6 +278,7 @@ late() { [ -e "$1/.slaim/ended" ] && [ $(($(date +%s) - $(date -r "$1/.slaim/end
 asked=$({ touch .asked && date -r .asked +%s; } 2> /dev/null || echo 0)
 # Without --all it says nothing of jobs in a partition that is hidden.
 jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
+${history(workDir, watch)}
 # A line for each task of a part: the task, whether its job is live or over, and what the list has of it: its state, for how
 # long it has run, when it started or will, and why it waits, which may be any text. For each part one of the first tasks,
 # then those whose jobs are $1, then the others. In one pass over the list: with many jobs and tasks, a search of it in the
@@ -320,7 +362,7 @@ tell() {
     pk=$(peak "$t")
   fi
   say
-  if [ -n "$code" ]; then stderr "$t"; fi
+  if [ -n "$code" ]; then output "$t" "$code"; fi
 }
 ${inParts("cancel", "live", kill)}
 ${inParts("tell", "over", watch)}
@@ -338,7 +380,7 @@ function seconds(time: string): number | null {
 /** What has become of a task attempt; null as long as that cannot be said. `starts`: when it did or will, and why not yet. */
 function statusOf(
   [, state = "-", ran = "-", code = "-", node = "-", peak, lost = "-"]: string[],
-  stderrTail: string | null,
+  kept: KeptOutput,
   starts: { at: number | null; reason: string | null } = { at: null, reason: null },
 ): TaskStatus | null {
   const ranSeconds = seconds(ran);
@@ -359,16 +401,16 @@ function statusOf(
   // There may be one that is not seen yet, and it may be 0.
   if (exitCode === null && lost === "-") return null;
   // Its command has ended by itself, and well: whatever else Slurm says of the job, to run it again would repeat finished work.
-  if (exitCode === 0) return { state: "exited", exitCode, stderrTail, ...what };
+  if (exitCode === 0) return { state: "exited", exitCode, ...kept, ...what };
   if (state === "TIMEOUT") return gone("time_limit");
   const endedByItself = state === "COMPLETED" || state === "FAILED";
   if (state !== "-" && !endedByItself) return gone();
-  if (exitCode !== null) return { state: "exited", exitCode, stderrTail, ...what };
+  if (exitCode !== null) return { state: "exited", exitCode, ...kept, ...what };
   return gone(endedByItself && node === "-" ? "directory_not_seen" : undefined);
 }
 
 export function parsePoll(output: string, watch: string[], kill: string[], now = Date.now()): PollResult {
-  const { tasks: lines, stderr } = pollLines(output);
+  const { tasks: lines, kept } = pollLines(output);
   const clock = fields(output).get("clock");
   const starts = new Map(
     output.split("\n").flatMap((line) => {
@@ -377,7 +419,7 @@ export function parsePoll(output: string, watch: string[], kill: string[], now =
     }),
   );
   const statuses = lines.flatMap((line) => {
-    const status = statusOf(line, stderr.get(line[0]!) ?? null, starts.get(line[0]!));
+    const status = statusOf(line, kept(line[0]!), starts.get(line[0]!));
     return status ? [[line[0]!, status] as const] : [];
   });
   const told = new Set(lines.map(([dir]) => dir));
@@ -388,7 +430,7 @@ export function parsePoll(output: string, watch: string[], kill: string[], now =
   };
 }
 
-const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "tail", "od"];
+const REQUIRED_TOOLS = ["sinfo", "scontrol", "sbatch", "squeue", "scancel", "awk", "df", "find", "tar", "head", "tail", "wc", "od"];
 
 /** What a new task is taken to need when Slurm is asked by when it would start one. */
 const SMALL = { cores: 1, memoryMb: 2048 };

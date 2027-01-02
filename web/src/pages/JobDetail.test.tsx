@@ -15,7 +15,7 @@ const job = (counts: Job["taskCounts"], name = "sweep"): Job => ({
 });
 const task = (id: number, change: Partial<Task>): Task => ({
   id, jobId: 1, idx: id, command: `./sim ${id}`, env: {}, inputs: {}, fingerprint: "./sim", commandKey: `key${id}`, ...one, state: "queued", machine: null, node: null, waitsInSlurm: false, slurmReason: null, slurmStartsAt: null, queuePos: null, enqueuedAt: null, attempt: 0, runTag: null, estimateMinutes: null,
-  exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
+  exitCode: null, peakMemoryMb: null, placedAt: null, startedAt: null, finishedAt: null, stderrTail: null, stderrHead: null, stderrBytes: null, stdoutTail: null, stdoutBytes: null, errorLine: null, failureKey: null, bookedMemoryMb: null, askMinutes: null, ...change,
 });
 const progress = (change: Partial<JobProgress> = {}): JobProgress => ({
   counts: {}, waitingInSlurm: 0, bucketMs: 600_000, finished: [], etaMs: null, failureGroups: [], otherFailures: { groups: 0, tasks: 0 }, machines: [], otherMachines: { machines: 0, running: 0, failed: 0 }, ...change,
