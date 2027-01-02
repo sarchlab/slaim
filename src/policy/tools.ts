@@ -793,7 +793,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
               machine: z.string(),
               jobId: z.number().int(),
               count: z.number().int().min(1).describe("At most this many."),
-              where: z.string().min(1).optional().describe("Only tasks that meet this condition now: SQL on the columns of pool, e.g. kind = 'sweep' AND timesRun = 0. No later task is taken by it."),
+              where: z.string().min(1).optional().describe("Only tasks that meet this condition as you make the call, before any entry of it is carried out: SQL on the columns of pool, e.g. kind = 'sweep' AND timesRun = 0. No later task is taken by it."),
               memoryMb: z.number().positive().optional().describe("Memory to book for each of these tasks, in place of what its briefing says."),
               askMinutes: z.number().int().min(1).optional().describe("Only for a partition of Slurm: how long Slurm is asked to let each of these tasks run, at most its maxMinutes."),
             }),

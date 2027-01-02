@@ -804,7 +804,7 @@ export interface ByAgent {
 /** What a small model wrote about a job's waiting tasks: see policy/briefer.ts. */
 export interface Briefing {
   runId: number;
-  /** When that run began. */
+  /** It knows what had happened until then. */
   at: number;
   /** The SELECT that gave each task its estimate. */
   estimate: string;
@@ -3612,15 +3612,14 @@ export class Store {
     return this.all<AuditEntry>("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", limit);
   }
 
-  // ---- policy agent runs and log
-
   // ---- briefings: what a small model wrote for the policy agent about each job's waiting tasks
 
   /**
    * The jobs on whose waiting tasks a briefing is to be written, as there is
    * none, or something has happened since the last one that it does not know of:
-   * tasks came or came back, or some ended, whose records tell more. Not
-   * those whose briefing is of after `since`, nor those their owners hold.
+   * tasks came or came back, or some ended, whose records tell more, or its
+   * session goes on. Not those whose briefing is of after `since`, nor those
+   * their owners hold.
    */
   jobsToBrief(since: number): number[] {
     return this.all<{ id: number }>(
@@ -3629,6 +3628,7 @@ export class Store {
          AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'queued')
          AND (b.at IS NULL
            OR EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND finishedAt >= b.at)
+           OR EXISTS (SELECT 1 FROM messages WHERE sessionId = j.sessionId AND author IS NOT NULL AND at >= b.at)
            OR EXISTS (SELECT 1 FROM tasks t WHERE jobId = j.id AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)))
        ORDER BY j.id`,
       since,
@@ -3640,27 +3640,35 @@ export class Store {
     return r && ({ ...r, notes: JSON.parse(r.notes as string) } as unknown as Briefing);
   }
 
-  /** Records what a run wrote, in place of the job's last briefing. Returns how many of its waiting tasks had none that held for them. */
-  addBriefing(jobId: number, { tasks, ...b }: Omit<Briefing, "at"> & { tasks: Estimate[] }): number {
+  /**
+   * Records what a run wrote, in place of the job's last briefing. Tasks that came
+   * back since its `at` are left without one: it does not know why they did.
+   * Returns for how many waiting tasks it may change what can be done with them:
+   * they had none that held for them, no estimate, or a higher one.
+   */
+  addBriefing(jobId: number, { tasks, ...b }: Briefing & { tasks: Estimate[] }): number {
     return this.transaction(() => {
       this.run(
-        `INSERT INTO briefings (jobId, runId, at, estimate, notes) VALUES (?1, ?2, (SELECT startedAt FROM agent_runs WHERE id = ?2), ?3, ?4)
+        `INSERT INTO briefings (jobId, runId, at, estimate, notes) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (jobId) DO UPDATE SET runId = excluded.runId, at = excluded.at, estimate = excluded.estimate, notes = excluded.notes`,
-        jobId, b.runId, b.estimate, JSON.stringify(b.notes),
+        jobId, b.runId, b.at, b.estimate, JSON.stringify(b.notes),
       );
-      const unknown = () => this.get<{ n: number }>(
-        "SELECT count(*) AS n FROM tasks t WHERE jobId = ? AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)",
-        jobId,
+      const json = JSON.stringify(tasks);
+      const known = `NOT EXISTS (SELECT 1 FROM task_events WHERE taskId = value ->> 'taskId' AND at >= ? AND ${SENT_BACK})`;
+      const news = this.get<{ n: number }>(
+        `SELECT count(*) AS n FROM json_each(?) JOIN tasks t ON t.id = value ->> 'taskId' AND t.attempt = value ->> 'attempt' AND t.state = 'queued'
+           LEFT JOIN task_briefings b ON b.taskId = t.id AND b.attempt = t.attempt
+         WHERE ${known} AND (b.taskId IS NULL OR (b.memoryMb IS NULL AND value ->> 'memoryMb' IS NOT NULL) OR value ->> 'memoryMb' < b.memoryMb)`,
+        json, b.at,
       )!.n;
-      const before = unknown();
       // Also of those that were put in a queue meanwhile: they may be taken out again.
       this.run(
         `INSERT INTO task_briefings (taskId, attempt, kind, memoryMb, basis)
          SELECT value ->> 'taskId', value ->> 'attempt', value ->> 'kind', value ->> 'memoryMb', value ->> 'basis' FROM json_each(?)
-         WHERE true ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis`,
-        JSON.stringify(tasks),
+         WHERE ${known} ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis`,
+        json, b.at,
       );
-      return before - unknown();
+      return news;
     });
   }
 

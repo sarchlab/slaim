@@ -4,8 +4,10 @@
  * question does not hold up the head, and is stopped by killing the process.
  *
  * The questions are SQL that a model wrote. They are run on a connection that
- * cannot write, and may read nothing but the views below: not the settings
- * with the API keys, no tokens, no messages.
+ * cannot write, and may read no column that the views below do not show: not
+ * the settings with the API keys, no tokens, no messages. Every user may read
+ * what they show, of all jobs; that `pool` can be of one job only keeps a
+ * model to its task, and is no barrier.
  */
 import { DatabaseSync, constants, type SQLOutputValue } from "node:sqlite";
 import { text } from "node:stream/consumers";
@@ -17,8 +19,10 @@ export interface Request {
   jobId?: number | undefined;
   /** Each one SELECT. All of them see the same state. */
   sql: string[];
-  /** Show no more than so many rows of each, and of their text. Without it all rows are returned, whole. */
+  /** Show no more than so many rows of each, and of their text. Without it all rows are returned. */
   shown?: { rows: number; characters: number } | undefined;
+  /** Without `shown`: only these columns of each row, and the beginning of a text. */
+  columns?: string[] | undefined;
   /** Also sum up the waiting tasks of the job. */
   summary?: boolean | undefined;
 }
@@ -37,6 +41,8 @@ const MEMORY_BYTES = 1024 ** 3;
 
 /** The attempts of tasks that are over, by the event that ended them. */
 const ENDED = "e.ranMs IS NOT NULL AND e.state <> 'running'";
+/** What Slurm was asked for stands with the event that handed the attempt over, not with the one that ended it. */
+const asked = (ended: string) => `(SELECT max(askedMinutes) FROM main.task_events WHERE taskId = ${ended}.taskId AND attempt = ${ended}.attempt)`;
 
 /**
  * What models may read. Times are UTC. The prompts explain the columns: see
@@ -49,7 +55,7 @@ CREATE TEMP VIEW jobs AS SELECT id, name, user, held, datetime(createdAt / 1000,
 CREATE TEMP VIEW pool AS
   SELECT t.jobId AS job, t.idx, t.attempt, t.command, t.env, t.cores, t.gpus, t.diskMb, t.estimateMinutes AS declaredMinutes,
     (SELECT count(*) FROM main.task_events WHERE taskId = t.id AND reason = 'started') AS timesRun,
-    b.reason AS cameBackFor, b.machine AS cameBackFrom, round(coalesce(b.memoryMb, b.peakMemoryMb)) AS usedThenMb, round(b.ranMs / 60000.0, 1) AS ranThenMinutes, b.askedMinutes AS askedThenMinutes,
+    b.reason AS cameBackFor, b.machine AS cameBackFrom, round(coalesce(b.memoryMb, b.peakMemoryMb)) AS usedThenMb, round(b.ranMs / 60000.0, 1) AS ranThenMinutes, ${asked("b")} AS askedThenMinutes,
     s.kind, s.memoryMb AS needsMemoryMb, s.basis
   FROM main.tasks t
     LEFT JOIN main.task_events b ON b.id = (SELECT max(id) FROM main.task_events WHERE taskId = t.id
@@ -58,7 +64,7 @@ CREATE TEMP VIEW pool AS
   WHERE t.state = 'queued'${jobId === undefined ? "" : ` AND t.jobId = ${Number(jobId)}`};
 CREATE TEMP VIEW runs AS
   SELECT t.jobId AS job, t.idx, e.attempt, t.command, t.env, t.cores, t.gpus, e.machine, iif(e.reason = 'exited', e.state, e.reason) AS outcome,
-    round(coalesce(e.peakMemoryMb, e.memoryMb)) AS peakMemoryMb, e.bookedMemoryMb, round(e.ranMs / 60000.0, 1) AS minutes, e.askedMinutes, e.exitCode,
+    round(coalesce(e.peakMemoryMb, e.memoryMb)) AS peakMemoryMb, e.bookedMemoryMb, round(e.ranMs / 60000.0, 1) AS minutes, ${asked("e")} AS askedMinutes, e.exitCode,
     iif(e.state = 'failed', t.errorLine, NULL) AS error, iif(e.state = 'failed', t.failureKey, NULL) AS failureKey, datetime(e.at / 1000, 'unixepoch') AS endedAt
   FROM main.task_events e JOIN main.tasks t ON t.id = e.taskId
   WHERE ${ENDED} AND e.id >= (SELECT coalesce(min(id), 0) FROM (SELECT id FROM main.task_events e WHERE ${ENDED} ORDER BY id DESC LIMIT ${ATTEMPTS}));`;
@@ -74,8 +80,9 @@ function open({ path, jobId }: Request): DatabaseSync {
 
   // The columns that the views themselves read are all that may be read of the database, by whatever way.
   const allowed = new Set<string>();
+  const hidden = new Set(db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string));
   db.setAuthorizer((action, table, column, database) => {
-    if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`);
+    if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`), hidden.delete(table!);
     return constants.SQLITE_OK;
   });
   for (const view of ["jobs", "pool", "runs"]) db.prepare(`SELECT * FROM ${view}`);
@@ -88,7 +95,7 @@ function open({ path, jobId }: Request): DatabaseSync {
         return b === "load_extension" ? constants.SQLITE_DENY : constants.SQLITE_OK;
       case constants.SQLITE_READ:
         // Without a column only the number of rows is read. What `json_each` and the like return comes from what was read.
-        return b === "" || database === "temp" || a === "json_each" || a === "json_tree" || allowed.has(`${a}.${b}`) ? constants.SQLITE_OK : constants.SQLITE_DENY;
+        return (b === "" && !hidden.has(a!)) || database === "temp" || a === "json_each" || a === "json_tree" || allowed.has(`${a}.${b}`) ? constants.SQLITE_OK : constants.SQLITE_DENY;
       default:
         return constants.SQLITE_DENY;
     }
@@ -99,16 +106,17 @@ function open({ path, jobId }: Request): DatabaseSync {
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).toWellFormed()}…` : s);
 /** Of an error the end tells as much as the beginning. */
 const middleCut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n / 2).toWellFormed()} … ${s.slice(-n / 2).toWellFormed()}` : s);
-/** A long text in a row is cut, so that one row can always be shown. */
-const shortened = (row: Row, n: number): Row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? cut(v, n) : v]));
+/** A long text in a row is cut, so that one row can always be shown. Bytes would become a text many times as long. */
+const shortened = (row: Row, n: number): Row =>
+  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? cut(v, n) : v instanceof Uint8Array ? `(${v.length} bytes)` : v]));
 
-function ask(db: DatabaseSync, sql: string, shown: Request["shown"]): Answer["results"][number] {
+function ask(db: DatabaseSync, sql: string, { shown, columns }: Request): Answer["results"][number] {
   const rows: Row[] = [];
   let total = 0;
   let room = shown?.characters ?? Infinity;
   for (const row of db.prepare(sql).iterate() as Iterable<Row>) {
     total++;
-    if (!shown) rows.push(row);
+    if (!shown) rows.push(shortened(columns ? Object.fromEntries(columns.filter((c) => c in row).map((c) => [c, row[c]!])) : row, 200));
     else if (rows.length < shown.rows && room > 0) {
       const short = shortened(row, shown.characters / 4);
       rows.push(short);
@@ -147,7 +155,7 @@ function summary(db: DatabaseSync, jobId: number): string {
   const { cores, gpus } = all("SELECT cores, gpus FROM pool LIMIT 1")[0] ?? {};
   const here = values("pool");
   const varying = [...here].filter(([, counts]) => counts.size > 1 || [...counts.values()][0]! < tasks).sort((a, b) => a[1].size - b[1].size).slice(0, SHOWN.variables);
-  const before = values("runs", new Set(varying.map(([name]) => name)));
+  const before: typeof here = varying.length ? values("runs", new Set(varying.map(([name]) => name))) : new Map();
   // Those that can stand in a table of examples.
   const short = varying.map(([name]) => name).filter((name) => [...here.get(name)!.keys()].every((v) => v.length <= SHOWN.value)).slice(0, 12);
   // Spread over the job, the same each time.
@@ -196,7 +204,7 @@ const request = JSON.parse(await text(process.stdin)) as Request;
 let answer: Answer | { error: string };
 try {
   const db = open(request);
-  answer = { results: request.sql.map((sql) => ask(db, sql, request.shown)), ...(request.summary ? { summary: summary(db, request.jobId!) } : {}) };
+  answer = { results: request.sql.map((sql) => ask(db, sql, request)), ...(request.summary ? { summary: summary(db, request.jobId!) } : {}) };
 } catch (e) {
   answer = { error: (e as Error).message };
 }

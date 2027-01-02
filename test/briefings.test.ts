@@ -4,7 +4,7 @@ import { Briefer, type BriefingRunner } from "../src/policy/briefer.ts";
 import { Records } from "../src/policy/records.ts";
 import { INTERRUPTED, TURNED_OFF } from "../src/policy/run.ts";
 import { agentTools, concernedWith, snapshot } from "../src/policy/tools.ts";
-import { addModel, newJob, startOn, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
+import { addModel, anySize, newJob, startOn, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
 import { call, say, scripted, type Answer } from "./model.ts";
 
 const never = new AbortController().signal;
@@ -40,9 +40,13 @@ const withBriefer = (...answers: (Answer | Error)[]) => {
   const c = testCluster({ agentModel: (settings, use) => (asked.push([settings.model, use?.briefing]), use?.briefing ? small : own) });
   return { c, small, own, asked };
 };
+/** What happens in the millisecond in which a briefing begins counts as unknown to it: so not in the same. */
+const later = () => new Promise((r) => setTimeout(r, 5));
 const brief = async (c: TestCluster) => {
+  await later();
   c.slaim.briefer.look();
   await c.slaim.briefer.idle();
+  await later();
 };
 const tools = (c: TestCluster) => {
   const { store } = c.slaim;
@@ -50,7 +54,7 @@ const tools = (c: TestCluster) => {
   const all = agentTools(store, runId, (x) => x, never, concernedWith(), { emit: () => {}, queuesChanged: () => {}, killsWaiting: () => {} });
   return async (name: keyof typeof all, input: object): Promise<any> => (all[name].execute as any)(input, { toolCallId: "t", messages: [], context: {} });
 };
-/** What the agent was told of briefings. */
+/** What the agent was told of briefings, the last first. */
 const briefed = async (c: TestCluster) => {
   await c.slaim.policy.idle();
   return c.slaim.store.listAgentRuns({ limit: 50 }).flatMap((r) => r.events).filter((e) => e.type === "tasks_briefed");
@@ -77,6 +81,23 @@ describe("the records", () => {
     ]);
   });
 
+  it("show how long Slurm was asked for, also once the task is back", async () => {
+    const c = testCluster();
+    const { store } = c.slaim;
+    store.createJob(sized(1, 2));
+    const [task] = tasksOf(c, 1);
+    for (const askedMinutes of [60, 180]) {
+      store.enqueue({ machine: "m1", jobId: 1, count: 1, indices: [0], fit: anySize });
+      store.startTask(task!.id, true);
+      store.recordHandOver(task!.id, { askedMinutes, expectedWaitMs: null });
+      store.recordSlurmStart(task!.id, Date.now());
+      store.loseTask({ id: task!.id, attempt: store.getTask(task!.id)!.attempt }, "time_limit", { kill: false });
+    }
+    const ask = async (sql: string) => (await new Records(store.path).query(sql, { signal: never })).rows;
+    expect(await ask("SELECT cameBackFor, askedThenMinutes FROM pool ORDER BY idx")).toEqual([{ cameBackFor: "time_limit", askedThenMinutes: 180 }, { cameBackFor: null, askedThenMinutes: null }]);
+    expect(await ask("SELECT attempt, outcome, askedMinutes FROM runs ORDER BY attempt")).toEqual([60, 180].map((askedMinutes, attempt) => ({ attempt, outcome: "time_limit", askedMinutes })));
+  });
+
   it("show nothing else of the database, whatever is asked, and change nothing", async () => {
     const c = testCluster();
     const { store } = c.slaim;
@@ -87,6 +108,7 @@ describe("the records", () => {
       "SELECT token FROM main.jobs",
       "SELECT value FROM params",
       "SELECT * FROM main.params",
+      "SELECT count(*) FROM main.params",
       "SELECT hash FROM tokens",
       "SELECT text FROM messages",
       "SELECT (SELECT group_concat(value) FROM params) AS x FROM pool",
@@ -115,6 +137,11 @@ describe("the records", () => {
     const long = await records.query("SELECT command FROM pool ORDER BY idx LIMIT 2", { signal: never });
     expect((long.rows[0]!.command as string).length).toBeLessThan(5000);
     expect(long.rows[1]).toEqual({ command: "./x yyyyyyyyyy" });
+    expect((await records.query("SELECT zeroblob(50000000) AS x", { signal: never })).rows).toEqual([{ x: "(50000000 bytes)" }]);
+    // Of an estimate only its columns go back to the head, and of those the beginning.
+    const wide = await records.estimate(1, "SELECT pool.*, command AS kind, 1 AS memoryMb, 'nothing' AS basis FROM pool", never);
+    expect([wide.length, wide[0]!.kind.length]).toEqual([200, 100]);
+    await expect(records.estimate(1, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 1000000) SELECT i AS idx, hex(zeroblob(90)) AS kind, 1 AS memoryMb, hex(zeroblob(90)) AS basis FROM n", never)).rejects.toThrow("the answer is too long");
     // Without end: only killing its process stops it.
     const stop = new AbortController();
     setTimeout(() => stop.abort("enough"), 300);
@@ -180,14 +207,16 @@ describe("a briefing", () => {
     const [run] = store.listAgentRuns({ limit: 10 }).filter((r) => r.briefs === 1);
     expect(run).toMatchObject({ briefs: 1, attempt: 1, model: "gpt-6-luna", error: null, events: [], changes: [], summary: "A briefing on 2 waiting tasks of 2 kinds, with 1 note." });
     expect(store.getAgentRun(run!.id)!.steps).toHaveLength(3);
-    expect(store.getBriefing(1)).toEqual({ runId: run!.id, at: run!.startedAt, estimate: ESTIMATE, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }] });
+    const { at } = store.getBriefing(1)!;
+    expect(at).toBeLessThan(run!.startedAt);
+    expect(store.getBriefing(1)).toEqual({ runId: run!.id, at, estimate: ESTIMATE, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }] });
     const waiting = [
       { kind: "size 2", tasks: 1, cameBack: {}, memoryMb: { lowest: 201, median: 201, highest: 201 } },
       { kind: "size 3", tasks: 1, cameBack: { memory_limit: 1 }, memoryMb: { lowest: 302, median: 302, highest: 302 } },
     ];
     expect(store.waitingByKind(1)).toEqual(waiting);
     expect(await briefed(c)).toEqual([{ type: "tasks_briefed", jobId: 1, tasks: 2 }]);
-    expect((await c.api("bob", "GET", "/api/jobs/1/briefing")).body).toEqual({ briefing: { runId: run!.id, at: run!.startedAt, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }] }, waiting });
+    expect((await c.api("bob", "GET", "/api/jobs/1/briefing")).body).toEqual({ briefing: { runId: run!.id, at, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }] }, waiting });
     expect((await c.api("bob", "GET", "/api/jobs/9/briefing")).status).toBe(404);
     expect((await c.api("bob", "GET", "/api/agent/runs?job=1")).body.map((r: any) => r.id)).toContain(run!.id);
     expect((await c.api("bob", "GET", "/api/agent/runs?user=alice")).body.map((r: any) => r.id)).toContain(run!.id);
@@ -268,16 +297,48 @@ describe("a briefing", () => {
     await brief(c);
     await brief(c);
     expect(small.doGenerateCalls).toHaveLength(1);
-    await new Promise((r) => setTimeout(r, 5));
     ran(c, { 0: 120 });
     await brief(c);
     expect(store.getBriefing(1)!.notes).toEqual([{ kind: "all", text: "the second" }]);
     expect(JSON.stringify(small.doGenerateCalls[1]!.prompt)).toContain("- all: the first");
     // Nothing that had no briefing got one.
     expect(await briefed(c)).toEqual([{ type: "tasks_briefed", jobId: 1, tasks: 3 }]);
-    store.cancelJob(1);
+    // A user says something, and the agent too, which is no news.
+    store.addMessage(1, { author: null, text: "They wait." });
     await brief(c);
     expect(small.doGenerateCalls).toHaveLength(2);
+    store.addMessage(1, { author: "alice", text: "size 3 is not needed" });
+    await brief(c);
+    expect(JSON.stringify(small.doGenerateCalls[2]!.prompt)).toContain("size 3 is not needed");
+    store.addMessage(1, { author: "alice", text: "nor are the others" });
+    store.cancelJob(1);
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(3);
+  });
+
+  it("is renewed for tasks that came back while it was written, and the agent hears when an estimate was open and no longer is", async () => {
+    const open = ESTIMATE.replace("100.5 * (env->>'SIZE')", "NULL");
+    const { c, small } = withBriefer(call(["query", { sql: "SELECT 1" }]), call(["write_briefing", { estimate: open, notes: [] }], ["write_briefing", { estimate: open, notes: [] }]), write(), write(ESTIMATE.replace("100.5", "50")), write());
+    await addModel(c);
+    const { store } = c.slaim;
+    c.slaim.settings.get = ((get) => (section: any) => (section === "agent" ? { ...(get(section) as object), wakeMinutes: 0 } : get(section)))(c.slaim.settings.get.bind(c.slaim.settings)) as typeof c.slaim.settings.get;
+    store.createJob(sized(1, 2));
+    c.slaim.briefer.look();
+    await vi.waitFor(() => expect(small.doGenerateCalls.length).toBeGreaterThan(0));
+    stopped(c, 1, 250);
+    await c.slaim.briefer.idle();
+    await later();
+    const runs = store.listAgentRuns({ limit: 10 }).filter((r) => r.briefs === 1);
+    expect(runs).toHaveLength(2);
+    // Of two at once one counts.
+    expect(JSON.stringify(store.getAgentRun(runs[1]!.id)!.steps).match(/is written already/g)).toHaveLength(1);
+    expect(store.waitingByKind(1).map((k) => k.memoryMb?.median)).toEqual([101, 201]);
+    // Nor if it needs less now, but not if nothing is different.
+    for (const text of ["a", "b"]) {
+      store.addMessage(1, { author: "alice", text });
+      await brief(c);
+    }
+    expect(await briefed(c)).toEqual([2, 2, 1].map((tasks) => ({ type: "tasks_briefed", jobId: 1, tasks })));
   });
 
   it("is tried with the next model if one fails, in the end with the agent's own, and does not count as its failure", async () => {
@@ -343,6 +404,36 @@ describe("the briefer", () => {
       vi.setSystemTime(Date.now() + 60_000);
       store.createJob(sized(1));
       expect(await all()).toEqual(["a:3", "c:3", "a:1", "c:1", "a:2", "c:2"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes on with the next model if one does not answer, and with none of a list that was changed", async () => {
+    const { store } = testCluster().slaim;
+    store.createJob(sized(1));
+    const calls: string[] = [];
+    const silent = (signal: AbortSignal) => new Promise<boolean>((resolve) => signal.addEventListener("abort", () => resolve(false)));
+    let runners = [run(calls, "silent", silent), run(calls, "next")];
+    const briefer = new Briefer(store, () => runners, () => 60_000);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      briefer.look();
+      await vi.advanceTimersByTimeAsync(19 * 60_000);
+      expect(calls).toEqual(["silent:1"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await briefer.idle();
+      expect(calls.splice(0)).toEqual(["silent:1", "next:1"]);
+
+      let fail = (_: boolean) => {};
+      runners = [run(calls, "failing", () => new Promise((resolve) => (fail = resolve))), run(calls, "removed")];
+      briefer.settingsChanged();
+      briefer.look();
+      runners = [run(calls, "new")];
+      briefer.settingsChanged();
+      fail(false);
+      await briefer.idle();
+      expect(calls).toEqual(["failing:1", "new:1"]);
     } finally {
       vi.useRealTimers();
     }

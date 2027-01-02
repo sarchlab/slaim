@@ -39,6 +39,10 @@ const ROWS = 60;
 export const SECONDS = 20;
 /** Summing up reads all there is. */
 const SUMMARY_SECONDS = 120;
+/** An answer may be so long: several times what 100,000 waiting tasks need. */
+const ANSWER_BYTES = 64 * 1024 ** 2;
+/** The process may use so much memory beside that of SQLite. */
+const HEAP_MB = 1024;
 
 const PROCESS = fileURLToPath(new URL(`./records-process${extname(import.meta.url)}`, import.meta.url));
 
@@ -78,7 +82,8 @@ export class Records {
    * numbers are good is not looked at.
    */
   async estimate(jobId: number, sql: string, signal: AbortSignal): Promise<Estimate[]> {
-    const { results } = await this.ask({ jobId, sql: [sql, `SELECT idx, id, attempt FROM main.tasks WHERE jobId = ${Number(jobId)} AND state = 'queued'`] }, SECONDS, signal);
+    const columns = ["idx", "kind", "memoryMb", "basis", "id", "attempt"];
+    const { results } = await this.ask({ jobId, sql: [sql, `SELECT idx, id, attempt FROM main.tasks WHERE jobId = ${Number(jobId)} AND state = 'queued'`], columns }, SECONDS, signal);
     const waiting = new Map(results[1]!.rows.map((r) => [r.idx, { taskId: r.id as number, attempt: r.attempt as number }]));
     const rows = results[0]!.rows;
     if (rows.length === 0 && waiting.size === 0) return [];
@@ -108,7 +113,7 @@ export class Records {
   private async ask(request: Omit<Request, "path">, seconds: number, signal: AbortSignal): Promise<Answer> {
     signal.throwIfAborted();
     // Nothing of the head's environment is passed on. Killed, as a question that is being worked on does not heed anything less.
-    const child = spawn(process.execPath, ["--no-warnings", PROCESS], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--no-warnings", `--max-old-space-size=${HEAP_MB}`, PROCESS], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
     let late = false;
     const timer = setTimeout(() => ((late = true), child.kill("SIGKILL")), seconds * 1000);
     const stop = () => void child.kill("SIGKILL");
@@ -117,7 +122,17 @@ export class Records {
       const ended = new Promise<number | null>((resolve, reject) => child.once("error", reject).once("close", resolve));
       // It may be gone before it has read all: how it ended tells.
       child.stdin.on("error", () => {}).end(JSON.stringify({ path: this.path, ...request }));
-      const [code, out, err] = await Promise.all([ended, text(child.stdout), text(child.stderr)]);
+      const answered = async () => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+          bytes += chunk.length;
+          if (bytes > ANSWER_BYTES) throw (stop(), new Error("stopped, as the answer is too long: has it one row for each task?"));
+          chunks.push(chunk);
+        }
+        return Buffer.concat(chunks).toString();
+      };
+      const [code, out, err] = await Promise.all([ended, answered(), text(child.stderr)]);
       signal.throwIfAborted();
       if (late) throw new Error(`stopped after ${seconds} seconds: it was too slow. A subquery that runs once for each task is: use GROUP BY in a WITH clause, and join that`);
       if (code !== 0) throw new Error(`the records could not be asked: ${err.trim().split("\n").at(-1) || `exit code ${code}`}`);

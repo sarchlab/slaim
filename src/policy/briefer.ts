@@ -111,6 +111,7 @@ export interface BriefingOptions extends RunOptions {
 export async function runBriefing(store: Store, jobId: number, options: BriefingOptions): Promise<boolean> {
   const { provider, modelName, redact, signal, emit } = options;
   const records = new Records(store.path);
+  const at = Date.now();
   const summary = await records.summary(jobId, signal);
   const job = store.getJobSummary(jobId)!;
   const before = store.getBriefing(jobId);
@@ -138,8 +139,10 @@ export async function runBriefing(store: Store, jobId: number, options: Briefing
           signal.throwIfAborted();
           return { ok: false, error: redact(`nothing was written, as the estimate cannot be used: ${(e as Error).message}`) };
         }
+        // Another call of the same step may have been faster.
+        if (written !== null) return { ok: false, error: "the briefing is written already" };
         store.transaction(() => {
-          const fresh = store.addBriefing(jobId, { runId, estimate: redact(estimate), notes: redact(notes), tasks: redact(tasks) });
+          const fresh = store.addBriefing(jobId, { runId, at, estimate: redact(estimate), notes: redact(notes), tasks: redact(tasks) });
           if (fresh > 0) emit({ type: "tasks_briefed", jobId, tasks: fresh });
         });
         const kinds = new Set(tasks.map((t) => t.kind)).size;
@@ -160,6 +163,9 @@ export interface BriefingRunner {
 
 /** So often it looks whether there is a briefing to write. */
 const LOOK_MS = 10_000;
+/** An attempt may take so long, several times what is usual: a model that does not answer must not hold up the briefings on all jobs. */
+const ATTEMPT_MS = 20 * 60_000;
+const TOO_LONG = `The briefing was not written within ${ATTEMPT_MS / 60_000} minutes.`;
 
 /**
  * Has briefings written, one at a time, beside the policy agent's own runs,
@@ -174,6 +180,8 @@ export class Briefer {
   private attempt: AbortController | null = null;
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
+  /** Counts the changes of the settings. */
+  private generation = 0;
   /** When the last attempt at each job began. */
   private began = new Map<number, number>();
 
@@ -211,6 +219,7 @@ export class Briefer {
 
   /** Call after a change of the agent's settings: what failed with the old ones is tried again with the new ones. */
   settingsChanged(): void {
+    this.generation++;
     if (this.runners().length === 0) this.attempt?.abort(TURNED_OFF);
     this.began.clear();
   }
@@ -236,17 +245,21 @@ export class Briefer {
   }
 
   private async write(jobId: number, runners: BriefingRunner[]): Promise<void> {
+    const generation = this.generation;
     for (const run of runners) {
-      if (this.stopped) return;
+      // After a change of the settings the job has its turn again, with the models there are then.
+      if (this.stopped || this.generation !== generation) return;
       const attempt = (this.attempt = new AbortController());
+      const timer = setTimeout(() => attempt.abort(TOO_LONG), ATTEMPT_MS).unref();
       try {
         if (await run(jobId, attempt.signal)) return;
       } catch (e) {
         if (!attempt.signal.aborted) console.error(`writing a briefing on job ${jobId} failed:`, e);
       } finally {
+        clearTimeout(timer);
         this.attempt = null;
       }
-      if (attempt.signal.aborted) return;
+      if (attempt.signal.aborted && attempt.signal.reason !== TOO_LONG) return;
     }
   }
 }

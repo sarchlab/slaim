@@ -210,10 +210,10 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     async stop() {
       if (sampler) clearInterval(sampler);
       this.closing();
+      await briefer.stop();
       await sources.stop();
       await monitor.stop();
       await policy.stop();
-      await briefer.stop();
       await notifier.stop();
       // The start commands that were sent are waited for.
       await dispatcher.settled();

@@ -128,20 +128,22 @@ of all tasks that ran before. It has two parts:
 The agent sees the kinds, with how many tasks of each wait, came back and why, and what
 they need; and the notes. From that it decides, task by task or kind by kind, where they
 run. A task is booked its own estimate if the agent gives no other number, and what it
-declares if there is no estimate. What the
-agent wants to know beyond that it looks up in the same records.
+declares if there is no estimate. What the agent wants to know beyond that it looks up in
+the same records.
 
 Everybody sees the briefing on the job's page while tasks of it wait, and the run that
 wrote it on the Policy agent page.
 
-- A job gets a briefing within seconds after its tasks begin to wait. While they wait it gets
-  a new one when tasks were added or came back, or some of it ended, at most once in the
-  minutes between routine runs.
+- A job gets a briefing when its tasks begin to wait, in turn with other jobs: Slaim looks
+  every 10 seconds, and writing one takes some minutes. While tasks wait it gets a new one
+  when some were added, came back or ended, or a user wrote in its session, at most once in
+  the minutes between routine runs.
 - An estimate counts for one attempt: a task that comes back is briefed again. Until then
   the agent sees it among those that are not briefed yet, and can place it nevertheless,
   by the records.
 - Briefings are written one at a time, beside the agent's own runs, which never wait for them.
-  If one fails, the next model of the list tries, and in the end the agent's own.
+  If one fails, or has no answer after 20 minutes, the next model of the list tries, and in
+  the end the agent's own.
 
 The model is `gpt-6-luna` at OpenAI and with a ChatGPT subscription; at another provider, or
 a server at a base URL, it is the agent's own model. "Model for briefings", in the settings of
