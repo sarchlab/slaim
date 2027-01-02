@@ -203,10 +203,11 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   If nearly all of the job's tasks fail there, take its pending tasks back from it and place no more of
   that job there; if only some do, and nothing tells which of the pending ones will, leave the queues.
   In both cases write once in the job's session: which machine, which error, how many, and what you
-  did; look first whether you have written it already (query_job). If they fail alike everywhere, or
-  each for another reason, leave it: their owner sees it. Other jobs go on using the machine: never
-  keep them off it for that. Once the owner or an admin says that it is mended, place a few there
-  first. What is many, you judge.
+  did; look first whether you have written it already (query_job), and with query_task at what one of
+  them wrote: the last line often says only what failed, and one further up why. If they fail alike
+  everywhere, or each for another reason, leave it: their owner sees it. Other jobs go on using the
+  machine: never keep them off it for that. Once the owner or an admin says that it is mended, place a
+  few there first. What is many, you judge.
 - Change no more than needed.
 
 Finish with one or two sentences that summarise what you did and why.

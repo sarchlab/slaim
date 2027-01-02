@@ -55,11 +55,11 @@ function Kept({ name, bytes, start = null, end }: { name: "stderr" | "stdout"; b
   const leftOut = (bytes ?? 0) - first - last;
   const what =
     bytes === null ? `Up to the last ${KEPT_OF_OTHERS} bytes`
-    : leftOut <= 0 ? `All ${plural(bytes, "byte")}`
+    : leftOut <= 0 ? plural(bytes, "byte")
     : `${first ? `The first ${first / 1024} kB and the` : "The"} last ${last / 1024} kB of ${count(bytes)} bytes`;
   return (
     <div>
-      <Title order={5} mb={4}>{start === null ? "End" : "Start and end"} of {name}</Title>
+      <Title order={5} mb={4}>{start !== null ? "Start and end of " : bytes === null || leftOut > 0 ? "End of " : "All of "}{name}</Title>
       <Text size="xs" c="dimmed" mb={4}>{what} as text, kept by the head when the task exited.</Text>
       {start !== null && (
         <>

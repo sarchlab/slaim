@@ -75,7 +75,7 @@ test("a task that failed without having run says why, and its input files are li
 test.each([
   ["of one that succeeded, or failed before more was kept, the end of stderr", { stderrTail: "the end" }, ["End of stderr", "Up to the last 500 bytes as text, kept by the head when the task exited.", "the end"]],
   ["all of what a failed one wrote, if that is short", { state: "failed", stderrTail: "x", stderrBytes: 1, stdoutTail: "said", stdoutBytes: 4 },
-    ["End of stderr", "All 1 byte as text, kept by the head when the task exited.", "x", "End of stdout", "All 4 bytes as text, kept by the head when the task exited.", "said"]],
+    ["All of stderr", "1 byte as text, kept by the head when the task exited.", "x", "All of stdout", "4 bytes as text, kept by the head when the task exited.", "said"]],
   ["the start and the end of more, with what is left out", { state: "failed", stderrHead: "the start", stderrTail: "the end", stderrBytes: 10_240, stdoutTail: "said", stdoutBytes: 6500 },
     ["Start and end of stderr", "The first 1 kB and the last 3 kB of 10,240 bytes as text, kept by the head when the task exited.", "the start", "6,144 bytes left out", "the end",
       "End of stdout", "The last 1 kB of 6,500 bytes as text, kept by the head when the task exited.", "said"]],
