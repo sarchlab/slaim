@@ -80,16 +80,16 @@ const demoModel = (store: Store) =>
     },
   });
 
-/** The stand-in for the small model that writes the briefings: it goes by the most that the job's tasks used so far. */
+/** The stand-in for the small model that writes the briefings: it goes by the most that the job's tasks used so far, and by how long they ran. */
 const demoBriefings = () =>
   new MockLanguageModelV4({
     doGenerate: async () => {
       const input = {
-        estimate: `WITH used AS (SELECT job, max(peakMemoryMb) AS mb FROM runs WHERE outcome = 'succeeded' GROUP BY job)
+        estimate: `WITH used AS (SELECT job, max(peakMemoryMb) AS mb, avg(minutes) AS minutes FROM runs WHERE outcome = 'succeeded' GROUP BY job)
 SELECT p.idx, CASE WHEN p.cameBackFor IS NULL THEN 'never ran' ELSE 'came back' END AS kind,
-  1.2 * max(u.mb, coalesce(p.usedThenMb, 0)) AS memoryMb, iif(u.mb IS NULL, 'nothing', 'kind') AS basis
+  1.2 * max(u.mb, coalesce(p.usedThenMb, 0)) AS memoryMb, u.minutes, iif(u.mb IS NULL, 'nothing', 'kind') AS basis
 FROM pool p LEFT JOIN used u ON u.job = p.job`,
-        notes: [{ kind: "all", text: "Written by the demo's stand-in for a small model, which goes by the most that the job's tasks used so far." }],
+        notes: [{ kind: "all", text: "Written by the demo's stand-in for a small model, which goes by the most that the job's tasks used so far, and by how long they ran." }],
       };
       return {
         content: [{ type: "tool-call" as const, toolCallId: "write", toolName: "write_briefing", input: JSON.stringify(input) }],

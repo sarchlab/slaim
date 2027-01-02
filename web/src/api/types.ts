@@ -668,7 +668,7 @@ export interface AgentRun {
   briefs: number | null;
 }
 
-/** Waiting tasks that a job's briefing takes for one kind, or that it does not know yet (`kind` null). */
+/** Waiting tasks that a job's briefings take for one kind, or that have none yet (`kind` null). */
 export interface WaitingKind {
   kind: string | null;
   tasks: number;
@@ -678,12 +678,14 @@ export interface WaitingKind {
   memoryMb: { lowest: number; median: number; highest: number } | null;
   /** Of how many it is not known. */
   withoutEstimate: number;
+  /** How long they are expected to run, in minutes, by what their owner or else the briefing says; null if neither says it of any. */
+  minutes: { lowest: number; median: number; highest: number } | null;
 }
 
 /** `GET /api/jobs/:id/briefing`. */
 export interface JobBriefing {
-  /** The latest; null if there is none. */
-  briefing: { runId: number; at: number; notes: { kind: string; text: string }[] } | null;
+  /** What the briefings on the job's waiting tasks say: how many there are, the run and the time of the last, and the notes of the latest 20, the same only once. Null if there is none. */
+  briefing: { count: number; runId: number; at: number; notes: { kind: string; text: string }[] } | null;
   /** The job's tasks in the global queue as they are now, the largest kinds first. */
   waiting: WaitingKind[];
 }

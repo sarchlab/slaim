@@ -108,5 +108,11 @@ export function sizeRange({ min, max }: SizeRange): string {
   return size(min) === most ? most : `${withUnitOf(most, size(min))}–${most}`;
 }
 
+/** The least and the most of some times in minutes: "20 s–3 h", or "5 min" where they do not differ. */
+export function minutesRange({ min, max }: { min: number; max: number }): string {
+  const [least, most] = [duration(min * 60_000), duration(max * 60_000)];
+  return least === most ? most : `${least}–${most}`;
+}
+
 /** "1 task", "2 tasks". */
 export const plural = (n: number, one: string, many = `${one}s`): string => `${count(n)} ${n === 1 ? one : many}`;

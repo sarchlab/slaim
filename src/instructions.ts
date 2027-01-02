@@ -77,8 +77,8 @@ A task's command is a shell command line; this job needs no input files:
   of the input. If the job's tasks are alike, give it once for the job; if
   they differ much, give each its own, e.g.
   \`{"command": "./sim --size 10000", "estimateMinutes": 90}\`. Without a
-  basis leave it out rather than guess: Slaim then goes by how long the same
-  program took before. It is used to decide how much work a machine's queue
+  basis leave it out rather than guess: Slaim then estimates it from how long
+  such tasks took before. It is used to decide how much work a machine's queue
   gets, and on a Slurm cluster for how long a task may run there (section 8).
   On other machines a wrong value never kills or limits a task.
 - \`constraints\` is optional, e.g.
@@ -106,8 +106,8 @@ A task's command is a shell command line; this job needs no input files:
   on the first line, then one task object per line.
 
 The response is the job, with its \`id\`. Its tasks wait in the global queue
-until the policy agent puts them in machines' queues: usually soon, but of a
-large job only some at a time, and the others later; see section 4. Without
+until the policy agent puts them in machines' queues: usually within some
+minutes, but of a large job only some at a time, and the others later; see section 4. Without
 the agent the global queue does not move: if \`GET /api/info\` says
 \`"agentEnabled": false\`, new tasks stay in it until an admin sets the agent
 up. Tasks already in machines' queues still start.
@@ -472,7 +472,7 @@ What is different there:
   usually it is sooner. \`node\` then names the node.
 - The policy agent may decide how long Slurm is asked to let a task run
   (\`askMinutes\` of the task). If it does not, Slaim asks for three times the
-  task's \`estimateMinutes\`, or three times as long as the program took before,
+  task's \`estimateMinutes\`, or of what it estimates from earlier tasks,
   but for an hour at least; for the partition's \`maxMinutes\`, the most there
   is, if nothing is known. The less that is, the sooner Slurm may start the
   task, so a fair \`estimateMinutes\` helps. When the time is up, Slurm ends
