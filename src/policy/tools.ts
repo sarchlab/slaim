@@ -1,7 +1,8 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, limits, userKey, type JobSummary, type Machine, type MachineDurations, type Message, type Session, type Store, type Task, type TaskEvent, type TaskPeaks } from "../db.ts";
+import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, limits, userKey, type FailuresThere, type JobSummary, type Machine, type MachineDurations, type Message, type Session, type Store, type Task, type TaskEvent, type TaskPeaks } from "../db.ts";
 import { usageInput } from "../dispatcher.ts";
+import { FAILED, STDERR_WHOLE } from "../executor/scripts.ts";
 import { WEEKDAYS, headTimeZone, isTimeOfDay, nextDue, type Repeat } from "../recurrence.ts";
 import { holds, matches, obstacles, rooms } from "../scheduler.ts";
 import { cancelJob, type PolicyEvent } from "./events.ts";
@@ -111,6 +112,74 @@ const ranThere = ({ machine, succeeded, medianMs, p90Ms, longestMs, ranOutOfTime
   ...outOfTime(ranOutOfTime),
 });
 
+/** Of an error line this much is shown: its start and its end, as either may tell what went wrong. */
+const SHOWN_LINE = 200;
+const shownLine = (line: string | null) =>
+  line === null || line.length <= SHOWN_LINE ? line : `${line.slice(0, SHOWN_LINE / 2)} … ${line.slice(-SHOWN_LINE / 2)}`.toWellFormed();
+
+/** How a failed task ended: the same, but for numbers and paths, as all that are alike. */
+const errorOf = (store: Store, { taskId }: FailuresThere) => {
+  const { exitCode, errorLine } = store.getTask(taskId)!;
+  return { ...(exitCode === null ? {} : { exitCode }), line: shownLine(errorLine) };
+};
+
+/** Failures taken together: how many tasks, and when the first and the last of them failed. */
+const together = (of: FailuresThere[]) =>
+  of.reduce((all, f) => ({ tasks: all.tasks + f.tasks, firstAt: Math.min(all.firstAt, f.firstAt), lastAt: Math.max(all.lastAt, f.lastAt) }), { tasks: 0, firstAt: Infinity, lastAt: 0 });
+const mostFirst = (a: { tasks: number; lastAt: number }, b: { tasks: number; lastAt: number }) => b.tasks - a.tasks || b.lastAt - a.lastAt;
+
+/** On which machines a job's tasks failed, those with the most first, beside how many succeeded there, and the commonest error of each; nothing if none failed on a machine. */
+function failures(store: Store, j: JobSummary) {
+  if (!j.taskCounts.failed) return {};
+  const there = Map.groupBy(store.failures(j.id).filter((f) => f.machine !== null), (f) => f.machine!);
+  const places = [...there].map(([machine, kinds]) => ({ machine, kinds, ...together(kinds) })).sort(mostFirst);
+  if (places.length === 0) return {};
+  return {
+    failures: places.slice(0, SHOWN_PLACES).map(({ machine, kinds, tasks, lastAt }) => {
+      const commonest = kinds.sort(mostFirst)[0]!;
+      return { machine, failed: tasks, succeeded: store.countSucceeded(j.id, machine), lastAt: iso(lastAt), commonest: { tasks: commonest.tasks, ...errorOf(store, commonest) } };
+    }),
+    ...(places.length > SHOWN_PLACES ? { failuresOnOtherMachines: others(places.slice(SHOWN_PLACES)) } : {}),
+  };
+}
+
+/** `query_job` shows this many groups of failed tasks, the largest, and counts the rest. */
+const SHOWN_FAILURE_GROUPS = 10;
+
+/** A job's failed tasks by error; nothing if none failed. */
+function failureGroups(store: Store, j: JobSummary) {
+  if (!j.taskCounts.failed) return {};
+  const groups = [...Map.groupBy(store.failures(j.id), (f) => f.key).values()].map((there) => ({ there, ...together(there) })).sort(mostFirst);
+  return {
+    failureGroups: groups.slice(0, SHOWN_FAILURE_GROUPS).map(({ there, tasks, firstAt, lastAt }) => {
+      const places = there.filter((f) => f.machine !== null).sort(mostFirst);
+      return {
+        ...errorOf(store, there[0]!), tasks, firstAt: iso(firstAt), lastAt: iso(lastAt),
+        ...(places.length ? { machines: Object.fromEntries(places.slice(0, SHOWN_PLACES).map((f) => [f.machine, f.tasks])) } : {}),
+        ...(places.length > SHOWN_PLACES ? { otherMachines: others(places.slice(SHOWN_PLACES)) } : {}),
+        exampleTaskId: there[0]!.taskId,
+      };
+    }),
+    ...(groups.length > SHOWN_FAILURE_GROUPS ? { otherFailures: others(groups.slice(SHOWN_FAILURE_GROUPS)) } : {}),
+  };
+}
+
+/** What is kept of what a task wrote to one place, `bytes` in all (null: not recorded): its text if that is all, as it is up to `whole` bytes, else its end, and its start if that is kept. */
+const written = (bytes: number | null, whole: number, end: string | null, start: string | null = null) => {
+  if (bytes !== null && bytes <= whole) return { bytes, text: end ?? "" };
+  return { ...(bytes === null ? {} : { bytes }), ...(start === null ? {} : { start }), ...(bytes === null ? {} : { bytesLeftOut: bytes - whole }), end };
+};
+/** Why a task failed, as far as that is known; nothing of one that did not. */
+const failure = (t: Task) => {
+  if (t.state !== "failed") return {};
+  if (t.exitCode === null) return { error: t.errorLine };
+  return {
+    exitCode: t.exitCode,
+    stderr: written(t.stderrBytes, STDERR_WHOLE, t.stderrTail, t.stderrHead),
+    ...(t.stdoutBytes === null ? {} : { stdout: written(t.stdoutBytes, FAILED.stdoutTail, t.stdoutTail) }),
+  };
+};
+
 /** That a task waits in Slurm, if it does, and what Slurm says of that. */
 const slurmWait = ({ waitsInSlurm, slurmReason, slurmStartsAt }: Task) =>
   !waitsInSlurm ? {} : { waitsInSlurm, ...(slurmReason && { slurmReason }), ...(slurmStartsAt && { expectedWaitMinutes: minutesUntil(slurmStartsAt) }) };
@@ -177,6 +246,7 @@ const jobState = (store: Store, j: JobSummary) => ({
   perTask: j.taskResources,
   minutesPerTask: minutesPerTask(store, j.id),
   ...outOfTime(store.countOutOfTime(j.id)),
+  ...failures(store, j),
   memoryUsed: memoryUsed(store.taskPeaks(j.id)),
   constraints: { os: j.os, arch: j.arch, labels: j.labels },
   submittedAt: iso(j.createdAt),
@@ -231,7 +301,7 @@ export function stepEnded(about: Concerned): void {
 /** A job that the events are about, as the agent sees it: with its session, which its intent opens. */
 function concernedJob(store: Store, j: JobSummary, about: Concerned) {
   if (!about.jobs.get(j.id)) return { ...jobState(store, j), ...conversation(store, j.sessionId, j.messages, about.messages, about.shown) };
-  return { ...jobState(store, j), name: LEFT_OUT, intent: LEFT_OUT };
+  return { ...jobState(store, j), name: LEFT_OUT, intent: LEFT_OUT, failures: undefined };
 }
 
 /** What tasks may use of a machine at most: its size with its caps, without the memory that is kept free, and its free disk of the moment. Rounded down, so that a task may need all that is told. */
@@ -583,7 +653,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       }),
     }),
     query_job: tool({
-      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took and what memory its tasks used at most, both by program, how long they took by machine, whatever the program (durationsByMachine, ${SHOWN_MACHINES} machines at most: of those that succeeded the median, the longest and p90Minutes, within which nine of ten were done; ranOutOfTime is how often Slurm ended one there as its time was up), and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs). A failed task without an exitCode never ran: one of its input files was not uploaded.`,
+      description: `One job in detail, with its session (its first and the latest ${QUERIED_MESSAGES} messages), how long its tasks that succeeded took and what memory its tasks used at most, both by program, how long they took by machine, whatever the program (durationsByMachine, ${SHOWN_MACHINES} machines at most: of those that succeeded the median, the longest and p90Minutes, within which nine of ten were done; ranOutOfTime is how often Slurm ended one there as its time was up), its failed tasks by error (failureGroups, the largest ${SHOWN_FAILURE_GROUPS}; otherFailures counts the rest: in a group all have the same exit code and last lines of stderr that are alike, whatever the numbers and paths in them; line is that of one of them, null if it wrote nothing there, and query_task with exampleTaskId shows more of it), and up to 50 of its tasks in the given state, each with how long it ran (durationMs) or runs so far (runningForMs). A failed task without an exitCode never ran: one of its input files was not uploaded.`,
       inputSchema: z.object({
         jobId: z.number().int(),
         taskState: z.enum(TASK_STATES).optional(),
@@ -616,13 +686,14 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const durations = store.taskDurations(jobId, SHOWN_PROGRAMS);
         const durationsByMachine = store.taskDurationsByMachine(jobId, SHOWN_MACHINES).map(ranThere);
         const memoryByProgram = store.taskPeaks(jobId, { limit: SHOWN_PROGRAMS }).map(({ program, ...p }) => ({ program, ...memoryUsed(p) }));
+        const errors = failureGroups(store, job);
         const { intent: _, ...fields } = job;
         if (about.jobs.get(jobId)) return { job: { ...fields, name: LEFT_OUT, intent: LEFT_OUT }, durations, durationsByMachine, memoryByProgram, tasks };
-        return { job: fields, ...conversation(store, job.sessionId, job.messages, [], about.queried, QUERIED_MESSAGES), durations, durationsByMachine, memoryByProgram, tasks };
+        return { job: fields, ...conversation(store, job.sessionId, job.messages, [], about.queried, QUERIED_MESSAGES), ...errors, durations, durationsByMachine, memoryByProgram, tasks };
       },
     }),
     query_task: tool({
-      description: "One task with all that happened to it, oldest first: when it was put in which queue with how much memory booked, when it started (on a partition also when it was handed to Slurm, and how long it waited there), and when and why it left a machine, with its memory and the machine's at that moment. Tasks from before this was recorded have no history, or not its beginning.",
+      description: "One task with all that happened to it, oldest first: when it was put in which queue with how much memory booked, when it started (on a partition also when it was handed to Slurm, and how long it waited there), and when and why it left a machine, with its memory and the machine's at that moment. Tasks from before this was recorded have no history, or not its beginning. Of a failed task also its exitCode and what it wrote, as far as that is kept: bytes in all, and text, or of more the end, of stderr also the start, and how much was left out (bytesLeftOut); without bytes, only the end of stderr was kept, 500 bytes at most. Of one that never ran the error says why.",
       inputSchema: z.object({ taskId: z.number().int() }),
       execute: async ({ taskId }) => {
         const t = store.getTask(taskId);
@@ -632,6 +703,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           taskId, jobId: t.jobId, index: t.idx, command: t.command, state: t.state, ...slurmWait(t), ...(notYetOutOfSlurm && { notYetOutOfSlurm }),
           machine: t.machine, ...(t.node === null ? {} : { node: t.node }), attempt: t.attempt,
           cores: t.cores, declaredMemoryMb: t.memoryMb, bookedMemoryMb: t.bookedMemoryMb, ...(t.askMinutes === null ? {} : { askMinutes: t.askMinutes }), peakMemoryMb: mb(t.peakMemoryMb), gpus: t.gpus, diskMb: t.diskMb,
+          ...(about.jobs.get(t.jobId) ? {} : failure(t)),
           history: store.taskHistory(taskId).map(historyEntry),
         };
       },

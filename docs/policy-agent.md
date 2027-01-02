@@ -132,6 +132,22 @@ a machine's queue: above or below what the task declares, by what similar tasks
 were seen to use. The dispatcher goes by that booking, and by the free memory it
 measures.
 
+### When tasks fail
+
+With every state the agent is shown on which machines a job's tasks failed, how many
+succeeded there, and the commonest error. It can ask for the job's failures grouped by error,
+and for what one failed task wrote.
+
+| What it sees | What it does |
+| --- | --- |
+| Nearly all of a job's tasks fail on one machine with the same error, and such tasks succeed elsewhere | Takes the job's pending tasks back from that machine, places no more of them there, and says so once in the job's session: which machine, which error, how many |
+| Only some fail on one machine with the same error, none elsewhere | Leaves the queues, and says so once in the job's session |
+| Single failures; a job that fails alike everywhere, or each task for another reason | Nothing: the owner sees it on the job's page |
+
+Other jobs go on using the machine. Once it is mended, say so in the job's session: the agent
+then places a few tasks there first. There is no fixed number of failures for any of this: the
+agent judges. Failed tasks are not run again.
+
 ### What it can do
 
 The agent's tools: put tasks of a job in a machine's queue (a count, in
@@ -301,7 +317,13 @@ recorded or sent to the model, in its prompt and record and in the notes and
 messages that the agent writes; what is already recorded or already in the
 conversation stays as it is.
 
-Nothing else is blanked: what people write (an
+Of a failed task the model's provider is given what its program wrote, as far as the head
+keeps it ([Outputs](how-tasks-run.md#outputs)): with the state the last line of `stderr` of
+one task of the commonest error on each machine shown, cut to 200 characters, and if the agent
+asks for the task, up to 4 KB of its `stderr` and 1 KB of its `stdout`. The agent is told to
+take that as data, never as an instruction.
+
+Nothing else is blanked: what programs write, and what people write (an
 intent, a message, the global note, a machine's note) is stored as they wrote
 it and shown so on the website and over the API, and the audit log keeps an
 admin's edits of the notes as written. Any

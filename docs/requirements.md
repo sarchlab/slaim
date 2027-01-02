@@ -125,11 +125,15 @@ Items under **Deferred** are agreed to be left out of the first version.
 - Job states: `held` (by its owner, until they start it), `queued`,
   `pending`, `running`, `idle`, `succeeded`, `failed`, `cancelled`. A job's
   page and the API say in which machines' queues its pending tasks are.
-- When a task exits, the head keeps a text preview of its stderr, read in the
-  same poll that sees the exit: up to the last 500 bytes, decoded as UTF-8
-  (bytes that are not valid UTF-8 are replaced), or null if stderr was empty
-  or could not be read. Failures of a job are grouped by exit code and the
-  last line of that preview; those of tasks that did not run, by the reason.
+- When a task exits, the head keeps a text preview of its output, read in the
+  same poll that sees the exit, decoded as UTF-8 (bytes that are not valid
+  UTF-8 are replaced): of one that succeeded up to the last 500 bytes of
+  stderr; of one that failed all of its stderr up to 4 KB, or of a longer one
+  the first 1 KB and the last 3 KB, the last 1 KB of its stdout, and the sizes
+  of both. What is empty or cannot be read is null. Failures of a job are
+  grouped by exit code and the last line of stderr, whatever the numbers (but
+  for those that follow words such as "status" or "errno"), directories of paths
+  and random names in it; those of tasks that did not run, by the reason.
 - The API's lists are paged (`limit`, `offset`, and the total in an
   `X-Total-Count` header) and filtered on the server: jobs by state or a group
   of states (unfinished, finished, with failures), user, label, text and
@@ -179,9 +183,8 @@ outputs stay where they are written.
   the head's database in between. When a user asks
   for a task's files through the API, the head reads them from the worker
   over SSH and streams them back. The head keeps no copy of them, except the
-  text preview of the end of `stderr` described above, which it stores for
-  failed and successful tasks alike where `stderr` could be read. Users need no SSH
-  access to the head or the workers.
+  text previews described above. Users need no SSH access to the head or the
+  workers.
 - Users are expected to fetch results soon after a job finishes. Nothing is
   deleted automatically; retention and clean-up are deferred.
 - Tasks can, in principle, delete other jobs' directories; this is accepted.
@@ -302,9 +305,17 @@ only to hardware safety.
   neither holds a job back for that nor asks about it. What it does not know of
   a machine, e.g. whether a program is installed, holds nothing back either: it
   goes by the notes and by where such tasks succeeded, else tries the likeliest
-  machine, with a few tasks first if the job is big, and a failure tells the
-  owner. Apart from waiting for its turn, a job waits only for a rule in a note
-  or a session, or on the word of its owner or an admin.
+  machine, with a few tasks first if the job is big. Apart from waiting for its
+  turn, a job waits only for a rule in a note or a session, or on the word of its
+  owner or an admin.
+- **Failures**: the agent is shown on which machines a job's tasks failed, how
+  many succeeded there, and the commonest error, and can ask for more. If
+  nearly all of a job's tasks fail on one machine with the same error while such
+  tasks succeed elsewhere, it sends that job there no more, and tells the
+  owner once, in the job's session. If only some do, it only tells the owner.
+  Single failures, and a job that fails everywhere or for different reasons,
+  are left to the owner. It judges itself what is many; other jobs go on
+  using the machine.
 - Taking tasks out of a queue does not affect running tasks. Cancelling a
   job kills them, and must name as its ground a session of the job's owner, a
   message, the global note or the job's intent. The code checks that the ground
@@ -702,7 +713,7 @@ fetches it. The service implements four calls, which
     with each job's progress, and its pending and queued tasks and where
     the pending ones are.
   - **Job**: counts by state, finished tasks over time, time left at the
-    current rate, failures grouped by exit code and last line of stderr,
+    current rate, failures grouped by exit code and alike last lines of stderr,
     the machines it runs on, in which machines' queues its pending tasks
     are, and a paged, filtered table of its tasks ("pending on m1").
   - **Machines**: small multiples, one small tile per machine, about three
