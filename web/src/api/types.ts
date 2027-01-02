@@ -625,6 +625,7 @@ export type PolicyEvent =
   | { type: "global_note_changed" }
   | { type: "job_started"; jobId: number; tasks: number }
   | { type: "tasks_queued"; jobId: number; tasks: number }
+  | { type: "tasks_briefed"; jobId: number; tasks: number }
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
   | { type: "tasks_lost"; jobId: number; machine: string; tasks: number }
   | { type: "tasks_returned"; jobId: number; machine: string; tasks: number }
@@ -663,6 +664,28 @@ export interface AgentRun {
   /** What the tokens cost at the API's prices of then, in US dollars; null unless it is known of every step. A ChatGPT subscription is not charged for each run. */
   costUsd: number | null;
   changes: AgentChange[];
+  /** The job whose waiting tasks it wrote a briefing on; null if it was a run of the policy agent itself. */
+  briefs: number | null;
+}
+
+/** Waiting tasks that a job's briefing takes for one kind, or that it does not know yet (`kind` null). */
+export interface WaitingKind {
+  kind: string | null;
+  tasks: number;
+  /** How many of them came back after an attempt or from a machine's queue, by why they did last. */
+  cameBack: Record<string, number>;
+  /** What they are estimated to need, in MB, as far as that is known; null if it is of none. */
+  memoryMb: { lowest: number; median: number; highest: number } | null;
+  /** Of how many it is not known. */
+  withoutEstimate: number;
+}
+
+/** `GET /api/jobs/:id/briefing`. */
+export interface JobBriefing {
+  /** The latest; null if there is none. */
+  briefing: { runId: number; at: number; notes: { kind: string; text: string }[] } | null;
+  /** The job's tasks in the global queue as they are now, the largest kinds first. */
+  waiting: WaitingKind[];
 }
 
 export interface AgentToolCall {
@@ -744,6 +767,8 @@ export interface AgentModel {
   /** `chatgpt`: OpenAI's API, paid from the subscription of a ChatGPT account, without a key. */
   provider: "openai" | "anthropic" | "chatgpt";
   model?: string | undefined;
+  /** Writes the briefings; without it slaim chooses: see `smallModelOf` in components/AgentModels.tsx. */
+  briefingModel?: string | undefined;
   baseURL?: string | undefined;
   /** In US dollars per million tokens. Without them slaim goes by OpenAI's list prices, if it knows them. */
   prices?: { input: number; cachedInput?: number | undefined; cacheWrite?: number | undefined; output: number } | undefined;

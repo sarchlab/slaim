@@ -80,6 +80,26 @@ const demoModel = (store: Store) =>
     },
   });
 
+/** The stand-in for the small model that writes the briefings: it goes by the most that the job's tasks used so far. */
+const demoBriefings = () =>
+  new MockLanguageModelV4({
+    doGenerate: async () => {
+      const input = {
+        estimate: `WITH used AS (SELECT job, max(peakMemoryMb) AS mb FROM runs WHERE outcome = 'succeeded' GROUP BY job)
+SELECT p.idx, CASE WHEN p.cameBackFor IS NULL THEN 'never ran' ELSE 'came back' END AS kind,
+  1.2 * max(u.mb, coalesce(p.usedThenMb, 0)) AS memoryMb, iif(u.mb IS NULL, 'nothing', 'kind') AS basis
+FROM pool p LEFT JOIN used u ON u.job = p.job`,
+        notes: [{ kind: "all", text: "Written by the demo's stand-in for a small model, which goes by the most that the job's tasks used so far." }],
+      };
+      return {
+        content: [{ type: "tool-call" as const, toolCallId: "write", toolName: "write_briefing", input: JSON.stringify(input) }],
+        finishReason: { unified: "tool-calls" as const, raw: undefined },
+        usage,
+        warnings: [],
+      };
+    },
+  });
+
 const port = Number(process.env.PORT ?? 8420);
 const dataDir = process.argv[2] ? resolve(process.argv[2]) : mkdtempSync(join(tmpdir(), "slaim-demo-"));
 if (existsSync(dataDir) && readdirSync(dataDir).length > 0 && process.argv[2]) {
@@ -97,7 +117,7 @@ const slaim = createSlaim(parseConfig(raw), {
   executor,
   headPublicKey: "ssh-ed25519 AAAADEMO slaim-demo",
   webDir: existsSync(webDir) ? webDir : undefined,
-  agentModel: () => demoModel(slaim.store),
+  agentModel: (_, use) => (use?.briefing ? demoBriefings() : demoModel(slaim.store)),
   // Far more often than a real agent, whose runs cost something.
   agentGaps: () => ({ soon: 10_000, routine: 60_000 }),
 });

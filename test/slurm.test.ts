@@ -734,7 +734,7 @@ describe("tasks on a partition", () => {
     expect((await c.api("alice", "GET", "/api/tasks/1/history")).body.at(-1)).toMatchObject({ ranMs: 90 * MINUTE, bookedMemoryMb: 1000 });
     expect(await task(c, 4)).toMatchObject({ state: "failed", exitCode: 3 });
     expect(c.slaim.store.taskPeaks(1).stoppedForMemory).toBe(1);
-    expect(c.slaim.store.tasksSentBack(10).tasks.map((t) => t.id)).toEqual([2, 3, 1]); // memory first
+    expect(c.slaim.store.waitingByKind(1)).toEqual([{ kind: null, tasks: 3, cameBack: { time_limit: 1, memory_limit: 1, process_gone: 1 }, memoryMb: null, withoutEstimate: 3 }]);
     expect((await c.api("alice", "GET", "/api/slurm")).body.clusters[0].partitions[0].works).toBe(true); // it is not the account's fault
   });
 

@@ -143,7 +143,7 @@ describe("paged and filtered lists", () => {
     expect(pages).toEqual([[a, 0], [a, 1], [a, 2], [b, 0], [b, 1], [b, 2]]);
   });
 
-  it("sums up what a job's tasks were seen to use, together and by program", () => {
+  it("sums up what a job's tasks were seen to use", () => {
     const store = testCluster().slaim.store;
     const id = store.createJob(newJob([
       ...[50, 90, 130, 400].map((_, i) => ({ command: `./a ${i}`, fingerprint: "./a _", memoryMb: 100 })),
@@ -162,13 +162,6 @@ describe("paged and filtered lists", () => {
     store.recordTaskPeak(tasks[6]!.id, 600);
     startOn(store, tasks[7]!, "m1");
     store.loseTask(tasks[7]!, "low_memory", { kill: false, memoryMb: 900 });
-    const a = { measured: 4, medianMb: 110, highestMb: 400, aboveDeclared: 2, runningMb: 600, stoppedForMemory: 0 };
-    expect(store.taskPeaks(id, { limit: 10 })).toEqual([
-      { program: "./a _", ...a },
-      { program: "./b _", measured: 1, medianMb: 7000, highestMb: 7000, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 },
-      { program: "./c", measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 1 },
-    ]);
-    expect(store.taskPeaks(id, { limit: 1 })).toHaveLength(1);
     expect(store.taskPeaks(id)).toEqual({ measured: 5, medianMb: 130, highestMb: 7000, aboveDeclared: 2, runningMb: 600, stoppedForMemory: 1 });
     expect(store.taskPeaks(other)).toEqual({ measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 });
   });

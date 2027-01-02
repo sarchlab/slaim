@@ -454,3 +454,39 @@ test("the policy agent's changes tell what each task was given: the memory booke
     "enqueue (2.0 GB booked, 3 h asked of Slurm for each): both", "enqueue (2.0 GB booked for each): memory", "enqueue (45 min asked of Slurm for each): time", "enqueue: neither",
   ]);
 });
+
+test("the briefing shows what the agent is told of the waiting tasks, while some wait", async () => {
+  let current = job({ queued: 2500, running: 3 });
+  const briefing = {
+    briefing: { runId: 41, at: Date.now() - 120_000, notes: [{ kind: "size 64", text: "Ran out of time twice, after 3 hours." }] },
+    waiting: [
+      { kind: "size 32", tasks: 2000, cameBack: {}, memoryMb: { lowest: 2048, median: 2048, highest: 4096 } },
+      { kind: "size 64", tasks: 400, cameBack: { memory_limit: 30, low_memory: 2, time_limit: 2 }, memoryMb: { lowest: 8192, median: 8192, highest: 8192 } },
+      { kind: "new", tasks: 60, cameBack: {}, memoryMb: null },
+      { kind: null, tasks: 40, cameBack: { process_gone: 40 }, memoryMb: null },
+    ],
+  };
+  const { fetch } = serve(() => current, () => ({ body: [] }));
+  const others = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input) => (String(input) === "/api/jobs/1/briefing" ? new Response(JSON.stringify(briefing)) : others(input)));
+  const { unmount } = renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
+  const section = (await screen.findByRole("heading", { name: "Briefing" })).closest("section") as HTMLElement;
+  const rows = within(section).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell").map((c) => c.textContent));
+  expect(rows).toEqual([
+    ["size 32", "2,000", "", "2.0–4.0 GB"],
+    ["size 64", "400", "32 out of memory, 2 out of time", "8.0 GB"],
+    ["new", "60", "", "not known"],
+    ["not briefed yet", "40", "40 lost", ""],
+  ]);
+  expect(section.textContent).toContain("size 64: Ran out of time twice, after 3 hours.");
+  expect(within(section).getByRole("link", { name: "run #41" }).getAttribute("href")).toBe("/agent/runs/41");
+  unmount();
+
+  // Of a job whose tasks all run there is nothing to tell, and nothing is asked.
+  current = job({ running: 3 });
+  fetch.mockClear();
+  renderApp(<JobDetail id="1" me={me} />, "/jobs/1");
+  expect(await screen.findByRole("heading", { name: /sweep/ })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Briefing" })).toBeNull();
+  expect(fetch.mock.calls.map((call) => String(call[0]))).not.toContain("/api/jobs/1/briefing");
+});

@@ -6,6 +6,7 @@ import { POLL, useAction, useApiQuery, usePagedQuery } from "../api/hooks.ts";
 import type { AgentChange, AgentRun, AgentStatus, FailureGroup, FileEntry, Job, JobProgress, Task, TaskState, User } from "../api/types.ts";
 import { Failing, runPath, RunState } from "../components/agent.tsx";
 import { Notice, QueryError, Section, StateChip, TaskChip } from "../components/bits.tsx";
+import { Briefing } from "../components/Briefing.tsx";
 import { FinishedBars } from "../components/charts.tsx";
 import { CancelTask } from "../components/CancelTask.tsx";
 import { Conversation } from "../components/Conversation.tsx";
@@ -283,7 +284,7 @@ function AgentRuns({ jobId }: { jobId: number }) {
   const runs = usePagedQuery<AgentRun>(withQuery("/api/agent/runs", { job: jobId, limit: 5 }), { poll: POLL.slow });
   if (!runs.error && !runs.data?.total) return null;
   return (
-    <Section title="Policy agent" hint="The agent's runs that were woken by an event about this job, or that changed something about it.">
+    <Section title="Policy agent" hint="The agent's runs that were woken by an event about this job, or that changed something about it, and the briefings on it.">
       <QueryError error={runs.error} updatedAt={runs.dataUpdatedAt} />
       <div className="rule-list">
         {runs.data?.items.map((r) => (
@@ -419,6 +420,7 @@ export function JobDetail({ id, me }: { id: string; me: User }) {
             mayWrite={mayChange}
             closed={unfinished ? null : "This job is finished. For anything else, ask on the Policy agent page."}
           />
+          {unfinished && (c.queued ?? 0) > 0 && !j.held && <Briefing path={path} />}
           {progress.data && <Failures progress={progress.data} p={p} />}
           {progress.data && <WhereItRuns progress={progress.data} p={p} />}
           <AgentRuns jobId={j.id} />

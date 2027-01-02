@@ -8,6 +8,8 @@ import type { ChatGPT } from "./chatgpt.ts";
 import type { Redact } from "./redact.ts";
 
 export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
+/** Writes the briefings at OpenAI unless an admin chose another one: its smallest. */
+const DEFAULT_BRIEFING_MODEL = "gpt-6-luna";
 
 /**
  * The providers' own endpoints. They are always given to the SDKs, which
@@ -30,13 +32,31 @@ const modelFetch = ((input: string | URL, init?: object) => undiciFetch(input, {
 export const modelName = ({ model }: ModelSettings): string => model ?? DEFAULT_OPENAI_MODEL;
 
 /**
+ * The same, for the model that writes the briefings (policy/briefer.ts). Of
+ * other providers, and of a server at a base URL, slaim knows no small model:
+ * there it is the agent's own, unless an admin chose one.
+ */
+export function briefingModel<T extends ModelSettings>(settings: T): T {
+  const own = settings.provider === "anthropic" || (settings.provider === "openai" && settings.baseURL !== undefined);
+  const name = settings.briefingModel ?? (own ? modelName(settings) : DEFAULT_BRIEFING_MODEL);
+  // Prices that were set are of the agent's own model.
+  return name === modelName(settings) ? settings : { ...settings, model: name, prices: undefined };
+}
+
+export interface ModelUse {
+  /** Use a ChatGPT subscription also while it is left alone. */
+  evenAtRest?: boolean;
+  /** It is the model for the briefings: if a ChatGPT subscription does not support it, the subscription stays in use for the agent's own. */
+  briefing?: boolean;
+}
+
+/**
  * The model as set in the Admin console. The key comes from the settings only, never
  * from the environment: a key some other program on the machine uses must
- * not end up paying for the agent. With `evenAtRest` a ChatGPT subscription is used
- * also while it is left alone.
+ * not end up paying for the agent.
  */
-export function agentModel(settings: ModelSettings, chatgpt: ChatGPT, fetch = modelFetch, evenAtRest = false): LanguageModel {
-  if (settings.provider === "chatgpt") return chatgptModel(modelName(settings), chatgpt.account(settings.account), fetch, evenAtRest);
+export function agentModel(settings: ModelSettings, chatgpt: ChatGPT, fetch = modelFetch, use: ModelUse = {}): LanguageModel {
+  if (settings.provider === "chatgpt") return chatgptModel(modelName(settings), chatgpt.account(settings.account), fetch, use);
   const { provider, apiKey, baseURL = PROVIDER_URL[provider] } = settings;
   return (provider === "anthropic" ? createAnthropic : createOpenAI)({ apiKey, baseURL, fetch })(modelName(settings));
 }

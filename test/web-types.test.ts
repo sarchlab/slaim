@@ -28,6 +28,8 @@ test("the website's API types match the server's", () => {
   expectTypeOf<Web.AgentChange>().toEqualTypeOf<Db.AgentLogEntry>();
   expectTypeOf<Web.AgentRun>().toEqualTypeOf<Db.AgentRun>();
   expectTypeOf<Web.AgentRunDetail>().toEqualTypeOf<Db.AgentRunDetail>();
+  expectTypeOf<Web.WaitingKind>().toEqualTypeOf<Db.WaitingKind>();
+  expectTypeOf<Omit<NonNullable<Web.JobBriefing["briefing"]>, "notes">>().toEqualTypeOf<Pick<Db.Briefing, "runId" | "at">>();
   expectTypeOf<Web.AgentStatus>().toEqualTypeOf<AgentStatus>();
   expectTypeOf<Web.FileEntry>().toEqualTypeOf<OutputFile>();
   expectTypeOf<Web.SchedulerParams>().toEqualTypeOf<SchedulerParams>();

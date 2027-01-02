@@ -14,8 +14,9 @@ import { Notifier } from "./notifier.ts";
 import { Partitions } from "./partitions.ts";
 import { runAgent } from "./policy/agent.ts";
 import { ChatGPT } from "./policy/chatgpt.ts";
+import { Briefer, runBriefing, type BriefingRunner } from "./policy/briefer.ts";
 import { PolicyEngine, SOON_MS, type AgentRunner, type Gaps } from "./policy/engine.ts";
-import { agentModel, modelName } from "./policy/model.ts";
+import { agentModel, briefingModel, modelName, type ModelUse } from "./policy/model.ts";
 import { costOf, pricesOf } from "./policy/prices.ts";
 import { redactor, type Redact } from "./policy/redact.ts";
 import { Settings, type ModelSettings } from "./settings.ts";
@@ -30,7 +31,7 @@ export interface Dependencies {
   headPublicKey: string;
   webDir?: string;
   /** Makes a model for the policy agent from its settings; tests pass a fake. */
-  agentModel?: (settings: ModelSettings) => LanguageModel;
+  agentModel?: (settings: ModelSettings, use?: ModelUse) => LanguageModel;
   /** In place of the engine's `PAUSES_MS`; tests pass short ones. */
   agentPausesMs?: number[];
   /** How long after the last run's begin events that are not urgent start another; tests pass none. */
@@ -49,6 +50,7 @@ export interface Slaim {
   dispatcher: Dispatcher;
   monitor: Monitor;
   policy: PolicyEngine;
+  briefer: Briefer;
   sources: Sources;
   notifier: Notifier;
   /** Starts the monitor; its first tick reconciles the database with the workers. */
@@ -79,13 +81,14 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
   const inputs = new InputDelivery(deps.dataDir, executor, deps.inputPausesMs);
   const dispatcher = new Dispatcher(store, executor, inputs, target, config.publicUrl, (e) => policy.emit(e), () => void monitor.requestSchedule());
   const chatgpt = new ChatGPT(store, deps.fetch ?? fetch);
-  const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, evenAtRest) => agentModel(settings, chatgpt, deps.fetch, evenAtRest));
+  const model: ApiContext["agentModel"] = deps.agentModel ?? ((settings, use) => agentModel(settings, chatgpt, deps.fetch, use));
   const apiKeys = () => [...settings.agentModels().map((m) => ("apiKey" in m ? m.apiKey : undefined)), ...chatgpt.secrets()];
   /** Takes out the API keys of this moment, also once they have been replaced, and those there are when it is used. */
   const currentRedactor = (): Redact => {
     const atStart = apiKeys();
     return (value) => redactor([...atStart, ...apiKeys()])(value);
   };
+  const unusable = (m: ModelSettings) => m.provider === "chatgpt" && chatgpt.account(m.account).unavailable !== null;
   /** The agent with each of its models, in their order. */
   const runners = (): AgentRunner[] => {
     const { maxSteps, wakeMinutes } = settings.get("agent");
@@ -102,7 +105,24 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
             killsWaiting: () => void monitor.requestTick().catch((e) => console.error("monitor tick failed:", e)),
           },
         });
-      run.unusable = m.provider === "chatgpt" && chatgpt.account(m.account).unavailable !== null;
+      run.unusable = unusable(m);
+      return run;
+    });
+  };
+  /** What writes the briefings: the small model of each of the agent's models, and if none of them can, those themselves. */
+  const briefers = (): BriefingRunner[] => {
+    const redact = currentRedactor();
+    const own = settings.agentModels();
+    const all = [...own.map(briefingModel), ...own];
+    return all.filter((m, i) => all.findIndex((o) => o.id === m.id && modelName(o) === modelName(m)) === i).map((m) => {
+      const prices = pricesOf(m);
+      const languageModel = model(m, { briefing: true });
+      const run: BriefingRunner = (jobId, signal) =>
+        runBriefing(store, jobId, {
+          model: languageModel, provider: m.provider, modelName: modelName(m), cost: (usage) => costOf(usage, prices), redact, signal,
+          emit: (e) => policy.emit(e),
+        });
+      run.unusable = unusable(m);
       return run;
     });
   };
@@ -111,6 +131,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     pausesMs: deps.agentPausesMs,
     gaps: deps.agentGaps ?? (() => ({ soon: SOON_MS, routine: settings.get("agent").wakeMinutes * 60_000 })),
   });
+  const briefer = new Briefer(store, briefers, () => settings.get("agent").wakeMinutes * 60_000);
   const monitorOptions = () => settings.get("monitor");
   const taskPolls = new TaskPolls(store, executor, dispatcher, (e) => policy.emit(e), monitorOptions);
   const partitions = new Partitions(store, executor, taskPolls, target, (e) => policy.emit(e), monitorOptions);
@@ -148,6 +169,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     partitions,
     monitor,
     policy,
+    briefer,
     sources,
     notifier,
     agentModel: model,
@@ -165,11 +187,13 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     dispatcher,
     monitor,
     policy,
+    briefer,
     sources,
     notifier,
     start() {
       dispatcher.putBackUnsent();
       policy.start();
+      briefer.start();
       monitor.start();
       sources.start();
       notifier.start();
@@ -180,12 +204,14 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
       dispatcher.pause();
       sources.closing();
       notifier.closing();
+      void briefer.stop();
       closing.abort();
     },
     /** Call after the HTTP server has closed, so that no request starts new work. */
     async stop() {
       if (sampler) clearInterval(sampler);
       this.closing();
+      await briefer.stop();
       await sources.stop();
       await monitor.stop();
       await policy.stop();

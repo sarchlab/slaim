@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockLanguageModelV4 } from "ai/test";
 import { addModel, dir, job, putGlobalNote, testCluster, turnAgent, type TestCluster } from "./helpers.ts";
-import { TURNED_OFF } from "../src/policy/agent.ts";
+import { TURNED_OFF } from "../src/policy/run.ts";
 import { call, enqueue, reacting, say, scripted, type Answer } from "./model.ts";
 
 /** The policy agent decides which tasks run, when and where, by putting them in the machines' queues. */

@@ -54,7 +54,7 @@ const mixedJobId = slaim.store.transaction(() => {
   });
   const any = [{ cores: 1e9, memoryMb: 1e12, gpus: 1e6, diskMb: 1e12 }];
   for (const task of slaim.store.listTasks({ jobId, limit: MIXED })) {
-    slaim.store.enqueue({ machine: "epyc-001", jobId, count: 1, firstIndex: task.idx, lastIndex: task.idx, fit: any });
+    slaim.store.enqueue({ machine: "epyc-001", jobId, count: 1, indices: [task.idx], fit: any });
     slaim.store.startTask(task.id);
     slaim.store.confirmTaskStart(task.id);
     slaim.store.recordTaskPeak(task.id, 300 + (task.idx % 500));
@@ -158,7 +158,7 @@ const [, queuesMs] = time(() => slaim.store.queues());
 const [back, dequeueMs] = time(() => slaim.store.dequeue({ jobId: big }));
 const [, durationsMs] = time(() => slaim.store.taskDurations(big, 10));
 const [, byMachineMs] = time(() => slaim.store.taskDurationsByMachine(big, 10));
-const [, peaksMs] = time(() => slaim.store.taskPeaks(big, { limit: 10 }));
+const [, peaksMs] = time(() => slaim.store.taskPeaks(big));
 console.log(
   `Queue operations on job #${big}: enqueue ${moved.toLocaleString()} tasks ${enqueueMs.toFixed(0)} ms, reorder to the front ${reorderMs.toFixed(0)} ms, ` +
     `all queues ${queuesMs.toFixed(0)} ms, dequeue all ${back.reduce((n, c) => n + c.tasks, 0).toLocaleString()} from ${back.length} machines ${dequeueMs.toFixed(0)} ms; ` +

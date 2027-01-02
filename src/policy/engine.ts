@@ -1,7 +1,7 @@
 import type { AgentEvent, Store } from "../db.ts";
-import { INTERRUPTED, TURNED_OFF } from "./agent.ts";
 import { outlastsOff, redactEvent, urgency, type PolicyEvent } from "./events.ts";
 import type { Redact } from "./redact.ts";
+import { INTERRUPTED, TURNED_OFF } from "./run.ts";
 
 /** One attempt at a batch of events with one of the agent's models; resolves to whether it succeeded. */
 export interface AgentRunner {

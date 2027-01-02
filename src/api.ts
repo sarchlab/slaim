@@ -26,9 +26,10 @@ import type { Monitor } from "./monitor.ts";
 import { TooManyMails, type MailStatus, type Notifier } from "./notifier.ts";
 import type { Partitions } from "./partitions.ts";
 import { SignInError, type Along, type ChatGPT, type ChatGPTAccountView } from "./policy/chatgpt.ts";
+import type { Briefer } from "./policy/briefer.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
 import { cancelJob, cancelTask, emitRequeued } from "./policy/events.ts";
-import { testModel } from "./policy/model.ts";
+import { briefingModel, modelName, testModel, type ModelUse } from "./policy/model.ts";
 import type { Redact } from "./policy/redact.ts";
 import { API_KEY, API_KEY_FORM, auditChanges, isSection, partitionWorkDirSchema, sshUserSchema, workDirSchema, type ModelSettings, type Settings, type SettingsView } from "./settings.ts";
 import type { Sources } from "./sources.ts";
@@ -50,10 +51,11 @@ export interface ApiContext {
   partitions: Partitions;
   monitor: Monitor;
   policy: PolicyEngine;
+  briefer: Briefer;
   sources: Sources;
   notifier: Notifier;
-  /** The model for these settings. With `evenAtRest` a ChatGPT subscription is used also while it is left alone. */
-  agentModel: (settings: ModelSettings, evenAtRest?: boolean) => LanguageModel;
+  /** The model for these settings. */
+  agentModel: (settings: ModelSettings, use?: ModelUse) => LanguageModel;
   /** Takes out the API keys the policy agent has at the time of this call, and those it has when the result is used. */
   currentRedactor: () => Redact;
   headPublicKey: string;
@@ -511,6 +513,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const job = store.getJobSummary(id(c));
     if (!job) throw new HTTPException(404, { message: "no such job" });
     return c.json(job);
+  });
+  /** The job's tasks in the global queue by kind, as they are now, and what the last briefing on them says; `briefing` is null if there is none. */
+  app.get("/api/jobs/:id/briefing", (c) => {
+    if (!store.getJob(id(c))) throw new HTTPException(404, { message: "no such job" });
+    const { estimate: _, ...briefing } = store.getBriefing(id(c)) ?? { estimate: null, runId: null };
+    return c.json({ briefing: briefing.runId === null ? null : briefing, waiting: store.waitingByKind(id(c)) });
   });
   /** In submission order unless `sort` says otherwise. `X-Total-Count` says how many tasks match. */
   app.get("/api/jobs/:id/tasks", (c) => {
@@ -1072,8 +1080,12 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   /** The policy agent's models, which it tries in the order of the list. */
   const modelId = (c: Context) => Number(c.req.param("id"));
-  const changed = (c: Context<Env>, status: 200 | 201 = 200) => {
+  const agentChanged = () => {
     policy.settingsChanged();
+    ctx.briefer.settingsChanged();
+  };
+  const changed = (c: Context<Env>, status: 200 | 201 = 200) => {
+    agentChanged();
     return c.json(adminSettings(c), status);
   };
   const noModel = () => new HTTPException(404, { message: "there is no such model any more: look at the list again" });
@@ -1123,24 +1135,27 @@ export function createApi(ctx: ApiContext): Hono<Env> {
         logSignIn(c, before, after);
       });
       // Not only once OpenAI has answered.
-      policy.settingsChanged();
+      agentChanged();
       return ended;
     });
     return c.json({ ...adminSettings(c), revoked });
   });
-  /** One minimal call to the model with the saved settings. */
+  /** One minimal call to the model with the saved settings, and one to the model that writes the briefings, if that is another one. */
   app.post("/api/admin/settings/agentModels/:id/test", async (c) => {
     const saved = settings.agentModels().find((m) => m.id === modelId(c));
     if (!saved) throw noModel();
-    const model = ctx.agentModel(saved, true);
+    const small = briefingModel(saved);
+    const model = ctx.agentModel(saved, { evenAtRest: true });
     // Taken before the call: the keys may be replaced while it is under way.
     const redact = ctx.currentRedactor();
     const account = saved.provider === "chatgpt" ? chatgpt.account(saved.account) : null;
     const rest = account?.rest ?? null;
     const result = await testModel(model, redact);
     // What waits is then tried with the subscription again at once.
-    if (result.ok && account?.endRest(rest)) policy.settingsChanged();
-    return c.json(result);
+    if (result.ok && account?.endRest(rest)) agentChanged();
+    if (!result.ok || small === saved) return c.json(result);
+    const briefs = await testModel(ctx.agentModel(small, { evenAtRest: true, briefing: true }), redact);
+    return c.json(briefs.ok ? briefs : { ok: false, error: `${modelName(small)}, which is to write the briefings, did not answer, while the agent's own model did: ${briefs.error}` });
   });
 
   /** Sends a mail with the saved settings. */
@@ -1159,7 +1174,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     const section = c.req.param("section");
     if (!isSection(section)) throw new HTTPException(404, { message: "no such settings section" });
     settings.update(section, parse(z.record(z.string(), z.unknown()), await json(c)), c.get("user").login);
-    if (section === "agent") policy.settingsChanged();
+    if (section === "agent") agentChanged();
     if (section === "monitor") monitor.rearm();
     if (section === "mail") notifier.mailChanged();
     return c.json(adminSettings(c));

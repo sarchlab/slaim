@@ -357,11 +357,9 @@ describe("what the policy agent is shown of memory", () => {
     expect(state.machines[0]).toMatchObject({ memoryMb: 14745, bookedMemoryMb: 6500, measuredFreeMemoryMb: 10000 });
     const used = { measured: 1, medianMb: 1500, highestMb: 1500, aboveDeclared: 1, highestOfRunningMb: 3500 };
     expect(state.activeJobs[0].memoryUsed).toEqual(used);
-    expect(state).not.toHaveProperty("tasksSentBack");
     // The same amount as the dispatcher counts: one task holds more than its booking.
     expect((await tools(c)("query_machine", { machine: "m1" })).running).toMatchObject([{ jobId: 1, tasks: 2, bookedMemoryMb: 6500 }]);
     const queried = await tools(c)("query_job", { jobId: 1 });
-    expect(queried.memoryByProgram).toEqual([{ program: "./sim --seed _", ...used }]);
     expect(queried.tasks).toContainEqual(expect.objectContaining({ declaredMemoryMb: 1000, bookedMemoryMb: 3000, peakMemoryMb: 3500 }));
   });
 
@@ -412,49 +410,20 @@ describe("what the policy agent is shown of memory", () => {
     ]);
   });
 
-  it("is the history of tasks that wait again after they left a machine, those with memory trouble first, and the others counted", async () => {
+  it("is the history of a single task, whole", async () => {
     const c = testCluster();
     const { store } = c.slaim;
     await c.addMachine("m1");
-    store.createJob(newJob(25));
-    const tasks = store.listTasks({ jobId: 1, limit: 100, order: "index" });
-    startOn(store, tasks[24]!, "m1");
-    store.loseTask({ id: 25, attempt: 0 }, "low_memory", { kill: false, memoryMb: 5000 });
-    for (const t of tasks.slice(0, 23)) {
-      startOn(store, t, "m1");
-      store.loseTask({ id: t.id, attempt: 0 }, "process_gone", { kill: false });
+    store.createJob(newJob(1));
+    for (let attempt = 0; attempt < 4; attempt++) {
+      startOn(store, { id: 1, jobId: 1, idx: 0 }, "m1");
+      store.loseTask({ id: 1, attempt }, "low_memory", { kill: false, memoryMb: 5000 });
     }
-    let state = snapshot(store, (x) => x) as any;
-    expect(state.tasksSentBack).toHaveLength(20);
-    expect(state.tasksSentBackNotListed).toBe(4);
-    expect(state.tasksSentBack.slice(0, 2).map((t: any) => t.taskId)).toEqual([25, 23]);
-    expect(state.tasksSentBack[0]).toMatchObject({
-      jobId: 1, index: 24, command: "./x 24", declaredMemoryMb: 100,
-      history: [{ reason: "submitted" }, { reason: "enqueued" }, { reason: "started" }, { reason: "low_memory", machine: "m1", bookedMemoryMb: 100, memoryMb: 5000 }],
-    });
-    expect(state.activeJobs[0].memoryUsed).toEqual({ stoppedForMemory: 1 });
-
-    // The others can be read while all of these stay where they are.
-    const rest = await tools(c)("query_state", { skipSentBack: 20 });
-    expect(rest.tasksSentBack.map((t: any) => t.taskId)).toEqual([4, 3, 2, 1]);
-    expect(rest.tasksSentBack[3].history.map((e: any) => e.reason)).toEqual(["submitted", "enqueued", "started", "process_gone"]);
-    expect(rest).not.toHaveProperty("tasksSentBackNotListed");
-    expect((await tools(c)("query_state", { skipSentBack: 2 })).tasksSentBackNotListed).toBe(2);
-    expect(await tools(c)("query_state", { skipSentBack: 24 })).not.toHaveProperty("tasksSentBack");
-    expect((await tools(c)("query_state", {})).tasksSentBack).toEqual(state.tasksSentBack);
-
-    // Once it is placed it is not listed; stopped again, its latest entries are.
-    for (let attempt = 1; attempt < 4; attempt++) {
-      startOn(store, tasks[24]!, "m1");
-      expect((snapshot(store, (x) => x) as any).tasksSentBack[0].taskId).not.toBe(25);
-      store.loseTask({ id: 25, attempt }, "low_memory", { kill: false, memoryMb: 5000 });
-    }
-    state = snapshot(store, (x) => x) as any;
-    expect(state.tasksSentBack[0]).toMatchObject({ taskId: 25, earlierEntriesNotShown: 5 });
-    expect(state.tasksSentBack[0].history).toHaveLength(8);
-    const queried = await tools(c)("query_task", { taskId: 25 });
-    expect(queried).toMatchObject({ taskId: 25, state: "queued", attempt: 4, declaredMemoryMb: 100, bookedMemoryMb: null });
+    expect((snapshot(store, (x) => x) as any).activeJobs[0].memoryUsed).toEqual({ stoppedForMemory: 4 });
+    const queried = await tools(c)("query_task", { taskId: 1 });
+    expect(queried).toMatchObject({ taskId: 1, state: "queued", attempt: 4, declaredMemoryMb: 100, bookedMemoryMb: null });
     expect(queried.history).toHaveLength(13);
+    expect(queried.history.slice(0, 4)).toMatchObject([{ reason: "submitted" }, { reason: "enqueued" }, { reason: "started" }, { reason: "low_memory", machine: "m1", bookedMemoryMb: 100, memoryMb: 5000 }]);
     expect(await tools(c)("query_task", { taskId: 99 })).toEqual({ ok: false, error: "no task 99" });
   });
 });
