@@ -122,7 +122,8 @@ ${VIEWS}
   that came back must not keep others of the job waiting that never ran, and a large job has room for
   both.
 - Leave the tasks that notGiven counts: a later run is given them. Some are not briefed yet
-  (notBriefedYet), and the others are more than one run is given (briefed).
+  (notBriefedYet), and the others are more than one run is given (briefed). If there are more, those that
+  you do not place now come again after these.
 - Where several attempts at a briefing failed, you are given the tasks without one (notBriefed): look them
   up yourself, and place them like the others.
 - Several models wrote the notes, each about its own tasks: what one says of a kind may not hold for all
@@ -386,5 +387,7 @@ export async function runAgent(store: Store, events: AgentEvent[], options: Agen
   // The model gets what is recorded: a key someone pasted into a session must not reach another provider.
   const texts = { instructions: redact(INSTRUCTIONS), prompt: redact(prompt(store, events, about, given, wakeMinutes, redact)) };
   const runId = store.startAgentRun({ eventIds: events.map((e) => e.id), provider: redact(provider), model: redact(modelName), ...texts });
-  return runModel(store, runId, options, { ...texts, tools: agentTools(store, runId, redact, signal, about, hooks, given), maxSteps, stepEnded: () => stepEnded(about) });
+  const done = await runModel(store, runId, options, { ...texts, tools: agentTools(store, runId, redact, signal, about, hooks, given), maxSteps, stepEnded: () => stepEnded(about) });
+  if (done) store.noteGiven(runId, given);
+  return done;
 }

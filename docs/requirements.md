@@ -204,8 +204,8 @@ only to hardware safety.
   and what else is special about them. The **policy agent** decides where they run, and is given
   only tasks that are briefed.
 - A run of the policy agent is given at most as many waiting tasks as ended in the last six hours,
-  but at least 1000. Jobs take turns, and of each job what came back is first. It is told how
-  many more wait.
+  but at least 1000. Jobs take turns, and of each job what came back is first. What a run does
+  not place comes again after the others. It is told how many more wait.
 - No task waits for ever for a briefing: after three attempts that failed the agent is given it
   without one.
 - Estimates are renewed from the newest records, without a model, when a run of the agent begins.

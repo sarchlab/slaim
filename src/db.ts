@@ -56,6 +56,7 @@ const STEPS = [
    INSERT INTO briefings (jobId, runId, at, estimate, notes) SELECT jobId, runId, at, estimate, notes FROM briefings_before ORDER BY at;
    DROP TABLE briefings_before;
    ALTER TABLE task_briefings ADD COLUMN briefingId INTEGER REFERENCES briefings(id);
+   ALTER TABLE task_briefings ADD COLUMN givenTo INTEGER REFERENCES agent_runs(id);
    UPDATE task_briefings SET briefingId = (SELECT b.id FROM tasks t CROSS JOIN briefings b ON b.jobId = t.jobId WHERE t.id = taskId);
    DROP INDEX IF EXISTS task_events_sent_back_job;`,
 ];
@@ -354,7 +355,8 @@ CREATE TABLE IF NOT EXISTS task_briefings ( -- what the latest briefing that was
   kind TEXT NOT NULL,
   memoryMb REAL,                            -- what the task is estimated to need; null if nothing told it
   basis TEXT NOT NULL,                      -- what that goes by, in the model's words
-  briefingId INTEGER REFERENCES briefings(id) -- null: several attempts at a briefing failed, and the policy agent is given the task without
+  briefingId INTEGER REFERENCES briefings(id), -- null: several attempts at a briefing failed, and the policy agent is given the task without
+  givenTo INTEGER REFERENCES agent_runs(id)   -- the last run of the policy agent that was given the task since; null: none yet
 );
 CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, each written as soon as its tools have run
   runId INTEGER NOT NULL REFERENCES agent_runs(id),
@@ -1468,8 +1470,12 @@ const booking = (given: string) =>
   `coalesce(${given}, (SELECT b.memoryMb FROM task_briefings b WHERE b.taskId = tasks.id AND b.attempt = tasks.attempt), tasks.memoryMb)`;
 /** Of a task `t` and a row `b` of task_briefings: that is what a briefing says of the task's next attempt. */
 const BRIEFED = "b.taskId = t.id AND b.attempt = t.attempt AND b.briefingId IS NOT NULL";
-/** The order in which the policy agent is given a job's waiting tasks `t`: first those that came back. */
-const NEXT = "t.attempt = 0, t.idx";
+/**
+ * The order in which the policy agent is given a job's waiting tasks `t`, by their rows `b` of task_briefings: first those that
+ * it was not given yet, then those that it was given longest ago, or tasks that fit nowhere would keep all later ones from it;
+ * and of these first those that came back.
+ */
+const NEXT = "b.givenTo, t.attempt = 0, t.idx";
 /** Of a task: with this much memory booked for it it needs no more than one of a JSON list of what `admits` returns allows. */
 const fitsOneOf = (memoryMb: string, list: string) =>
   `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND ${memoryMb} <= f.value ->> 'memoryMb'
@@ -3693,7 +3699,7 @@ export class Store {
    * The waiting tasks that a run of the policy agent is given: those with a
    * briefing, or on which several attempts at one failed. If there are more
    * than `mostForAgent`, the jobs take turns, so that a large one does not
-   * hide a small one, and of each those come first that came back.
+   * hide a small one. What a run does not place comes again after all others.
    */
   tasksForAgent(): Selection {
     const rows = this.all<{ jobId: number; idx: number }>(
@@ -3705,6 +3711,14 @@ export class Store {
       this.mostForAgent(),
     );
     return new Map([...Map.groupBy(rows, (r) => r.jobId)].map(([jobId, of]) => [jobId, of.map((r) => r.idx)]));
+  }
+
+  /** Notes that a run of the policy agent was given these tasks: the next ones are given the others first. */
+  noteGiven(runId: number, tasks: Selection): void {
+    this.transaction(() => {
+      for (const [jobId, indices] of tasks)
+        this.run("UPDATE task_briefings SET givenTo = ? WHERE taskId IN (SELECT id FROM tasks WHERE jobId = ? AND state = 'queued' AND idx IN (SELECT value FROM json_each(?)))", runId, jobId, JSON.stringify(indices));
+    });
   }
 
   /** The last entry of all tasks' histories. */
@@ -3769,7 +3783,7 @@ export class Store {
       this.run(
         `INSERT INTO task_briefings (taskId, attempt, kind, memoryMb, basis, briefingId)
          SELECT value ->> 'taskId', value ->> 'attempt', value ->> 'kind', value ->> 'memoryMb', value ->> 'basis', ? FROM json_each(?)
-         WHERE ${known} ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis, briefingId = excluded.briefingId`,
+         WHERE ${known} ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis, briefingId = excluded.briefingId, givenTo = NULL`,
         id, json, b.at,
       );
       return news;
@@ -3781,7 +3795,7 @@ export class Store {
     return this.run(
       `INSERT INTO task_briefings (taskId, attempt, kind, basis) SELECT t.id, t.attempt, '', '' FROM tasks t
        WHERE t.jobId = ?1 AND t.state = 'queued' AND ${among("?2", indices)} AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)
-       ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = NULL, basis = excluded.basis, briefingId = NULL`,
+       ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = NULL, basis = excluded.basis, briefingId = NULL, givenTo = NULL`,
       jobId, indices ? JSON.stringify(indices) : null,
     ).changes;
   }

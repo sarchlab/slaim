@@ -1,5 +1,6 @@
 /** The records as models may ask about them, the briefings that a small model writes from them, and which tasks the agent is given. */
 import { describe, expect, it, vi } from "vitest";
+import { runAgent } from "../src/policy/agent.ts";
 import { Briefer, renewEstimates, type Batch, type BriefingRunner } from "../src/policy/briefer.ts";
 import { Records } from "../src/policy/records.ts";
 import { INTERRUPTED, TURNED_OFF } from "../src/policy/run.ts";
@@ -711,6 +712,28 @@ describe("the tasks that the agent is given", () => {
     expect(store.tasksForAgent().get(1)!.slice(0, 2)).toEqual([1500, 0]);
     vi.spyOn(store, "countFinishedSince").mockReturnValue(1400);
     expect(given()).toEqual([[1, 685], [2, 30], [3, 685]]);
+  });
+
+  it("come again after the others if a run did not place them, so that tasks that fit nowhere hide none; not if it failed", async () => {
+    const own = scripted(new Error("out of order"), say("Nothing fits."), say("Nothing fits."), say("Nothing fits."));
+    const c = testCluster({ briefings: true, model: own });
+    const { store } = c.slaim;
+    store.createJob(newJob(5));
+    store.createJob(newJob(1));
+    for (const id of [1, 2]) write(store, id, ["a"]);
+    vi.spyOn(store, "mostForAgent").mockReturnValue(3);
+    const given = () => [1, 2].map((id) => store.tasksForAgent().get(id));
+    const run = () => runAgent(store, [], { model: own, provider: "p", modelName: "m", cost: () => 0, maxSteps: 3, wakeMinutes: 10, redact: (x) => x, signal: new AbortController().signal, hooks: { emit: () => {}, queuesChanged: () => {}, killsWaiting: () => {} } });
+    expect(given()).toEqual([[0, 1], [0]]);
+    expect(await run()).toBe(false);
+    expect(given()).toEqual([[0, 1], [0]]);
+    for (const next of [[2, 3], [4, 0], [1, 2]]) {
+      expect(await run()).toBe(true);
+      expect(given()).toEqual([next, [0]]);
+    }
+    // One with a new briefing is as new.
+    write(store, 1, ["a"]);
+    expect(given()).toEqual([[0, 1], [0]]);
   });
 
   it("are told of by kind, over all briefings of a job, equal notes once, with how many more there are", async () => {
