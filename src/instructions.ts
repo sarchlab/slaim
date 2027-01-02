@@ -303,8 +303,8 @@ differs in part: see section 8.
   cancelled stays on the worker. A job ends as cancelled if all its tasks
   were cancelled; otherwise the other tasks decide.
 
-Poll at a calm pace (every 30 seconds or slower). Slaim does not call you: look
-for messages of its policy agent as section 7 says.
+Poll at a calm pace (every 30 seconds or slower). Slaim does not call you, unless your user has set
+up a webhook: look for messages of its policy agent as section 7 says.
 
 ## 5. Fetch outputs
 
@@ -389,7 +389,7 @@ and \`awaitingReply\`. \`GET /api/sessions\` lists them, newest first, jobs' one
 
 \`GET /api/messages\` lists messages, oldest first: \`id\`, \`sessionId\`,
 \`author\` (null for Slaim's policy agent), \`token\` (the name
-of the API token it was sent with, if any), \`text\`, \`question\` and
+of the API token it was sent with, if any), \`text\`, \`question\`, \`needsAction\` and
 \`at\`. Filters: \`session=<id>\`, \`user=<login>\` (all of that user's sessions),
 \`after=<message id>\`.
 With \`wait=<seconds>\`, up to 60, the answer comes as soon as there is a
@@ -420,12 +420,19 @@ Handle what it printed, then start it again with \`SEEN\` set to the last id.
   not guess. The agent says what it does until then.
   \`GET /api/sessions?user=<login>&awaitingReply=true&limit=1000\` lists what waits
   for you, newest first; without \`limit\` (at most 10000) it returns up to 100.
+- \`needsAction: true\` says that somebody has to do something that the policy agent
+  cannot, e.g. install a program on a machine. Do it if it is yours to do, such as
+  to change your job; else tell your user.
 - Other messages need no answer. Send no thanks or confirmations: each message
   costs a run of the agent.
 - After 20 messages sent with personal API tokens since the last one written from
   a login session, i.e. on the website, a session takes no more from such
   tokens (status 409); the policy agent's messages do not count and do not reset
   it. Ask your user to go on at the address in the error.
+
+If your user has a service that Slaim can call, it can be told of every message and
+of the end of each job instead: ${url}/notifications.md. Set that up, or mail, only if your
+user asks for it.
 
 ## 8. Slurm clusters
 

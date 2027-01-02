@@ -22,7 +22,8 @@ import { usageInput } from "./dispatcher.ts";
 import { collect, readAll, readOne, type Attempt, type Report } from "./source-results.ts";
 import { transferScope, type Executor, type Target } from "./executor/types.ts";
 import { inputDir, isRelativePath } from "./inputs.ts";
-import { Outside, type Answer } from "./outside.ts";
+import { Outside, reasonOf, type Answer } from "./outside.ts";
+import { Pauses } from "./pauses.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
 import { cancelTask } from "./policy/events.ts";
 import { redactor } from "./policy/redact.ts";
@@ -97,41 +98,7 @@ export interface SourceView extends Omit<Source, "user" | "token"> {
 /** Why slaim does not take a run: the source is told. */
 class Refusal extends Error {}
 
-/** When what failed, or need not be done all the time, is next to be done. What is not in here is due. */
-class Pauses {
-  private until = new Map<string, { at: number; ms: number }>();
-
-  isOver(key: string): boolean {
-    return (this.until.get(key)?.at ?? 0) <= Date.now();
-  }
-
-  set(key: string, ms: number): void {
-    this.until.set(key, { at: Date.now() + ms, ms: 0 });
-  }
-
-  /** Each in a row is twice as long as the one before, up to `most`. */
-  longer(key: string, [first, most]: [number, number]): void {
-    const ms = Math.min((this.until.get(key)?.ms ?? 0) * 2 || first, most);
-    this.until.set(key, { at: Date.now() + ms, ms });
-  }
-
-  end(key: string): void {
-    this.until.delete(key);
-  }
-
-  /** Ends all that there are about a source. */
-  endAll(sourceId: number): void {
-    for (const key of this.until.keys()) if (key.startsWith(`${sourceId}/`)) this.until.delete(key);
-  }
-}
-
 const waits = ({ state }: SourceRun): boolean => state === "queued" || state === "pending";
-
-/** What an error says, on one line. */
-const reasonOf = (e: unknown): string => {
-  const { message, code } = e as NodeJS.ErrnoException;
-  return (message || code || String(e)).replace(/\s+/g, " ").trim();
-};
 
 /** Text for people of which a part may come from a source: cut to a bearable length, and without the token, which the source may repeat. That goes first, or a part of it could stay at the cut. */
 const shown = ({ token }: Pick<Source, "token">, text: string, most: number): string => redactor([token])(text).slice(0, most);
@@ -237,7 +204,7 @@ export class Sources {
       return this.failed(source, "renew", e);
     }
     this.ctx.store.noteSourceCall(source.id, "renew", null);
-    this.pauses.endAll(source.id);
+    this.pauses.endAll(`${source.id}/`);
   }
 
   /** Cancels what the source gave and has not ended, closes its jobs, and forgets it: it is not called again. */
@@ -248,7 +215,7 @@ export class Sources {
       for (const jobId of store.openSourceJobs(id)) store.closeJob(jobId);
       store.deleteSource(id);
     });
-    this.pauses.endAll(id);
+    this.pauses.endAll(`${id}/`);
     this.ctx.killsWaiting();
   }
 

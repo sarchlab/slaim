@@ -40,6 +40,7 @@ export function Conversation({ sessionId, awaitingReply, mayWrite, closed }: Con
               {m.author ?? "Policy agent"}{m.token !== null && ` via token “${m.token}”`}, {when(m.at)}
               {m.runId !== null && <>, <Link href={runPath(m.runId)}>run #{m.runId}</Link></>}
               {m.question && <> <StateChip state="awaiting" label={awaitingReply && i === messages.data.length - 1 ? "question, waits for a reply" : "question"} /></>}
+              {m.needsAction && <> <StateChip state="awaiting" label="needs somebody to act" /></>}
             </div>
             <div className="message">{m.text}</div>
           </div>
