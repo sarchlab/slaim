@@ -356,14 +356,18 @@ export class Sources {
     return runs;
   }
 
-  /** The ids of all runs of a job that slaim has, as the source sees it. */
-  private async listRuns(source: Source, job: string): Promise<Set<string>> {
+  /** Whether the source is still there, and with the same token: what the service gives to one, and says of it, does not hold for another. */
+  private isAsBefore = ({ id, token }: Source): boolean => this.ctx.store.getSource(id)?.token === token;
+
+  /** The ids of all runs of a job that slaim has, as the source sees it; null if it has changed meanwhile. */
+  private async listRuns(source: Source, job: string): Promise<Set<string> | null> {
     const ids = new Set<string>();
     for (let query = ""; ; ) {
+      if (!this.isAsBefore(source)) return null;
       const { runs, next } = await this.ask(source, `jobs/${encodeURIComponent(job)}/runs${query}`, runsAnswer);
       const before = ids.size;
       for (const { id } of runs) ids.add(id);
-      if (next === null) return ids;
+      if (next === null) return this.isAsBefore(source) ? ids : null;
       if (ids.size === before || ids.size > MAX_LISTED) throw new Error("the list of its runs does not come to an end");
       query = `?after=${encodeURIComponent(next)}`;
     }
@@ -382,14 +386,15 @@ export class Sources {
     let left = max;
     try {
       for (const job of jobs) {
-        const now = this.ctx.store.getSource(source.id);
-        // A renewal is not to wait. And what one token is given, another one does not have.
-        if (left === 0 || this.pauses.isOver(`${source.id}/renew`) || !now || now.paused || now.token !== source.token) break;
+        // A renewal is not to wait.
+        if (left === 0 || this.pauses.isOver(`${source.id}/renew`) || !this.isAsBefore(source) || this.ctx.store.getSource(source.id)!.paused) break;
         const runs = await this.claimRuns(source, job.id, left).catch((e: unknown) => {
           // The source may have given some all the same.
           this.doubt(source, job.id);
           throw new Error(`job ${job.id}: ${reasonOf(e)}`);
         });
+        // They are not Slaim's with another token: they come again when their lease is over.
+        if (!this.isAsBefore(source)) break;
         left -= runs.length;
         const added = runs.filter((r) => !fetching.has(r.id) && !this.ctx.store.knowsSourceRun(source.id, r.id) && fetching.set(r.id, job.id));
         if (added.length > 0) given.push({ job, runs: added });
@@ -617,13 +622,13 @@ export class Sources {
       await this.openJobs(source).catch((e: unknown) => errors.push(e));
       // If one cannot be renewed, or the jobs cannot be read, the other runs are kept all the same.
       for (const job of jobs) await this.renewJob(source, job).catch((e: unknown) => errors.push(new Error(`job ${job}: ${reasonOf(e)}`)));
+      // Beside the next renewals, as it can take long: many pages, and a report for each run that never came.
+      const key = `${source.id}/compare`;
+      if (unsure.size > 0 && !this.underWay.has(key)) this.track(key, this.compareAll(source, unsure).catch((e: unknown) => this.failed(source, "renew", e)));
       if (errors.length > 0) throw errors[0];
       store.noteSourceCall(source.id, "renew", null);
     }
     this.pauses.set(`${source.id}/renew`, RENEW_MS);
-    // Beside the next renewals, as it can take long: many pages, and a report for each run that never came.
-    const key = `${source.id}/compare`;
-    if (unsure.size > 0 && !this.underWay.has(key)) this.track(key, this.compareAll(source, unsure).catch((e: unknown) => this.failed(source, "renew", e)));
   }
 
   /** Keeps the runs of a job for slaim. If the source counts more of them or fewer than there can be, its list is to be read. */
@@ -664,12 +669,12 @@ export class Sources {
   private async compare(source: Source, job: string): Promise<void> {
     const had = new Set(this.held(source).map((h) => h.runId));
     const named = await this.listRuns(source, job);
+    if (!named) return;
     // What ended meanwhile, or is being told now, may or may not be in the list.
     this.drop(source, this.held(source).filter((h) => h.job === job && !named.has(h.runId) && !(h.run && this.telling.has(h.run.id))));
     for (const id of named) {
       if (had.has(id)) continue;
-      // A source that was removed is told nothing more.
-      if (!this.ctx.store.getSource(source.id)) return;
+      if (!this.isAsBefore(source)) return;
       const { body } = await this.call(source, `runs/${encodeURIComponent(id)}/report`, { outcome: "lost" }, [409, 410]);
       void body.dump();
     }

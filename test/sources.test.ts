@@ -724,17 +724,20 @@ describe("what slaim has, and what the source says that it has", () => {
     expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { waiting: 2, running: 1 } });
   });
 
-  it("is reported to a source no more once that was removed", async () => {
+  it.each(["removed", "given another token"])("is compared no more once the source was %s: that says nothing of what it has now", async (what) => {
     const { pool, c, id } = await started();
     pool.db.prepare("INSERT INTO run (id, task, state) VALUES ('never came', ?, 'claimed')").run(pool.add("sim", work()));
+    pool.db.exec("UPDATE run SET id = 'another' WHERE id <> 'never came'");
     const listed = holdAnswer(pool, "runs");
     later(5 * MINUTE);
     c.slaim.sources.look();
     await vi.waitFor(() => expect(listed()).toBeDefined());
-    await c.api("alice", "DELETE", `/api/sources/${id}`);
+    if (what === "removed") await c.api("alice", "DELETE", `/api/sources/${id}`);
+    else c.slaim.store.updateSource({ ...c.slaim.store.getSource(id)!, token: "another-token-1" });
     listed()!();
     await c.slaim.sources.settled();
     expect(pool.asked("report")).toEqual([]);
+    if (what !== "removed") expect((await views(c))[0].runs.waiting).toBe(1);
   });
 
   it("is renewed also if the source cannot say which jobs there are", async () => {
@@ -744,6 +747,11 @@ describe("what slaim has, and what the source says that it has", () => {
     await look(c);
     expect(pool.asked("renew")).toHaveLength(1);
     expect((await views(c))[0]).toMatchObject({ errors: { renew: "it answered 500: too many" }, runs: { waiting: 1 } });
+    // Nor does that hide that the source has cancelled one.
+    pool.cancel(1);
+    later(5 * MINUTE);
+    await look(c);
+    expect((await views(c))[0]).toMatchObject({ errors: { renew: "it answered 500: too many" }, runs: { waiting: 0 } });
   });
 
   it("is more by a run that the source still names after slaim told its end: it is lost, or it would be renewed for ever", async () => {
@@ -1465,6 +1473,24 @@ describe("how many runs slaim asks for", () => {
     answer!();
     await c.slaim.sources.settled();
     expect(pool.asked("claim")).toHaveLength(claims);
+  });
+
+  it("is taken no more if the source was given another token before the answer came: with that the run is not slaim's", async () => {
+    const { pool, c } = await started();
+    pool.add("sim", work());
+    let answer: (() => void) | undefined;
+    pool.instead = (call, res) => {
+      if (call !== "claim") return;
+      const end = res.end.bind(res);
+      res.end = ((text: string) => ((answer = () => end(text)), res)) as never;
+    };
+    later(MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    c.slaim.store.updateSource({ ...c.slaim.store.getSource(1)!, token: "another-token-1" });
+    answer!();
+    await c.slaim.sources.settled();
+    expect((await views(c))[0].runs.waiting).toBe(1);
   });
 
   it("is none while the policy agent is off or fails, or the source is paused; what slaim has goes on", async () => {
