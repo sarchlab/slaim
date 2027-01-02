@@ -10,6 +10,7 @@ import type { Executor } from "./executor/types.ts";
 import { InputDelivery } from "./inputs.ts";
 import { UserKeys } from "./keys.ts";
 import { Monitor } from "./monitor.ts";
+import { Notifier } from "./notifier.ts";
 import { Partitions } from "./partitions.ts";
 import { runAgent } from "./policy/agent.ts";
 import { ChatGPT } from "./policy/chatgpt.ts";
@@ -49,6 +50,7 @@ export interface Slaim {
   monitor: Monitor;
   policy: PolicyEngine;
   sources: Sources;
+  notifier: Notifier;
   /** Starts the monitor; its first tick reconciles the database with the workers. */
   start(): void;
   /** Call before the HTTP server is closed: no task is started or fetched from here on, and nobody is kept waiting for messages. */
@@ -120,6 +122,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     killsWaiting: () => void monitor.requestTick().catch((e) => console.error("monitor tick failed:", e)),
     fetchPausesMs: deps.inputPausesMs,
   });
+  const notifier = new Notifier({ store, settings, publicUrl: config.publicUrl, anywhere: config.auth.devMode });
   const closing = new AbortController();
   const auth = new Auth(store, config.auth, deps.fetch);
   // The use of the cluster and of each machine is recorded every few minutes, for the charts over time.
@@ -146,6 +149,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     monitor,
     policy,
     sources,
+    notifier,
     agentModel: model,
     currentRedactor,
     headPublicKey: deps.headPublicKey,
@@ -162,17 +166,20 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
     monitor,
     policy,
     sources,
+    notifier,
     start() {
       dispatcher.putBackUnsent();
       policy.start();
       monitor.start();
       sources.start();
+      notifier.start();
       sample();
       sampler = setInterval(sample, USAGE_SAMPLE_MS);
     },
     closing() {
       dispatcher.pause();
       sources.closing();
+      notifier.closing();
       closing.abort();
     },
     /** Call after the HTTP server has closed, so that no request starts new work. */
@@ -182,6 +189,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
       await sources.stop();
       await monitor.stop();
       await policy.stop();
+      await notifier.stop();
       // The start commands that were sent are waited for.
       await dispatcher.settled();
       await executor.close();

@@ -186,6 +186,21 @@ export interface TaskSource {
   runs: { waiting: number; running: number; ended: number };
 }
 
+/** `GET /api/notifications`: where the user is told what happens, outside the website. */
+export interface Notifications {
+  webhook: {
+    url: string;
+    /** When it last took something; null: never. */
+    deliveredAt: number | null;
+    /** Why the last attempt failed; null: it did not. */
+    error: string | null;
+    /** How much it is still to be told. */
+    waiting: number;
+  } | null;
+  /** Null: no admin has set up a mail server. `asked`: an address that the user has yet to confirm. */
+  mail: { address: string | null; asked: string | null; error: string | null } | null;
+}
+
 /** An account that a user has connected, on one partition, as admins see it. */
 export interface SlurmAccess {
   user: string;
@@ -561,6 +576,8 @@ export interface Message {
   text: string;
   /** The agent waits for a reply. */
   question: boolean;
+  /** The agent says that somebody has to do something, e.g. on a machine. */
+  needsAction: boolean;
   /** The run in which the agent wrote it. */
   runId: number | null;
   at: number;
@@ -771,6 +788,10 @@ export interface Settings {
     reprobeMinutes: number;
   };
   agent: { maxSteps: number; wakeMinutes: number };
+  /** The server that slaim sends mail through; without a `host` there is none. */
+  mail: { host?: string | undefined; port: number; username?: string | undefined; hasPassword: boolean; from?: string | undefined };
+  /** How sending went since the head started. */
+  mailStatus: { sentAt: number | null; error: string | null };
   /** In the order the agent tries them in. */
   agentModels: AgentModel[];
   /** The accounts are those of the models on a subscription, and those that were signed out. */

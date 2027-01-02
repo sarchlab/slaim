@@ -41,6 +41,8 @@ const STEPS = [
    ALTER TABLE tasks ADD COLUMN stderrBytes INTEGER;
    ALTER TABLE tasks ADD COLUMN stdoutTail TEXT;
    ALTER TABLE tasks ADD COLUMN stdoutBytes INTEGER;`,
+  // To 19: the policy agent marks a message that somebody has to act on. It marked none of those that are there.
+  "ALTER TABLE messages ADD COLUMN needsAction INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
@@ -281,6 +283,7 @@ CREATE TABLE IF NOT EXISTS messages (    -- all that is said in a session, from 
   token TEXT,                            -- the name of the API token it was sent with; null: on the website, or by the agent
   text TEXT NOT NULL,
   question INTEGER NOT NULL DEFAULT 0,   -- the agent waits for a reply
+  needsAction INTEGER NOT NULL DEFAULT 0, -- the agent says that somebody has to do something, e.g. on a machine
   runId INTEGER REFERENCES agent_runs(id), -- in which the agent wrote it
   at INTEGER NOT NULL
 );
@@ -414,6 +417,31 @@ CREATE TABLE IF NOT EXISTS source_runs ( -- what sources gave slaim; kept, so th
 );
 CREATE INDEX IF NOT EXISTS source_runs_open ON source_runs(sourceId, id) WHERE settledAt IS NULL;
 CREATE INDEX IF NOT EXISTS source_runs_taken ON source_runs(sourceId, id, taskId) WHERE taskId IS NOT NULL;
+CREATE TABLE IF NOT EXISTS webhooks (    -- where users want to be told what happens (see notifier.ts)
+  user TEXT PRIMARY KEY COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  secret TEXT NOT NULL,            -- with which slaim signs; a new one with each address
+  deliveredAt INTEGER,             -- when it last took something
+  error TEXT                       -- why the last attempt failed; null: it did not
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS mail_addresses (
+  user TEXT PRIMARY KEY COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  address TEXT,                    -- to which the user's mail goes; null: none is confirmed
+  sentAt INTEGER,                  -- when the last one went there
+  error TEXT,                      -- why the last one did not; null: it did
+  asked TEXT,                      -- an address that the user has yet to confirm
+  askedCode TEXT,                  -- SHA-256 of the code that was sent there
+  askedAt INTEGER
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS notices (     -- what users are still to be told: a message of the policy agent's, or the end of a job
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
+  channel TEXT NOT NULL,           -- 'webhook' | 'mail'
+  messageId INTEGER REFERENCES messages(id),
+  jobId INTEGER REFERENCES jobs(id),
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notices_user ON notices(channel, user, id);
 `;
 
 /**
@@ -836,10 +864,42 @@ export interface Message {
   text: string;
   /** The agent waits for a reply. */
   question: boolean;
+  /** The agent says that somebody has to do something, e.g. on a machine. */
+  needsAction: boolean;
   /** The run in which the agent wrote it. */
   runId: number | null;
   at: number;
 }
+
+/** Where a user wants to be told what happens. */
+export interface Webhook {
+  user: string;
+  url: string;
+  secret: string;
+  deliveredAt: number | null;
+  error: string | null;
+}
+
+/** A user's mail address, and the one they have yet to confirm. */
+export interface MailAddress {
+  user: string;
+  address: string | null;
+  sentAt: number | null;
+  error: string | null;
+  asked: string | null;
+  askedCode: string | null;
+  askedAt: number | null;
+}
+
+/** Something a user is still to be told: a message, or the end of a job. */
+export interface Notice {
+  id: number;
+  user: string;
+  messageId: number | null;
+  jobId: number | null;
+  at: number;
+}
+export type Channel = "webhook" | "mail";
 
 /** `user`: in that user's sessions. `after`: a message's id. */
 export interface MessageFilter {
@@ -1877,7 +1937,7 @@ export class Store {
 
   /** The job takes no more tasks; those it has still run. */
   closeJob(id: number): void {
-    this.run("UPDATE jobs SET acceptsTasks = 0 WHERE id = ?", id);
+    this.mayEnd(id, () => this.run("UPDATE jobs SET acceptsTasks = 0 WHERE id = ?", id));
   }
 
   getJob(id: number): Job | undefined {
@@ -2029,7 +2089,7 @@ export class Store {
    * cancelled where: on a machine, or (null) in the global queue.
    */
   cancelJob(id: number, by?: ByAgent): { machine: string | null; tasks: number }[] {
-    return this.transaction(() => {
+    return this.mayEnd(id, () => {
       const job = this.getJob(id);
       if (!job) return [];
       const now = Date.now();
@@ -2058,10 +2118,12 @@ export class Store {
     return this.transaction(() => {
       const t = this.getTask(id);
       if (!t || !(LIVE_STATES as readonly string[]).includes(t.state)) return undefined;
-      if (t.state === "running") this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
-      this.record("cancelled", "cancelled", "t.id = ?", [id]);
-      this.run(`UPDATE tasks SET state = 'cancelled', finishedAt = ?, queuePos = NULL, machine = ${RAN_ON} WHERE id = ?`, Date.now(), id);
-      return t;
+      return this.mayEnd(t.jobId, () => {
+        if (t.state === "running") this.addKill(t.machine!, runDir(this.getJob(t.jobId)!, t));
+        this.record("cancelled", "cancelled", "t.id = ?", [id]);
+        this.run(`UPDATE tasks SET state = 'cancelled', finishedAt = ?, queuePos = NULL, machine = ${RAN_ON} WHERE id = ?`, Date.now(), id);
+        return t;
+      });
     });
   }
 
@@ -2801,7 +2863,9 @@ export class Store {
   /** The task exited, and left this output. */
   finishTask(id: number, exitCode: number, output: Partial<KeptOutput> = {}): void {
     const { stderrTail, stderrHead, stderrBytes, stdoutTail, stdoutBytes } = { ...NOTHING_KEPT, ...output };
-    this.transaction(() => {
+    const jobId = this.get<{ jobId: number }>("SELECT jobId FROM tasks WHERE id = ? AND state = 'running'", id)?.jobId;
+    if (jobId === undefined) return;
+    this.mayEnd(jobId, () => {
       const state = exitCode === 0 ? "succeeded" : "failed";
       this.record(state, "exited", "t.id = ? AND t.state = 'running'", [id], { exitCode });
       this.run(
@@ -2822,12 +2886,14 @@ export class Store {
     return this.transaction(() => {
       const t = this.stillRunning(attempt);
       if (!t) return false;
-      this.record("failed", "input_missing", "t.id = ?", [t.id]);
-      this.run(
-        "UPDATE tasks SET state = 'failed', machine = NULL, finishedAt = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ?",
-        Date.now(), why, failureKey(null, why), t.id,
-      );
-      return true;
+      return this.mayEnd(t.jobId, () => {
+        this.record("failed", "input_missing", "t.id = ?", [t.id]);
+        this.run(
+          "UPDATE tasks SET state = 'failed', machine = NULL, finishedAt = ?, errorLine = ?, failureKey = ?, queuePos = NULL WHERE id = ?",
+          Date.now(), why, failureKey(null, why), t.id,
+        );
+        return true;
+      });
     });
   }
 
@@ -3253,14 +3319,27 @@ export class Store {
     return { type: "session_started", sessionId: session.id, messageId: first.id, user: session.user, text: first.text };
   }
 
-  private toMessage = (r: Row): Message => ({ ...(r as unknown as Message), question: !!r.question });
+  private toMessage = (r: Row): Message => ({ ...(r as unknown as Message), question: !!r.question, needsAction: !!r.needsAction });
 
-  addMessage(sessionId: number, m: Pick<Message, "text"> & Partial<Pick<Message, "author" | "token" | "question" | "runId">>): Message {
-    const { id } = this.run(
-      "INSERT INTO messages (sessionId, author, token, text, question, runId, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      sessionId, m.author ?? null, m.token ?? null, m.text, m.question ? 1 : 0, m.runId ?? null, Date.now(),
-    );
-    return this.getMessage(id)!;
+  /** One of the policy agent's is also for its user's webhook, and, if somebody has to answer or to act, for their mail. */
+  addMessage(sessionId: number, m: Pick<Message, "text"> & Partial<Pick<Message, "author" | "token" | "question" | "needsAction" | "runId">>): Message {
+    return this.transaction(() => {
+      const at = Date.now();
+      const { id } = this.run(
+        "INSERT INTO messages (sessionId, author, token, text, question, needsAction, runId, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        sessionId, m.author ?? null, m.token ?? null, m.text, m.question ? 1 : 0, m.needsAction ? 1 : 0, m.runId ?? null, at,
+      );
+      if ((m.author ?? null) === null) {
+        this.run(
+          `INSERT INTO notices (user, channel, messageId, at)
+             SELECT w.user, 'webhook', ?1, ?2 FROM sessions s JOIN webhooks w ON w.user = s.user COLLATE NOCASE WHERE s.id = ?3
+             UNION ALL
+             SELECT a.user, 'mail', ?1, ?2 FROM sessions s JOIN mail_addresses a ON a.user = s.user COLLATE NOCASE WHERE s.id = ?3 AND a.address IS NOT NULL AND ?4`,
+          id, at, sessionId, m.question || m.needsAction ? 1 : 0,
+        );
+      }
+      return this.getMessage(id)!;
+    });
   }
 
   getMessage(id: number): Message | undefined {
@@ -3318,6 +3397,109 @@ export class Store {
   /** Whether a session has a user's message that a run has not read: it came during the run, or its event waits for a later one. */
   hasUnread(sessionId: number, runId: number): boolean {
     return this.get(`SELECT 1 FROM messages WHERE sessionId = ?1 AND author IS NOT NULL AND id NOT IN (${Store.READ})`, sessionId, runId) !== undefined;
+  }
+
+  // ---- what users are told outside the website (notifier.ts)
+
+  getWebhook(user: string): Webhook | undefined {
+    return this.get<Webhook>("SELECT * FROM webhooks WHERE user = ?", user);
+  }
+
+  /** In place of the one there was, if any. What that one had not been told yet, this one is. */
+  setWebhook(hook: Pick<Webhook, "user" | "url" | "secret">): void {
+    this.run("INSERT OR REPLACE INTO webhooks (user, url, secret) VALUES (?, ?, ?)", hook.user, hook.url, hook.secret);
+  }
+
+  deleteWebhook(user: string): void {
+    this.transaction(() => {
+      this.run("DELETE FROM webhooks WHERE user = ?", user);
+      this.dropNotices("webhook", user);
+    });
+  }
+
+  /** How an attempt ended; nothing if the user has set another webhook since. */
+  noteWebhook({ user, secret }: Pick<Webhook, "user" | "secret">, error: string | null): void {
+    this.run("UPDATE webhooks SET error = ?1, deliveredAt = CASE WHEN ?1 IS NULL THEN ?2 ELSE deliveredAt END WHERE user = ?3 AND secret = ?4", error, Date.now(), user, secret);
+  }
+
+  getMailAddress(user: string): MailAddress | undefined {
+    return this.get<MailAddress>("SELECT * FROM mail_addresses WHERE user = ?", user);
+  }
+
+  /** An address that the user has yet to confirm; until then mail goes where it went. */
+  askMailAddress(user: string, address: string, codeHash: string): void {
+    this.run(
+      `INSERT INTO mail_addresses (user, asked, askedCode, askedAt) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user) DO UPDATE SET asked = excluded.asked, askedCode = excluded.askedCode, askedAt = excluded.askedAt`,
+      user, address, codeHash, Date.now(),
+    );
+  }
+
+  /** The address with this code is the user's from now on, if it was asked for after `since`. */
+  confirmMailAddress(user: string, codeHash: string, since: number): boolean {
+    return (
+      this.run(
+        `UPDATE mail_addresses SET address = asked, error = NULL, sentAt = NULL, asked = NULL, askedCode = NULL, askedAt = NULL
+         WHERE user = ? AND askedCode = ? AND askedAt > ?`,
+        user, codeHash, since,
+      ).changes > 0
+    );
+  }
+
+  deleteMailAddress(user: string): void {
+    this.transaction(() => {
+      this.run("DELETE FROM mail_addresses WHERE user = ?", user);
+      this.dropNotices("mail", user);
+    });
+  }
+
+  /** How sending to an address ended; nothing if the user has another one by now. */
+  noteMail({ user, address }: Pick<MailAddress, "user" | "address">, error: string | null): void {
+    this.run("UPDATE mail_addresses SET error = ?1, sentAt = CASE WHEN ?1 IS NULL THEN ?2 ELSE sentAt END WHERE user = ?3 AND address = ?4", error, Date.now(), user, address);
+  }
+
+  /** The users who are still to be told something. */
+  toTell(channel: Channel): string[] {
+    return this.all<{ user: string }>("SELECT DISTINCT user FROM notices WHERE channel = ?", channel).map((r) => r.user);
+  }
+
+  /** What a user is still to be told, oldest first. */
+  notices(channel: Channel, user: string, limit = -1): Notice[] {
+    return this.all<Notice>("SELECT id, user, messageId, jobId, at FROM notices WHERE channel = ? AND user = ? ORDER BY id LIMIT ?", channel, user, limit);
+  }
+
+  countNotices(channel: Channel, user: string): number {
+    return this.get<{ n: number }>("SELECT count(*) AS n FROM notices WHERE channel = ? AND user = ?", channel, user)!.n;
+  }
+
+  deleteNotice(id: number): void {
+    this.run("DELETE FROM notices WHERE id = ?", id);
+  }
+
+  /** What one user, or with null everybody, was still to be told since before `before`, or ever. */
+  dropNotices(channel: Channel, user: string | null, before = Number.MAX_SAFE_INTEGER): void {
+    this.run("DELETE FROM notices WHERE channel = ?1 AND (?2 IS NULL OR user = ?2) AND at < ?3", channel, user, before);
+  }
+
+  /** Whether somebody has written in the session since this message: they have seen it. */
+  wroteSince(message: Pick<Message, "id" | "sessionId">): boolean {
+    return this.get("SELECT 1 FROM messages WHERE sessionId = ? AND id > ? AND author IS NOT NULL LIMIT 1", message.sessionId, message.id) !== undefined;
+  }
+
+  /** Makes a change that may end a job; if it does, that is for its owner's webhook. */
+  private mayEnd<T>(jobId: number, change: () => T): T {
+    return this.transaction(() => {
+      const goesOn = () => this.get(`SELECT 1 FROM jobs WHERE id = ? AND ${UNFINISHED}`, jobId) !== undefined;
+      const before = goesOn();
+      const result = change();
+      if (before && !goesOn()) {
+        this.run(
+          "INSERT INTO notices (user, channel, jobId, at) SELECT w.user, 'webhook', j.id, ? FROM jobs j JOIN webhooks w ON w.user = j.user COLLATE NOCASE WHERE j.id = ?",
+          Date.now(), jobId,
+        );
+      }
+      return result;
+    });
   }
 
   // ---- wake-ups, the global note, params

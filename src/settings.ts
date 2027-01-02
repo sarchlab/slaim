@@ -92,6 +92,27 @@ const schemas = {
     /** For what happens all the time, tasks that finish above all, a run begins no sooner than this after the last one began. */
     wakeMinutes: z.number().min(1).max(24 * 60).default(10),
   }),
+  /** The mail server that slaim sends through. Without one it sends no mail. */
+  mail: z
+    .strictObject({
+      host: z.string().regex(/^[\w.:][\w.:-]*$/, "not a server's name or address").optional(),
+      port: z.number().int().min(1).max(65535).default(587),
+      username: z.string().min(1).optional(),
+      /** Never sent back to a client: see `mailView`. */
+      password: z.string().min(1).optional(),
+      /** The address that mail comes from. */
+      from: z.email("not a mail address").optional(),
+    })
+    .superRefine(({ host, username, password, from }, ctx) => {
+      const needed = (field: string, message: string) => ctx.addIssue({ code: "custom", path: [field], message });
+      if (host === undefined) {
+        if (username !== undefined || password !== undefined || from !== undefined) needed("host", "is needed: the server that sends the mail");
+        return;
+      }
+      if (from === undefined) needed("from", "is needed: the address that mail comes from");
+      if (username !== undefined && password === undefined) needed("password", "is needed with a username, and again with every change of the server");
+      if (username === undefined && password !== undefined) needed("username", "is needed with a password");
+    }),
 };
 
 export type Section = keyof typeof schemas;
@@ -120,14 +141,23 @@ function modelView(model: AgentModel): AgentModelView {
   return { ...rest, apiKeyHint: apiKey === undefined ? null : maskKey(apiKey) };
 }
 
+export type MailSettings = SettingsMap["mail"];
+/** The mail server as the API returns it: the password is write-only. */
+export interface MailView extends Omit<MailSettings, "password"> {
+  hasPassword: boolean;
+}
+
+const mailView = ({ password, ...rest }: MailSettings): MailView => ({ ...rest, hasPassword: password !== undefined });
+
 /** All settings, as `GET /api/admin/settings` returns them. */
-export interface SettingsView extends SettingsMap {
+export interface SettingsView extends Omit<SettingsMap, "mail"> {
+  mail: MailView;
   /** In the order the agent tries them in. */
   agentModels: AgentModelView[];
 }
 
 const shown = (key: string, value: unknown): string =>
-  value === undefined ? "(not set)" : key === "apiKey" ? maskKey(String(value)) : JSON.stringify(value);
+  value === undefined ? "(not set)" : key === "apiKey" ? maskKey(String(value)) : key === "password" ? "****" : JSON.stringify(value);
 
 /**
  * Writes one audit entry per field that differs between `before` and
@@ -157,7 +187,7 @@ export class Settings {
   }
 
   view(): SettingsView {
-    return { ssh: this.get("ssh"), monitor: this.get("monitor"), agent: this.get("agent"), agentModels: this.agentModels().map(modelView) };
+    return { ssh: this.get("ssh"), monitor: this.get("monitor"), agent: this.get("agent"), mail: mailView(this.get("mail")), agentModels: this.agentModels().map(modelView) };
   }
 
   /**
@@ -168,6 +198,8 @@ export class Settings {
   update<K extends Section>(section: K, changes: Record<string, unknown>, user: string): SettingsMap[K] {
     const before = this.get(section);
     const merged = Object.fromEntries(Object.entries({ ...before, ...changes }).filter(([, v]) => v !== null));
+    // As with an API key: a password must not be sent to another server than it was entered for.
+    if (section === "mail" && "host" in changes && changes.host !== before["host" as keyof typeof before] && !("password" in changes)) delete merged.password;
     const after = schemas[section].parse(merged) as SettingsMap[K];
     this.store.transaction(() => {
       this.store.setParam(section, after);

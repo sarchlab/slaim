@@ -55,6 +55,7 @@ function conversation(store: Store, sessionId: number, total: number, named: num
     at: iso(m.at),
     text: m.text,
     ...(m.question ? { question: true } : {}),
+    ...(m.needsAction ? { needsAction: true } : {}),
   }));
   if (messages.length === total) shown?.add(sessionId);
   return { conversation: messages, ...(total > messages.length ? { earlierMessagesNotShown: total - messages.length } : {}) };
@@ -964,9 +965,10 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         sessionId: z.number().int(),
         text: z.string().min(1).max(4000),
         question: z.boolean().describe("Whether you need a reply."),
+        needsAction: z.boolean().optional().describe("Whether a person has to do something that you cannot, e.g. install a program on a machine. It then also goes out by mail. Not for a report, nor for a question."),
       }),
       // The text is also the reason on record.
-      execute: async ({ sessionId, text, question }) =>
+      execute: async ({ sessionId, text, question, needsAction = false }) =>
         change("send_message", text, (text) => {
           const session = store.getSession(sessionId);
           if (!session) return `no session ${sessionId}`;
@@ -975,7 +977,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
           if (question && over) return "nobody can reply there any more";
           const refused = mayNotWrite(sessionId);
           if (refused) return refused;
-          return { messageId: store.addMessage(sessionId, { text, question, runId }).id, sessionId, ...(job ? { jobId: job.id } : {}), question };
+          return { messageId: store.addMessage(sessionId, { text, question, needsAction, runId }).id, sessionId, ...(job ? { jobId: job.id } : {}), question, ...(needsAction ? { needsAction } : {}) };
         }),
     }),
     set_machine_note: tool({

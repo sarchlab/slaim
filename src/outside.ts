@@ -39,6 +39,12 @@ const CONNECT_MS = 10_000;
 const STILL_MS = 60_000;
 const MAX_REDIRECTS = 5;
 
+/** What an error says, on one line. */
+export const reasonOf = (e: unknown): string => {
+  const { message, code } = e as NodeJS.ErrnoException;
+  return (message || code || String(e)).replace(/\s+/g, " ").trim();
+};
+
 type Headers = Record<string, string>;
 export type Answer = Dispatcher.ResponseData;
 

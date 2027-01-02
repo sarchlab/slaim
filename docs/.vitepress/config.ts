@@ -47,6 +47,7 @@ export default defineConfig({
           { text: "How tasks run", link: "/how-tasks-run" },
           { text: "Configuration", link: "/configuration" },
           { text: "Task sources", link: "/task-sources" },
+          { text: "Notifications", link: "/notifications" },
         ],
       },
       {

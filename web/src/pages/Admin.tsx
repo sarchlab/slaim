@@ -11,6 +11,7 @@ import { NumberField, Page, QueryError, Section, StateChip } from "../components
 import { confirmDestructive, offerForce } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { byName, machinePath, MACHINES, statusOf, statusText } from "../components/machine.tsx";
+import { MailServer } from "../components/MailServer.tsx";
 import { ChangeLimits, limitText, sizeText } from "../components/MachineLimits.tsx";
 import { NoteEditor } from "../components/NoteEditor.tsx";
 import { when } from "../format.ts";
@@ -257,10 +258,23 @@ function SshDefaults() {
   );
 }
 
+function MailSettings() {
+  const settings = useSettings();
+  return (
+    <Section
+      title="Mail"
+      hint="With a mail server, users can give an address on their Account page and get mail when the policy agent's question waits for them or something needs them. Any SMTP server will do. Without one, Slaim sends no mail. Webhooks need nothing here: each user sets their own."
+    >
+      <QueryError error={settings.error} updatedAt={settings.dataUpdatedAt} />
+      {settings.data && <MailServer settings={settings.data} changes={[...SETTINGS_CHANGED, "/api/notifications"]} />}
+    </Section>
+  );
+}
+
 function AuditLog() {
   const entries = useApiQuery<AuditEntry[]>(AUDIT, { poll: POLL.slow });
   return (
-    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor and SSH defaults, to the global note, and to a machine's SSH settings, limits and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
+    <Section title="Audit log" hint="Changes admins made to the scheduler parameters, to the policy agent's models and other settings, to the monitor, SSH defaults and the mail server, to the global note, and to a machine's SSH settings, limits and note, and the machines they let join, newest first, with notes as they were written. Changes of users are not recorded here, nor the policy agent's: those are in its runs.">
       <DataTable
         rows={entries.data}
         error={entries.error} updatedAt={entries.dataUpdatedAt}
@@ -284,6 +298,7 @@ const TABS = [
   { value: "agent", label: "Policy agent", content: <><GlobalNote /><Models /><Runs /></> },
   { value: "monitor", label: "Monitor", content: <Monitor /> },
   { value: "ssh", label: "SSH defaults", content: <SshDefaults /> },
+  { value: "notifications", label: "Notifications", content: <MailSettings /> },
   { value: "audit", label: "Audit log", content: <AuditLog /> },
 ];
 

@@ -23,6 +23,7 @@ import { instructions } from "./instructions.ts";
 import { HOST_KEY, JoinRequests, fingerprint as hostKeyFingerprint, joinScript, type JoinRequest, type JoinRequestView } from "./join.ts";
 import type { UserKeys } from "./keys.ts";
 import type { Monitor } from "./monitor.ts";
+import { TooManyMails, type MailStatus, type Notifier } from "./notifier.ts";
 import type { Partitions } from "./partitions.ts";
 import { SignInError, type Along, type ChatGPT, type ChatGPTAccountView } from "./policy/chatgpt.ts";
 import type { PolicyEngine } from "./policy/engine.ts";
@@ -50,6 +51,7 @@ export interface ApiContext {
   monitor: Monitor;
   policy: PolicyEngine;
   sources: Sources;
+  notifier: Notifier;
   /** The model for these settings. With `evenAtRest` a ChatGPT subscription is used also while it is left alone. */
   agentModel: (settings: ModelSettings, evenAtRest?: boolean) => LanguageModel;
   /** Takes out the API keys the policy agent has at the time of this call, and those it has when the result is used. */
@@ -74,6 +76,8 @@ interface ChatGPTStatus {
 /** What `GET /api/admin/settings` returns. */
 export interface AdminSettings extends SettingsView {
   chatgpt: ChatGPTStatus;
+  /** How sending mail went since the head started. */
+  mailStatus: MailStatus;
 }
 
 /** After this many messages sent with API tokens in a row, a session goes on only once someone writes on the website: two agents must not talk for ever. */
@@ -91,6 +95,8 @@ const newTasks = (tasks: z.infer<typeof taskSchema>[], defaults: TaskDefaults): 
       throw new HTTPException(400, { message: `tasks[${i}] ${(e as Error).message}` });
     }
   });
+
+const mailAddress = z.email("not a mail address").max(254);
 
 /** Shell text, on one line. */
 const shellLine = z.string().trim().min(1).regex(/^[^\r\n]*$/, "must be a single line");
@@ -345,6 +351,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
 
   app.get("/llms.txt", (c) => c.text(instructions(config.publicUrl)));
   /** For whoever writes a service that slaim is to fetch work from, whether or not they use slaim themselves. */
+  app.get("/notifications.md", async (c) => c.text(await readFile(new URL("../docs/notifications.md", import.meta.url), "utf8")));
   app.get("/task-sources.md", async (c) => c.text(await readFile(new URL("../docs/task-sources.md", import.meta.url), "utf8")));
   app.get("/join.sh", (c) => c.text(joinScript(config.publicUrl, settings.get("ssh").user, ctx.headPublicKey)));
   app.get("/api/info", (c) => c.json({ devMode: config.auth.devMode, agentEnabled: policy.enabled }));
@@ -798,6 +805,57 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json({ ok: true });
   });
 
+  // ---- what each user is told outside the website
+
+  const { notifier } = ctx;
+  const notifications = (c: Context<Env>) => c.json(notifier.view(c.get("user").login));
+  app.get("/api/notifications", notifications);
+  /** Sets the webhook, in place of the one there was. The `secret` with which it is signed is given out only here. */
+  app.put("/api/notifications/webhook", async (c) => {
+    const { url } = parse(z.strictObject({ url: z.string().max(2000) }), await json(c));
+    const user = c.get("user").login;
+    let secret: string;
+    try {
+      secret = notifier.setWebhook(user, url);
+    } catch (e) {
+      throw new HTTPException(400, { message: `url: ${(e as Error).message}` });
+    }
+    return c.json({ ...notifier.view(user), secret });
+  });
+  app.delete("/api/notifications/webhook", (c) => {
+    notifier.deleteWebhook(c.get("user").login);
+    return notifications(c);
+  });
+  app.post("/api/notifications/webhook/test", async (c) => {
+    const hook = store.getWebhook(c.get("user").login);
+    if (!hook) throw new HTTPException(404, { message: "you have no webhook" });
+    const error = await notifier.testWebhook(hook);
+    return c.json(error === null ? { ok: true } : { ok: false, error });
+  });
+  /** Sends a mail with a link there. The address counts once its user has come back with the code in it. */
+  app.put("/api/notifications/mail", async (c) => {
+    const { address } = parse(z.strictObject({ address: mailAddress }), await json(c));
+    const user = c.get("user").login;
+    if (!notifier.view(user).mail) throw new HTTPException(409, { message: "no admin has set up a mail server" });
+    try {
+      await notifier.askMailAddress(user, address);
+    } catch (e) {
+      throw new HTTPException(e instanceof TooManyMails ? 429 : 502, { message: e instanceof TooManyMails ? e.message : `the mail could not be sent: ${(e as Error).message}` });
+    }
+    return notifications(c);
+  });
+  app.post("/api/notifications/mail/confirm", async (c) => {
+    const { code } = parse(z.strictObject({ code: z.string().max(200) }), await json(c));
+    if (!notifier.confirmMailAddress(c.get("user").login, code)) {
+      throw new HTTPException(409, { message: "this link is not valid for you: it is older than a day, was used, was followed by a newer one, or belongs to another user" });
+    }
+    return notifications(c);
+  });
+  app.delete("/api/notifications/mail", (c) => {
+    notifier.deleteMailAddress(c.get("user").login);
+    return notifications(c);
+  });
+
   // ---- cluster state for the dashboard
 
   const machineView = (m: Machine) => machineViews(store).find((v) => v.name === m.name)!;
@@ -994,6 +1052,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
   const adminSettings = (c: Context<Env>): AdminSettings => ({
     ...settings.view(),
     chatgpt: { accounts: chatgpt.views(), signIn: chatgpt.signInUnderWay(c.get("user").login) },
+    mailStatus: notifier.mailStatus,
   });
   app.get("/api/admin/settings", (c) => c.json(adminSettings(c)));
 
@@ -1084,13 +1143,25 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     return c.json(result);
   });
 
-  /** Changes the given fields of one section (`ssh`, `monitor` or `agent`); null unsets a field. */
+  /** Sends a mail with the saved settings. */
+  app.post("/api/admin/settings/mail/test", async (c) => {
+    const { to } = parse(z.strictObject({ to: mailAddress }), await json(c));
+    try {
+      await notifier.testMail(to);
+    } catch (e) {
+      return c.json({ ok: false, error: (e as Error).message });
+    }
+    return c.json({ ok: true });
+  });
+
+  /** Changes the given fields of one section (`ssh`, `monitor`, `agent` or `mail`); null unsets a field. */
   app.put("/api/admin/settings/:section", async (c) => {
     const section = c.req.param("section");
     if (!isSection(section)) throw new HTTPException(404, { message: "no such settings section" });
     settings.update(section, parse(z.record(z.string(), z.unknown()), await json(c)), c.get("user").login);
     if (section === "agent") policy.settingsChanged();
     if (section === "monitor") monitor.rearm();
+    if (section === "mail") notifier.mailChanged();
     return c.json(adminSettings(c));
   });
 

@@ -167,6 +167,10 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   run now. While awaitingReply is true, write nothing more there, and wait with what cannot be
   undone. The reply wakes another run, which is given it; a reply that comes during this run is not
   for this run.
+- Mark a message with needsAction if tasks will go on waiting or failing until a person does something
+  that you cannot: install what a machine lacks, mend a machine, change a job's commands or what its
+  tasks ask for. Say in it who has to do what, and where. It goes out to the user by mail, so do not mark
+  what you only report, what mends itself, nor the same thing twice. A question needs no mark.
 - A session's later messages may change what its first words say. Before you act on a job's intent,
   a session or a message in a way that cannot be undone, and before you write in a session or
   answer it, read all that was said there: if the prompt does not show it, call query_job or
@@ -203,8 +207,8 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   error while such tasks succeed elsewhere, that machine probably lacks something that the job needs.
   If nearly all of the job's tasks fail there, take its pending tasks back from it and place no more of
   that job there; if only some do, and nothing tells which of the pending ones will, leave the queues.
-  In both cases write once in the job's session: which machine, which error, how many, and what you
-  did; look first whether you have written it already (query_job), and with query_task at what one of
+  In both cases write once in the job's session, with needsAction: which machine, which error, how many,
+  what you did, and what has to be mended; look first whether you have written it already (query_job), and with query_task at what one of
   them wrote: the last line often says only what failed, and one further up why. If they fail alike
   everywhere, or each for another reason, leave it: their owner sees it. Other jobs go on using the
   machine: never keep them off it for that. Once the owner or an admin says that it is mended, place a

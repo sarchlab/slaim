@@ -271,6 +271,28 @@ describe("the database's schema version", () => {
     });
   });
 
+  /** Version 18: the policy agent could not say that somebody has to act on a message. */
+  it("of version 18 is converted, and no message that is there needs anybody", () => {
+    const path = join(tempDir(), "slaim.db");
+    const db = new DatabaseSync(path);
+    db.exec(schemaOf("f78dd20"));
+    db.exec(`
+      INSERT INTO users (login, createdAt) VALUES ('alice', 1);
+      INSERT INTO sessions (user, openingId, status, createdAt) VALUES ('alice', 1, 'open', 1);
+      INSERT INTO messages (sessionId, author, text, question, at) VALUES (1, 'alice', 'keep off m1', 0, 1), (1, NULL, 'Until when?', 1, 2);
+      PRAGMA user_version = 18;
+    `);
+    db.close();
+    const store = new Store(path);
+    expect(versionOf(path)).toBe(SCHEMA_VERSION);
+    expect(store.listMessages({ session: 1, limit: 10 })).toMatchObject([{ id: 1, question: false, needsAction: false }, { id: 2, question: true, needsAction: false }]);
+    store.setWebhook({ user: "alice", url: "https://example.com/", secret: "whsec_x" });
+    expect(store.toTell("webhook")).toEqual([]);
+    expect(store.addMessage(1, { text: "m1 is down", needsAction: true })).toMatchObject({ id: 3, needsAction: true });
+    expect(store.notices("webhook", "alice")).toMatchObject([{ messageId: 3 }]);
+    store.close();
+  });
+
   /** Version 17, of v0.1.3 and v0.1.4: of a failed task only 500 bytes of stderr were kept, and only the same line made a group. */
   it("of version 17 is converted, and an error that shows before and after is one group", async () => {
     const dataDir = tempDir();

@@ -131,6 +131,8 @@ database: copy the data directory first, as [Upgrade](docs/install.md#upgrade) d
 - [The policy agent](docs/policy-agent.md): models, what it decides, sessions, failures, its record
 - [How tasks run](docs/how-tasks-run.md): directories, inputs, outputs, memory
 - [Configuration](docs/configuration.md): `config.json`, the data directory, the Admin console
+- [Notifications](docs/notifications.md): get mail when something waits for you, or have a
+  service of yours told what happens
 - [Task sources](docs/task-sources.md): let Slaim fetch work from a service of yours. Every
   Slaim serves this page too, at `/task-sources.md`, for the agent that writes the service
 - [Requirements](docs/requirements.md): the full specification

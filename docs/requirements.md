@@ -352,6 +352,12 @@ only to hardware safety.
   personal API tokens since the last one from a login session (the website),
   the session takes no more from such tokens until someone writes there from
   one. The agent's messages neither count nor reset it.
+- **Notifications**: a user can enter the address of a webhook, which is told every
+  message that the agent writes in the user's sessions and the end of each of their
+  jobs, signed, in order, and again for a day if it fails. If an admin has set up a mail
+  server, a user can also confirm a mail address. Mail goes out only for what waits for somebody: a question without a reply for 10
+  minutes, and a message that the agent marks as needing somebody to act; at most one
+  mail in 10 minutes, and none about what somebody has replied to. See [notifications.md](notifications.md).
 - **Lasting sessions**: the agent may answer a session by keeping it in
   force, with an optional end. It is then part of every run until it ends:
   at that time, when its user or an admin withdraws it, or when the agent
@@ -790,7 +796,8 @@ fetches it. The service implements four calls, which
 - PostgreSQL as the database, and migrating existing deployments' data and
   configuration, but for converting the database of earlier releases.
 - Abuse prevention.
-- Messages that reach users outside the website and the API: e-mail, webhooks.
+- Notifications: about a cluster account or a task source that stopped working, for
+  admins about machines and the policy agent, by chat services, and a user's choice of what is sent.
 - Conversations about single tasks, and attachments.
 - Using a small model, instead of rules, to decide when to wake the policy
   agent.

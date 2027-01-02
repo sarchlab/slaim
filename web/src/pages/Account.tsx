@@ -6,6 +6,7 @@ import type { NewToken, Token, User } from "../api/types.ts";
 import { CopyBlock, Notice, Page, Section } from "../components/bits.tsx";
 import { confirmDestructive } from "../components/confirm.tsx";
 import { DataTable } from "../components/DataTable.tsx";
+import { Notifications } from "../components/Notifications.tsx";
 import { SlurmAccounts } from "../components/SlurmAccounts.tsx";
 import { TaskSources } from "../components/TaskSources.tsx";
 import { when } from "../format.ts";
@@ -85,6 +86,7 @@ export function Account({ me, onLogout }: { me: User; onLogout: () => void }) {
           ]}
         />
       </Section>
+      <Notifications />
       <SlurmAccounts />
       <TaskSources />
     </Page>

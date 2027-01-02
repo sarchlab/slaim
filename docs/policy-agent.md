@@ -205,8 +205,8 @@ is then marked as waiting for a reply, its user finds it at the top of the
 Policy agent page. Until the reply the agent writes nothing more there, does
 not answer the session, and cancels nothing because of it. The
 run that asked may still do what can be undone, e.g. put tasks in a queue; the
-reply wakes another run. Slaim sends no e-mail: one has to look, or have one's agent wait
-for messages (`GET /api/messages`).
+reply wakes another run. Who wants to be told of the question elsewhere sets that on the Account
+page: see [Notifications](notifications.md). An agent can also wait for messages (`GET /api/messages`).
 
 After 20 messages sent with personal API
 tokens since the last one from a login session, i.e. on the website, a

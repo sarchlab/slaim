@@ -13,6 +13,8 @@ const defaults = (): Settings => ({
   ssh: { user: "slaim", workDir: "slaim", extraArgs: [] },
   monitor: { pollIntervalSeconds: 10, slurmPollSeconds: 60, unreachableAfterPolls: 3, longWaitMinutes: 60, reprobeMinutes: 5 },
   agent: { maxSteps: 20, wakeMinutes: 10 },
+  mail: { port: 587, hasPassword: false },
+  mailStatus: { sentAt: null, error: null },
   agentModels: [],
   chatgpt: { accounts: [], signIn: null },
 });
@@ -78,7 +80,7 @@ const listed = () => within(screen.getByRole("list")).getAllByRole("listitem").m
 test("the console has a tab per area and opens on the users", async () => {
   serve();
   renderApp(<Admin />, "/admin");
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Users", "Machines", "Scheduler", "Policy agent", "Monitor", "SSH defaults", "Audit log"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Users", "Machines", "Scheduler", "Policy agent", "Monitor", "SSH defaults", "Notifications", "Audit log"]);
   expect(await screen.findByText("admin")).toBeTruthy();
 });
 
@@ -644,4 +646,53 @@ test("all machines are listed with what they have and how much of it slaim may u
   await waitFor(() => expect(rows()[1]![3]).toBe("4 cores"));
   expect(writes).toEqual([{ path: "PUT /api/admin/machines/epyc-2/limits", body: { capCores: 4, capMemoryMb: null, capGpus: null } }]);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("an admin sets up the mail server, whose password goes in and never comes out, tests it and removes it", async () => {
+  const MAIL = "/api/admin/settings/mail";
+  const settings = defaults();
+  const writes = serve({
+    [`PUT ${MAIL}`]: ({ password, ...body }) => {
+      const kept = settings.mail.hasPassword && body.host === settings.mail.host;
+      const set = Object.fromEntries(Object.entries({ ...settings.mail, ...body }).filter(([, v]) => v !== null)) as Partial<Settings["mail"]>;
+      return json(Object.assign(settings, { mail: { ...set, port: set.port ?? 587, hasPassword: password ? true : password === null ? false : kept } }));
+    },
+    [`POST ${MAIL}/test`]: () => ((settings.mailStatus = { sentAt: null, error: "535 wrong key" }), json({ ok: false, error: "535 wrong key" })),
+  }, settings);
+  renderApp(<Admin />, "/admin");
+  await openTab("Notifications");
+  await userEvent.type(await screen.findByLabelText("Server"), "smtp.example.com");
+  expect(screen.getByLabelText<HTMLInputElement>("Port").value).toBe("587");
+  await userEvent.type(screen.getByLabelText("Sender address"), "slaim@example.com");
+  const save = await screen.findByRole("button", { name: "Save" });
+  expect(save).toHaveProperty("disabled", false);
+  await userEvent.type(screen.getByLabelText("Username"), "me");
+  expect(save).toHaveProperty("disabled", true);
+  await userEvent.type(screen.getByLabelText("Password"), "key-1");
+  await userEvent.click(save);
+  expect(await screen.findByText("smtp.example.com:587")).toBeTruthy();
+  expect(writes.at(-1)).toEqual({ path: `PUT ${MAIL}`, body: { host: "smtp.example.com", port: 587, from: "slaim@example.com", username: "me", password: "key-1" } });
+  expect(screen.getByText("not tried lately")).toBeTruthy();
+
+  await userEvent.type(screen.getByLabelText("Send a test mail to"), "admin@example.com");
+  await click("Send");
+  expect(await screen.findByText("535 wrong key")).toBeTruthy();
+  expect(writes.at(-1)).toEqual({ path: `POST ${MAIL}/test`, body: { to: "admin@example.com" } });
+
+  // The password stays with its server, and is asked for again with another.
+  await click("Change");
+  await userEvent.clear(screen.getByLabelText("Sender address"));
+  await userEvent.type(screen.getByLabelText("Sender address"), "other@example.com");
+  await userEvent.type(screen.getByLabelText("Server"), ".org");
+  expect(await screen.findByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+  await userEvent.clear(screen.getByLabelText("Server"));
+  await userEvent.type(screen.getByLabelText("Server"), "smtp.example.com");
+  await click("Save");
+  expect(await screen.findByText(/From other@example.com, as me/)).toBeTruthy();
+  expect(writes.at(-1)!.body).toEqual({ host: "smtp.example.com", port: 587, from: "other@example.com", username: "me" });
+
+  await click("Remove");
+  await userEvent.click(within(await screen.findByRole("dialog")).getByText("Remove"));
+  expect(await screen.findByLabelText("Server")).toHaveProperty("value", "");
+  expect(writes.at(-1)!.body).toEqual({ host: null, port: null, username: null, password: null, from: null });
 });
