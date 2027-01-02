@@ -42,7 +42,7 @@ export const SETUP_FAILED = 97;
  * a time. SLURM_CLUSTERS stays, by which all of them go: the setup line may choose
  * the cluster with it.
  */
-const MISLEADING = "^((SQUEUE|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
+const MISLEADING = "^((SQUEUE|SACCT|SCANCEL|SINFO|SCONTROL)_[A-Z0-9_]+|SBATCH_(CLUSTERS|ARRAY_INX|WAIT)|SLURM_TIME_FORMAT)=";
 
 /**
  * The start of every script here. The admin's line runs in the script's own
@@ -194,9 +194,47 @@ const inParts = (what: string, first: "live" | "over", tasks: string[]): string 
 };
 
 /**
+ * Adds to the list of jobs what Slurm's accounting has of the watched attempts
+ * that are not in it, in the same form. Only of those whose jobs are over: of
+ * another, it may not have heard yet that it ended, or that it is there.
+ *
+ * It is a help that must not harm: nothing that goes wrong here fails the poll,
+ * and it gets half of the time that is left for the files. An answer that breaks
+ * off counts for nothing, as its last line may be cut short. Without the reason
+ * for which a job waited, which old versions do not know. Each command has as many
+ * names as fit into one argument.
+ */
+const history = (workDir: string, watch: string[]): string =>
+  watch.length === 0 ? "" : `
+past=$(printf '%s\\n' ${sq(watch.map((dir) => `${workDir}/${dir}`).join("\n"))} '' "$jobs" | LC_ALL=C awk -F'|' '
+  !listed { if ($0 == "") listed = 1; else missing[$0]; next }
+  { delete missing[$1] }
+  END {
+    for (name in missing) {
+      if (length(names) + length(name) > 100000) { print names; names = "" }
+      names = names (names == "" ? "" : ",") name
+    }
+    if (names != "") print names
+  }
+' | while IFS= read -r names; do
+  spare=$(((deadline - $(date +%s)) / 2))
+  # It does not go by SLURM_CLUSTERS itself.
+  [ "$spare" -gt 0 ] && said=$(timeout -s KILL "$spare" sacct --user="$me" --allocations --name="$names" --starttime=now-7days \\
+    \${SLURM_CLUSTERS:+"--clusters=$SLURM_CLUSTERS"} --parsable2 --noheader --format=JobName,State,Elapsed,Start < /dev/null) || break
+  printf '%s\\n' "$said"
+done 2> /dev/null | awk -F'|' -v OFS='|' '{ sub(/ by .*/, "", $2) } $2 ~ /^(${OVER.join("|")})$/') || past=
+jobs="$jobs
+$past"`.trim();
+
+/**
  * Asks once for all jobs of the account, those that were over some minutes ago
  * among them. If Slurm does not answer, the script fails: that must not pass
  * for no jobs.
+ *
+ * But it forgets a job some minutes after its end, and with it why the job ended.
+ * For the watched attempts that are not in its list the script asks its accounting,
+ * which keeps that (see `history`). Not every cluster has one: without an answer
+ * their files are all there is to go by.
  *
  * Shared storage may show a file only some time after another node has
  * written it. So a job that is over and has no exit code is not given up before
@@ -237,6 +275,7 @@ late() { [ -e "$1/.slaim/ended" ] && [ $(($(date +%s) - $(date -r "$1/.slaim/end
 asked=$({ touch .asked && date -r .asked +%s; } 2> /dev/null || echo 0)
 # Without --all it says nothing of jobs in a partition that is hidden.
 jobs=$(squeue --all --noheader --states=all --user="$me" --format='%j|%T|%M|%S|%r') || exit 1
+${history(workDir, watch)}
 # A line for each task of a part: the task, whether its job is live or over, and what the list has of it: its state, for how
 # long it has run, when it started or will, and why it waits, which may be any text. For each part one of the first tasks,
 # then those whose jobs are $1, then the others. In one pass over the list: with many jobs and tasks, a search of it in the

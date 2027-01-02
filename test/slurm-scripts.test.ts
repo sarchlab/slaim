@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
@@ -41,7 +41,7 @@ function cluster(slurm: Partial<SlurmTarget> = {}, timeoutMs?: number) {
     slurm: { partition: "batch", setup: `PATH=${bin}:$PATH`, sbatchArgs: null, account: null, ...slurm },
   };
   return {
-    executor, target, command, queue, longAgo,
+    executor, target, bin, command, queue, longAgo,
     has: (path: string, dir = attempt) => existsSync(join(executor.dir(dir), path)),
     /** The calls of sbatch and scancel so far, in brackets each argument. */
     calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
@@ -131,20 +131,20 @@ describe("starting tasks through Slurm", () => {
 
   it("asks Slurm as if nothing in the account's environment told its commands what to show, but in the cluster that is chosen there", async () => {
     const c = cluster();
-    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT", "SLURM_TIME_FORMAT"];
+    const misleading = ["SQUEUE_PARTITION", "SQUEUE_FORMAT2", "SCANCEL_STATE", "SINFO_ALL", "SCONTROL_FUTURE", "SACCT_FORMAT", "SBATCH_CLUSTERS", "SBATCH_ARRAY_INX", "SBATCH_WAIT", "SLURM_TIME_FORMAT"];
     const kept = ["SLURM_CONF", "SLURM_CLUSTERS", "SBATCH_QOS", "MY_SQUEUE_ALL"];
     c.target.slurm!.setup += `; export ${[...misleading, ...kept].map((v) => `${v}=x`).join(" ")} TEXT='two\nlines'`;
     const seen = join(c.executor.home, "seen");
     const look = `for v in ${[...misleading, ...kept].join(" ")}; do if printenv $v > /dev/null; then echo "\${0##*/} $v"; fi; done >> ${seen}`;
-    for (const name of ["sbatch", "scancel", "scontrol"]) c.command(name, look);
+    for (const name of ["sacct", "sbatch", "scancel", "scontrol"]) c.command(name, look);
     c.command("squeue", `${look}; cat "$(dirname "$0")/jobs"`);
     c.command("sinfo", `${look}; echo 4 4000 idle 1:00`);
     await c.start();
     await c.executor.checkAccess(c.target);
     c.queue([attempt, "RUNNING"]);
-    await c.poll([], [attempt]);
+    await c.poll([other], [attempt]);
     await c.executor.probe(c.target).catch(() => {}); // these commands do not say enough for it
-    const commands = ["sbatch", "scancel", "scontrol", "sinfo", "squeue"];
+    const commands = ["sacct", "sbatch", "scancel", "scontrol", "sinfo", "squeue"];
     expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))].sort()).toEqual(commands.flatMap((name) => kept.map((v) => `${name} ${v}`)).sort());
   });
 
@@ -612,6 +612,107 @@ describe("asking Slurm about tasks", () => {
     const { tasks, undelivered } = await c.poll(watched, killed);
     expect(watched.map((dir) => tasks.get(dir)?.state)).toEqual(watched.map((_, i) => (i % 2 ? "running" : "waiting")));
     expect([undelivered, c.calls()]).toEqual([[], []]);
+  });
+
+  describe("whose jobs squeue has forgotten", () => {
+    /** A job that is over and no longer listed, and what its accounting says, which writes down what it was asked. */
+    const forgotten = async (exitCode: number | null, lines: string[] = [], timeoutMs?: number) => {
+      const c = cluster({}, timeoutMs);
+      await c.start();
+      writeFileSync(join(c.executor.dir(attempt), ".slaim/node"), "node7\n");
+      if (exitCode !== null) writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), `${exitCode}\n`);
+      const says = (script: string) => c.command("sacct", `printf '%s\\n' "sacct$(printf ' [%s]' "$@")" >> "$(dirname "$0")/log"; ${script}`);
+      const accounts = (...lines: string[]) => says(lines.map((line) => `echo '${line}'`).join("\n"));
+      accounts(...lines);
+      return { ...c, says, accounts, asked: () => c.calls().filter((call) => call.startsWith("sacct")) };
+    };
+    const line = (state: string, dir = attempt) => `slaim/${dir}|${state}|00:10:23|2026-01-15T12:00:00`;
+
+    it("says that one was ended for its memory, whatever its exit code", async () => {
+      for (const exitCode of [1, 137, 0]) {
+        const c = await forgotten(exitCode, [line("OUT_OF_MEMORY")]);
+        expect(await c.status()).toMatchObject({ state: "gone", why: "memory_limit", node: "node7", ranMs: 623_000, startedAt: expect.any(Number) });
+      }
+    });
+
+    it("says that the time of one was up, once its exit code has had time to show", async () => {
+      const c = await forgotten(null, [line("TIMEOUT")]);
+      expect(await c.status()).toBeUndefined();
+      c.longAgo();
+      expect(await c.status()).toMatchObject({ state: "gone", why: "time_limit", node: "node7" });
+      // Also if the accounting does not answer that time.
+      c.says("exit 1");
+      expect(await c.status()).toMatchObject({ state: "gone", why: "time_limit" });
+    });
+
+    it("gives one that was not known before all its time for the exit code still", async () => {
+      const c = await forgotten(null);
+      expect(await c.status()).toBeUndefined();
+      c.longAgo();
+      c.accounts(line("COMPLETED"));
+      expect(await c.status()).toBeUndefined();
+      writeFileSync(join(c.executor.dir(attempt), ".slaim/exit_code"), "0\n");
+      expect(await c.status()).toMatchObject({ state: "exited", exitCode: 0 });
+    });
+
+    it("says who cancelled one, which is no state of its own, and leaves one that ended by itself as it is", async () => {
+      expect(await (await forgotten(143, [line("CANCELLED by 1000")])).status()).toMatchObject({ state: "gone", why: undefined });
+      expect(await (await forgotten(3, [line("FAILED")])).status()).toMatchObject({ state: "exited", exitCode: 3 });
+    });
+
+    it("goes by the exit code if there is no accounting, or it has no answer, or not in time", async () => {
+      // The third breaks off, so that its last line may be cut short; the others fail, know nothing of the job, and hang.
+      const answers = [null, "echo 'Slurm accounting storage is disabled' >&2; exit 1", `echo '${line("OUT_OF_MEMORY")}'; exit 1`, "true", `echo '${line("OUT_OF_MEMORY")}'; sleep 30`];
+      await Promise.all(answers.map(async (answer) => {
+        const c = await forgotten(1, [], 8000);
+        if (answer === null) rmSync(join(c.bin, "sacct"));
+        else c.says(answer);
+        const [before, other] = [performance.now(), "users/alice/jobs/3/8-0"];
+        c.queue([other, "RUNNING"]);
+        const { tasks } = await c.poll([attempt, other]);
+        expect([tasks.get(attempt), tasks.get(other)], String(answer)).toMatchObject([{ state: "exited", exitCode: 1 }, { state: "running" }]);
+        expect(performance.now() - before).toBeLessThan(6000);
+        expect(c.asked()).toHaveLength(answer === null ? 0 : 1);
+      }));
+    });
+
+    it("does not take one for live, or for over, of which the accounting has not heard that it ended", async () => {
+      for (const state of ["RUNNING", "PENDING"]) {
+        const c = await forgotten(null, [line(state)]);
+        for (let i = 0; i < 2; i++) {
+          expect(await c.status()).toBeUndefined();
+          c.longAgo();
+        }
+        expect(await c.status()).toMatchObject({ state: "gone", why: undefined });
+      }
+    });
+
+    it("asks about no others, once, and in the cluster that is chosen", async () => {
+      const c = await forgotten(1, [line("OUT_OF_MEMORY"), line("OUT_OF_MEMORY", other)]);
+      // What squeue says comes first: the accounting may be behind.
+      c.queue([other, "RUNNING"]);
+      const { tasks } = await c.poll([attempt, other]);
+      expect([tasks.get(attempt), tasks.get(other)]).toMatchObject([{ why: "memory_limit" }, { state: "running" }]);
+      expect(c.asked()).toEqual([expect.stringMatching(new RegExp(`^sacct \\[--user=[^\\]]+\\] \\[--allocations\\] \\[--name=slaim/${attempt}\\] \\[--starttime=now-7days\\] \\[--parsable2\\]`))]);
+      c.queue([attempt, "RUNNING"], [other, "RUNNING"]);
+      await c.poll([attempt, other], []);
+      await c.poll([], [attempt]);
+      expect(c.asked()).toHaveLength(1);
+      c.queue();
+      c.target.slurm!.setup += "; export SLURM_CLUSTERS=big";
+      await c.poll([attempt]);
+      expect(c.asked()[1]).toContain("[--clusters=big] [--parsable2]");
+    });
+
+    it("asks in parts if the names are too long for one argument", async () => {
+      const c = await forgotten(1);
+      const dirs = many(1500).map((dir) => `${dir}-${"0".repeat(80)}`);
+      await c.poll([...dirs, attempt]);
+      const names = c.asked().map((call) => /\[--name=([^\]]+)\]/.exec(call)![1]!);
+      expect(names.length).toBeGreaterThan(1);
+      for (const some of names) expect(some.length).toBeLessThan(128 * 1024 - "--name=".length);
+      expect(names.flatMap((some) => some.split(",")).sort()).toEqual([...dirs, attempt].map((dir) => `slaim/${dir}`).sort());
+    });
   });
 
   describe("of many", () => {

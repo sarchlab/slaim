@@ -205,9 +205,10 @@ Slurm ends a task that runs into the time limit and, if the cluster enforces
 memory, one that uses more than was booked. It goes back to the global queue
 with that reason in its history; for memory also if its command ended with 0,
 as Slurm may have killed only one of its processes. Slurm forgets a job some
-minutes after its end: if Slaim could not ask it in that time, the task has
+minutes after its end. If Slaim could not ask it in that time, it looks the job up
+in the cluster's accounting, with `sacct`. Where there is none, the task has
 succeeded or failed by the exit code that its end left behind, or goes back as
-lost, without the reason, if there is none.
+lost, without the reason, if it left none.
 
 ### Free cores and the expected start
 

@@ -466,10 +466,10 @@ What is different there:
 - If the cluster enforces memory, Slurm also ends a task that uses more than is
   booked for it (\`memory_limit\`), also if its command ended with 0, as only
   one of its processes may have been killed. It is queued again and starts over.
-- If Slaim could not reach the cluster for some minutes, the reason may be
-  lost: such a task is queued again as \`process_gone\`, or has ended with the
-  exit code that was left behind, e.g. 137 or 143, or 0 although a process was
-  killed.
+- If Slaim could not reach the cluster for some minutes, and the cluster keeps
+  no accounting, the reason may be lost: such a task is queued again as
+  \`process_gone\`, or has ended with the exit code that was left behind, e.g.
+  137 or 143, or 0 although a process was killed.
 - If the login node cannot be reached, what was handed to Slurm goes on and
   still counts as running.
 - What changes there is seen about once a minute.

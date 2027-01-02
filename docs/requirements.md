@@ -595,7 +595,8 @@ accounts there are personal.
   the global queue with that reason in its history; for memory also if its
   command ended with 0, as only one of its processes may have been killed. So a
   task has succeeded only once Slurm has said how its job ended. Slurm forgets a
-  job some minutes after its end. If Slaim could not ask in that time, the reason
+  job some minutes after its end; for one that it no longer lists, Slaim asks the
+  cluster's accounting (`sacct`). Without an answer from that in time, the reason
   is not known: the exit code that its end left counts, also 0, and without one
   the task goes back as lost.
 - Slurm hands out resources itself: load and free memory are not measured, and no
