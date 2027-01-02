@@ -134,16 +134,17 @@ With thousands of tasks waiting, the agent does not go through them one by one. 
 model first writes it a **briefing** on each batch of them, up to 100 tasks of one job, from
 Slaim's records of all tasks that ran before. It has two parts:
 
-- **Kinds and memory.** Each waiting task gets a kind and an estimate of the memory it
-  needs: by what the same task used before, by how memory grows with an argument, or by
-  what tasks of its kind use. Where nothing tells, the estimate stays open. What users say
+- **Kinds, memory and time.** Each waiting task gets a kind and an estimate of the memory it
+  needs and of how long it runs: by what the same task took before, by how that grows with
+  an argument, or by what tasks of its kind take. Memory is estimated on the high side, time
+  as it is to be expected. Where nothing tells, the estimate stays open. What users say
   of it counts too, see below.
 - **Notes** on whatever is out of the ordinary: what came back and why, what ran out of
   time, what fails on which machine and with which error, what was lost with a machine, what
   users said about some of the tasks, what is uncertain.
 
 The agent sees the kinds of a job, over all its briefings, with how many tasks of each wait,
-came back and why, and what they need; and the notes. From that it decides, task by task or kind by kind, where they
+came back and why, what they need and how long they run; and the notes. From that it decides, task by task or kind by kind, where they
 run. A task is booked its own estimate if the agent gives no other number, and what it
 declares if there is no estimate. What the agent wants to know beyond that it looks up in
 the same records.
@@ -186,8 +187,9 @@ each model, sets another one.
 
 The agent judges by how long the tasks take:
 by what the submission says (`estimateMinutes`, of a task or as the job's
-default), else by the last run of the same command with the same environment,
-else by the median of the same program's last 20 runs, of any job; only runs
+default), else by what the [briefing](#briefings-on-the-waiting-tasks) estimates for the
+task, else by the last run of the same command with the same environment, else by the
+median of the same program's last 20 runs, of any job; only runs
 that succeeded count. Slaim adds up the tasks that run on the machine and those in its
 queue, by their share of its cores, memory or GPUs, and shows the agent the
 minutes, and how many tasks nothing is known of. These are rough figures: no task

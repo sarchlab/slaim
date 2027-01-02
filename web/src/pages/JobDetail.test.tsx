@@ -460,10 +460,10 @@ test("the briefing shows what the agent is told of the waiting tasks, while some
   const briefing = {
     briefing: { count: 25, runId: 41, at: Date.now() - 120_000, notes: [{ kind: "size 64", text: "Ran out of time twice, after 3 hours." }] },
     waiting: [
-      { kind: "size 32", tasks: 2000, cameBack: {}, memoryMb: { lowest: 2048, median: 2048, highest: 4096 } },
-      { kind: "size 64", tasks: 400, cameBack: { memory_limit: 30, low_memory: 2, time_limit: 2 }, memoryMb: { lowest: 8192, median: 8192, highest: 8192 } },
-      { kind: "new", tasks: 60, cameBack: {}, memoryMb: null },
-      { kind: null, tasks: 40, cameBack: { process_gone: 40 }, memoryMb: null },
+      { kind: "size 32", tasks: 2000, cameBack: {}, memoryMb: { lowest: 2048, median: 2048, highest: 4096 }, minutes: { lowest: 0.4, median: 3, highest: 90 } },
+      { kind: "size 64", tasks: 400, cameBack: { memory_limit: 30, low_memory: 2, time_limit: 2 }, memoryMb: { lowest: 8192, median: 8192, highest: 8192 }, minutes: { lowest: 240, median: 240, highest: 240 } },
+      { kind: "new", tasks: 60, cameBack: {}, memoryMb: null, minutes: null },
+      { kind: null, tasks: 40, cameBack: { process_gone: 40 }, memoryMb: null, minutes: null },
     ],
   };
   const { fetch } = serve(() => current, () => ({ body: [] }));
@@ -473,10 +473,10 @@ test("the briefing shows what the agent is told of the waiting tasks, while some
   const section = (await screen.findByRole("heading", { name: "Briefing" })).closest("section") as HTMLElement;
   const rows = within(section).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell").map((c) => c.textContent));
   expect(rows).toEqual([
-    ["size 32", "2,000", "", "2.0–4.0 GB"],
-    ["size 64", "400", "32 out of memory, 2 out of time", "8.0 GB"],
-    ["new", "60", "", "not known"],
-    ["not briefed yet", "40", "40 lost", ""],
+    ["size 32", "2,000", "2.0–4.0 GB", "24 s–1.5 h"],
+    ["size 64came back: 32 out of memory, 2 out of time", "400", "8.0 GB", "4 h"],
+    ["new", "60", "not known", "not known"],
+    ["not briefed yetcame back: 40 lost", "40", "", ""],
   ]);
   expect(section.textContent).toContain("size 64: Ran out of time twice, after 3 hours.");
   expect(section.textContent).toContain("The last of 25 was written 2 min ago, in run #41.");

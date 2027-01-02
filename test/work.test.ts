@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockLanguageModelV4 } from "ai/test";
-import type { NewTask, Store } from "../src/db.ts";
+import type { NewTask, Store, Task } from "../src/db.ts";
 import { minutes, work } from "../src/policy/work.ts";
 import { anySize, dir, job, newJob, startOn, testCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
@@ -34,8 +34,8 @@ const ran = (store: Store, command: string, min: number, { exitCode = 0, peakMem
   store.finishTask(t!.id, exitCode);
 };
 /** All of a machine's memory may be booked, for round numbers. */
-const cluster = async (m1: Record<string, number> = {}) => {
-  const c = testCluster();
+const cluster = async (m1: Record<string, number> = {}, options: Parameters<typeof testCluster>[0] = {}) => {
+  const c = testCluster(options);
   c.slaim.store.setParams({ memoryReserve: 0 });
   await c.addMachine("m1", { cores: 4, memoryMb: 16_000, ...m1 });
   return { c, store: c.slaim.store };
@@ -89,6 +89,26 @@ describe("how long a task can be expected to take", () => {
     expect(expected(store, task("./sim 3"))).toBe(0.1);
     ran(store, "./sim 3", 45);
     expect(expected(store, task("./sim 3"))).toBe(45);
+  });
+
+  it("is what the briefing on its attempt says, if its owner said nothing", async () => {
+    const { store } = await cluster({}, { briefings: true });
+    ran(store, "./sim 1", 10);
+    const [seconds, declared, unknown, back] = add(store, task("./sim 1"), task("./sim 1", { estimateMinutes: 7 }), task("./sim 1"), task("./sim 1"));
+    const jobId = seconds!.jobId;
+    const of = (t: Task, minutes: number | null) => ({ taskId: t.id, attempt: 0, kind: "a", memoryMb: 100, minutes, basis: "growth" });
+    const brief = { runId: store.startAgentRun({ eventIds: [], briefs: jobId, provider: "p", model: "m", instructions: "", prompt: "" }), at: Date.now(), estimate: "", notes: [] };
+    store.addBriefing(jobId, { ...brief, tasks: [of(seconds!, 0.25), of(declared!, 90), of(unknown!, null), of(back!, 300)] });
+    const now = () => [seconds, declared, unknown, back].map((t) => store.expectedDuration(t!.id)! / MINUTE);
+    expect(now()).toEqual([0.25, 7, 10, 300]);
+    expect(store.typicalDuration(jobId)).toBe(8.5 * MINUTE);
+    expect(store.waitingByKind(jobId)).toMatchObject([{ kind: "a", tasks: 4, minutes: { lowest: 0.25, median: 7, highest: 300 } }]);
+
+    // What was said of an attempt does not hold for the next one.
+    startOn(store, back!, "m1");
+    store.confirmTaskStart(back!.id);
+    store.loseTask({ id: back!.id, attempt: 0 }, "low_memory", { kill: false, memoryMb: 9 });
+    expect(now()).toEqual([0.25, 7, 10, 10]);
   });
 
   it("is told for a job by the tasks that would be enqueued next, else by those that wait on machines or run", async () => {

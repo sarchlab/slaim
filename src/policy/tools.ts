@@ -1,6 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, distinctNotes, limits, userKey, type FailuresThere, type JobSummary, type Machine, type MachineDurations, type Message, type Selection, type Session, type Store, type Task, type TaskEvent, type TaskPeaks, type WaitingKind } from "../db.ts";
+import { TASK_STATES, UNFINISHED_STATES, accessWorks, admits, distinctNotes, limits, userKey, type FailuresThere, type JobSummary, type Machine, type MachineDurations, type Message, type Selection, type Session, type Spread, type Store, type Task, type TaskEvent, type TaskPeaks, type WaitingKind } from "../db.ts";
 import { usageInput } from "../dispatcher.ts";
 import { FAILED, STDERR_WHOLE } from "../executor/scripts.ts";
 import { WEEKDAYS, headTimeZone, isTimeOfDay, nextDue, type Repeat } from "../recurrence.ts";
@@ -203,15 +203,20 @@ const waitedInSlurm = ({ expectedWaitMs, waitedMs }: Pick<TaskEvent, "expectedWa
 /** Of a job's waiting tasks the state shows this many kinds, the largest, and counts the rest. */
 const SHOWN_KINDS = 40;
 
+/** An estimate as the agent is told it: one number if it is the same for all tasks. */
+const spread = (s: Spread) => (s.lowest === s.highest ? s.lowest : s);
+
 /** A kind of waiting tasks as the agent is told it. */
-const kindState = ({ kind, tasks, cameBack, memoryMb, withoutEstimate }: WaitingKind) => ({
+const kindState = ({ kind, tasks, cameBack, memoryMb, withoutEstimate, minutes }: WaitingKind) => ({
   ...(kind === null ? {} : { kind }),
   tasks,
   /** How many of them were sent back, and why they were the last time. */
   ...(Object.keys(cameBack).length ? { cameBack } : {}),
   /** What they need, as the briefing estimates it; nothing if it does not know. */
-  ...(memoryMb ? { needMb: memoryMb.lowest === memoryMb.highest ? memoryMb.lowest : memoryMb } : {}),
+  ...(memoryMb ? { needMb: spread(memoryMb) } : {}),
   ...(memoryMb && withoutEstimate ? { withoutNeedMb: withoutEstimate } : {}),
+  /** How long they run, as their owner or the briefing says; nothing if neither does. */
+  ...(minutes ? { minutes: spread(minutes) } : {}),
 });
 
 /**

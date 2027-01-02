@@ -57,6 +57,7 @@ const STEPS = [
    DROP TABLE briefings_before;
    ALTER TABLE task_briefings ADD COLUMN briefingId INTEGER REFERENCES briefings(id);
    ALTER TABLE task_briefings ADD COLUMN givenTo INTEGER REFERENCES agent_runs(id);
+   ALTER TABLE task_briefings ADD COLUMN minutes REAL;
    UPDATE task_briefings SET briefingId = (SELECT b.id FROM tasks t CROSS JOIN briefings b ON b.jobId = t.jobId WHERE t.id = taskId);
    DROP INDEX IF EXISTS task_events_sent_back_job;`,
 ];
@@ -354,9 +355,10 @@ CREATE TABLE IF NOT EXISTS task_briefings ( -- what the latest briefing that was
   attempt INTEGER NOT NULL,                 -- it holds for this one only: of a task that came back since, it does not know why
   kind TEXT NOT NULL,
   memoryMb REAL,                            -- what the task is estimated to need; null if nothing told it
-  basis TEXT NOT NULL,                      -- what that goes by, in the model's words
+  basis TEXT NOT NULL,                      -- what the estimate goes by, in the model's words
   briefingId INTEGER REFERENCES briefings(id), -- null: several attempts at a briefing failed, and the policy agent is given the task without
-  givenTo INTEGER REFERENCES agent_runs(id)   -- the last run of the policy agent that was given the task since; null: none yet
+  givenTo INTEGER REFERENCES agent_runs(id),  -- the last run of the policy agent that was given the task since; null: none yet
+  minutes REAL                              -- how long the task is estimated to run; null if nothing told it
 );
 CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, each written as soon as its tools have run
   runId INTEGER NOT NULL REFERENCES agent_runs(id),
@@ -859,7 +861,16 @@ export interface Estimate {
   kind: string;
   /** Null if nothing told it: then what the task declares is booked. */
   memoryMb: number | null;
+  /** How long it will run; null if nothing told it. */
+  minutes: number | null;
   basis: string;
+}
+
+/** What is estimated for tasks of a kind. */
+export interface Spread {
+  lowest: number;
+  median: number;
+  highest: number;
 }
 
 /** Waiting tasks of a job that their briefings take for one kind, or that have none (`kind` null). */
@@ -869,9 +880,11 @@ export interface WaitingKind {
   /** How many of them came back after an attempt or from a machine's queue, by why they did last. */
   cameBack: Record<string, number>;
   /** What they are estimated to need, in MB, as far as that is known; null if it is of none. */
-  memoryMb: { lowest: number; median: number; highest: number } | null;
+  memoryMb: Spread | null;
   /** Of how many it is not known. */
   withoutEstimate: number;
+  /** How long they are expected to run, in minutes, by what their owner or else the briefing says; null if neither says it of any. */
+  minutes: Spread | null;
 }
 
 /** What tasks were seen to use at most, in MB. */
@@ -2612,7 +2625,8 @@ export class Store {
 
   /**
    * What tells how long a task takes, the first of these that there is: what
-   * its owner said, who knows what its arguments mean; the last run of the
+   * its owner said, who knows what its arguments mean; what the briefing on its
+   * attempt estimates, which looked at these arguments; the last run of the
    * exact command that succeeded; the median of the program's last runs that
    * succeeded, with whatever arguments and in whichever job. `which` is a
    * condition on tasks.
@@ -2634,14 +2648,14 @@ export class Store {
     }
     const programs = new Map([...runs].map(([fingerprint, ms]) => [fingerprint, median(ms)]));
     return new Map(
-      this.all<{ id: number; fingerprint: string; declaredMs: number | null; commandMs: number | null }>(
-        `SELECT id, fingerprint, estimateMinutes * 60000 AS declaredMs, CASE WHEN estimateMinutes IS NULL THEN (
+      this.all<{ id: number; fingerprint: string; saidMs: number | null; commandMs: number | null }>(
+        `SELECT id, fingerprint, coalesce(estimateMinutes, (SELECT b.minutes FROM task_briefings b WHERE b.taskId = l.id AND b.attempt = l.attempt)) * 60000 AS saidMs, CASE WHEN estimateMinutes IS NULL THEN (
            SELECT finishedAt - startedAt FROM tasks INDEXED BY tasks_succeeded_command
            WHERE commandKey = l.commandKey AND state = 'succeeded' AND startedAt IS NOT NULL AND finishedAt IS NOT NULL ORDER BY finishedAt DESC LIMIT 1
          ) END AS commandMs
          FROM tasks l WHERE ${which}`,
         ...args,
-      ).map((t) => [t.id, t.declaredMs ?? t.commandMs ?? programs.get(t.fingerprint) ?? null]),
+      ).map((t) => [t.id, t.saidMs ?? t.commandMs ?? programs.get(t.fingerprint) ?? null]),
     );
   }
 
@@ -3781,9 +3795,10 @@ export class Store {
       )!.n;
       // Also of those that were put in a queue meanwhile: they may be taken out again.
       this.run(
-        `INSERT INTO task_briefings (taskId, attempt, kind, memoryMb, basis, briefingId)
-         SELECT value ->> 'taskId', value ->> 'attempt', value ->> 'kind', value ->> 'memoryMb', value ->> 'basis', ? FROM json_each(?)
-         WHERE ${known} ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis, briefingId = excluded.briefingId, givenTo = NULL`,
+        `INSERT INTO task_briefings (taskId, attempt, kind, memoryMb, minutes, basis, briefingId)
+         SELECT value ->> 'taskId', value ->> 'attempt', value ->> 'kind', value ->> 'memoryMb', value ->> 'minutes', value ->> 'basis', ? FROM json_each(?)
+         WHERE ${known} ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, minutes = excluded.minutes,
+           basis = excluded.basis, briefingId = excluded.briefingId, givenTo = NULL`,
         id, json, b.at,
       );
       return news;
@@ -3795,7 +3810,7 @@ export class Store {
     return this.run(
       `INSERT INTO task_briefings (taskId, attempt, kind, basis) SELECT t.id, t.attempt, '', '' FROM tasks t
        WHERE t.jobId = ?1 AND t.state = 'queued' AND ${among("?2", indices)} AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)
-       ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = NULL, basis = excluded.basis, briefingId = NULL, givenTo = NULL`,
+       ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = NULL, minutes = NULL, basis = excluded.basis, briefingId = NULL, givenTo = NULL`,
       jobId, indices ? JSON.stringify(indices) : null,
     ).changes;
   }
@@ -3803,7 +3818,7 @@ export class Store {
   /** What the SELECT of a briefing says by now of its tasks that still wait. */
   renewEstimates(briefingId: number, tasks: Estimate[]): void {
     this.run(
-      `UPDATE task_briefings SET kind = value ->> 'kind', memoryMb = value ->> 'memoryMb', basis = value ->> 'basis' FROM json_each(?)
+      `UPDATE task_briefings SET kind = value ->> 'kind', memoryMb = value ->> 'memoryMb', minutes = value ->> 'minutes', basis = value ->> 'basis' FROM json_each(?)
        WHERE taskId = value ->> 'taskId' AND attempt = value ->> 'attempt' AND briefingId = ?`,
       JSON.stringify(tasks), briefingId,
     );
@@ -3811,21 +3826,34 @@ export class Store {
 
   /** A job's tasks in the global queue as they are now, by kind, the largest kinds first and last those without a briefing; only those with one of `indices`, if given. */
   waitingByKind(jobId: number, indices?: number[]): WaitingKind[] {
-    const rows = this.all<{ kind: string | null; why: string | null; memoryMb: number | null; tasks: number }>(
-      `SELECT b.kind, b.memoryMb, (SELECT reason FROM task_events WHERE id = (SELECT max(id) FROM task_events WHERE taskId = t.id AND ${SENT_BACK})) AS why, count(*) AS tasks
-       FROM tasks t LEFT JOIN task_briefings b ON ${BRIEFED}
-       WHERE t.jobId = ?1 AND t.state = 'queued' AND ${among("?2", indices)} GROUP BY 1, 2, 3 ORDER BY b.memoryMb`,
-      jobId, indices ? JSON.stringify(indices) : null,
+    /** How many tasks have the same kind and the same of these, in the order of the first. */
+    const grouped = <T>(...by: string[]) =>
+      this.all<T & { kind: string | null; tasks: number }>(
+        `SELECT b.kind, ${by.join(", ")}, count(*) AS tasks FROM tasks t LEFT JOIN task_briefings b ON ${BRIEFED}
+         WHERE t.jobId = ?1 AND t.state = 'queued' AND ${among("?2", indices)} GROUP BY 1, ${by.map((_, i) => i + 2).join(", ")} ORDER BY 2`,
+        jobId, indices ? JSON.stringify(indices) : null,
+      );
+    const rows = grouped<{ why: string | null; memoryMb: number | null }>(
+      "b.memoryMb", `(SELECT reason FROM task_events WHERE id = (SELECT max(id) FROM task_events WHERE taskId = t.id AND ${SENT_BACK})) AS why`,
     );
+    const minutes = Map.groupBy(grouped<{ minutes: number | null }>("round(coalesce(t.estimateMinutes, b.minutes), 2) AS minutes"), (r) => r.kind);
+    /** Of values in their order, each with how many tasks have it. */
+    const spread = (values: { value: number | null; tasks: number }[]): Spread | null => {
+      const known = values.filter((v): v is { value: number; tasks: number } => v.value !== null);
+      const half = known.reduce((n, v) => n + v.tasks, 0) / 2;
+      let place = 0;
+      return known.length ? { lowest: known[0]!.value, median: known.find((v) => (place += v.tasks) >= half)!.value, highest: known.at(-1)!.value } : null;
+    };
     const kinds = [...Map.groupBy(rows, (r) => r.kind)].map(([kind, of]): WaitingKind => {
       const tasks = of.reduce((n, r) => n + r.tasks, 0);
       const cameBack: Record<string, number> = {};
       for (const { why, tasks } of of) if (why !== null) cameBack[why] = (cameBack[why] ?? 0) + tasks;
-      const known = of.flatMap((r) => (r.memoryMb === null ? [] : [{ mb: r.memoryMb, tasks: r.tasks }]));
-      const estimated = known.reduce((n, r) => n + r.tasks, 0);
-      let place = 0;
-      const memoryMb = known.length ? { lowest: known[0]!.mb, median: known.find((r) => (place += r.tasks) >= estimated / 2)!.mb, highest: known.at(-1)!.mb } : null;
-      return { kind, tasks, cameBack, memoryMb, withoutEstimate: tasks - estimated };
+      return {
+        kind, tasks, cameBack,
+        memoryMb: spread(of.map((r) => ({ value: r.memoryMb, tasks: r.tasks }))),
+        withoutEstimate: of.reduce((n, r) => n + (r.memoryMb === null ? r.tasks : 0), 0),
+        minutes: spread(minutes.get(kind)!.map((r) => ({ value: r.minutes, tasks: r.tasks }))),
+      };
     });
     return kinds.sort((a, b) => Number(a.kind === null) - Number(b.kind === null) || b.tasks - a.tasks);
   }

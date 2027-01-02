@@ -678,6 +678,8 @@ export interface WaitingKind {
   memoryMb: { lowest: number; median: number; highest: number } | null;
   /** Of how many it is not known. */
   withoutEstimate: number;
+  /** How long they are expected to run, in minutes, by what their owner or else the briefing says; null if neither says it of any. */
+  minutes: { lowest: number; median: number; highest: number } | null;
 }
 
 /** `GET /api/jobs/:id/briefing`. */

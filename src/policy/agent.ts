@@ -52,8 +52,8 @@ Smaller models brief you on the waiting tasks, up to 100 of one job at a time, w
 they came or came back. You are given the tasks that have a briefing, and of very many a part, from each
 job some. Only these can you place in this run, and those that you take back from a queue yourself. The
 state has them in the job (waiting): by kind of task (kinds) how many wait, how many of these were sent
-back and why (cameBack; the others never ran), and what they are estimated to need by what is known now
-(needMb); notes on whatever is special about some of them, each with the time when it was written; and how
+back and why (cameBack; the others never ran), and what they are estimated to need and how long to run by
+what is known now (needMb, minutes); notes on whatever is special about some of them, each with the time when it was written; and how
 many more wait that you are not given (notGiven). What else you want to know of tasks, look up in the
 records with the tool query, which takes one SELECT of SQLite. There are these views:
 
@@ -65,14 +65,17 @@ ${VIEWS}
   as many of the tasks that you are given as that takes, hundreds if need be. Tasks beyond that stay in
   the global queue: from there you can still send them anywhere. Judge by the minutes, not by how many
   tasks there are. The state shows how much work each machine has, running and pending (minutesOfWork; the
-  tasksWithoutEstimate, of which nothing tells how long they take, are not in it), and how long a task of
-  each job takes (minutesPerTask; null if nothing tells: then enqueue only what fits at once and a few
-  more, until the first have succeeded and tell). For the machine's cores, its memory and its GPUs, each
-  by itself, the minutes of all these tasks are added up, each task's times the share of it that the task
-  needs; the largest of the three sums is minutesOfWork. Of a running task only what is left counts.
-  enqueue tells how much work the machine then has. The figures are rough, from what the owner said or how
-  long earlier runs took; query_job shows more of a job's tasks. Put tasks of one job on many machines in
-  one enqueue call.
+  tasksWithoutEstimate, of which nothing tells how long they take, are not in it), and how long tasks take:
+  for the waiting ones of a job by kind (minutes; expectedMinutes of each in pool), else a usual one of the
+  job (minutesPerTask; null if nothing tells: then enqueue only what fits at once and a few more, until the
+  first have succeeded and tell). For the machine's cores, its memory and its GPUs, each by itself, the
+  minutes of all these tasks are added up, each task's times the share of it that the task needs; the
+  largest of the three sums is minutesOfWork. Of a running task only what is left counts. A few tasks that
+  run for hours give a machine many minutes of work and may still leave most of it idle: see to it that
+  for the whole hour as many run side by side as fit, short ones beside the long. enqueue tells how much
+  work the machine then has. The figures are rough, from what the owner said, the briefings, or how long
+  earlier runs took; query_job shows more of a job's tasks. Put tasks of one job on many machines in one
+  enqueue call.
 - Put tasks only where they can run: enqueue refuses a machine that has not the OS, architecture,
   labels or size a job's tasks need, and says why; choose another one then. Whether a machine has
   what else they need, e.g. a program or access to a site, judge by the notes and by where such

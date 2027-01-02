@@ -10,8 +10,8 @@ import { conversation } from "./tools.ts";
 /**
  * Briefings: what a small model writes for the policy agent about tasks that
  * wait in the global queue, up to 100 of one job at a time. It estimates how
- * much memory each of them needs, from the records of such tasks, and notes
- * what is special about them. So the agent need not go through single tasks.
+ * much memory each of them needs and how long it will run, from the records of
+ * such tasks, and notes what is special about them. So the agent need not go through single tasks.
  */
 
 /** The most tasks that one briefing is about. */
@@ -21,13 +21,13 @@ const NOTES = 5;
 
 const INSTRUCTIONS = `
 You write briefings on waiting tasks for the policy agent of Slaim, a job scheduler for a small team
-that shares machines. The policy agent decides where each waiting task runs and how much memory is
-booked for it. It does not look at single tasks: it reads what you write. You decide nothing about
-machines, and talk to nobody else.
+that shares machines. The policy agent decides where each waiting task runs, how much memory is booked
+for it, and how many tasks each machine gets to last for an hour or more. It does not look at single
+tasks: it reads what you write. You decide nothing about machines, and talk to nobody else.
 
 Your briefing is about some waiting tasks of one job, ${BATCH_SIZE} at most; others of the job may have
-briefings of their own. It has two parts: an estimate of the memory that each of them will need, and notes
-on everything else that is special about them.
+briefings of their own. It has two parts: an estimate of the memory that each of them will need and of
+the minutes that it will run, and notes on everything else that is special about them.
 
 What there is to know is in the records of Slaim. Ask them with the tool query, which takes one SELECT of
 SQLite and shows the first rows. There are these views; pool has the tasks of your briefing only:
@@ -68,6 +68,16 @@ Where nothing tells what a task needs, neither of itself, nor of its series, nor
 rather than a number of your own: then what its owner declared is booked, and the policy agent tries a few
 of such tasks first.
 
+## Time
+
+Estimate also how many minutes each will run, in the same way: by what the same task took before, by how
+time grows with an argument, or by what tasks of its kind take. Tasks of one job may run for seconds or
+for hours: what counts is that the numbers tell these apart. Here go by what is to be expected, not by the
+high side: the policy agent fills machines by these numbers, and where they are far too high, cores stand
+idle. If the task's owner said how long it takes (declaredMinutes), that is the number. What users say of
+time counts as it does for memory. Of a task that was stopped or failed, the minutes tell only how long it
+had run by then. Give null where nothing tells.
+
 ## Notes
 
 Say what the policy agent should know of these tasks before it places them, beyond the numbers. That is
@@ -96,8 +106,9 @@ End with the tool write_briefing. It takes:
 
 - estimate: one SELECT that gives one row for each task in pool: idx, kind (a short name; the policy agent
   chooses tasks by it, so tasks that differ for it are different kinds), memoryMb (a number, or null
-  where nothing tells it), basis ("same task", "growth", "kind" or "nothing"). Slaim runs it and writes
-  the results beside each task, so it must be right for all of them and take less than ${SECONDS} seconds.
+  where nothing tells it), minutes (a number, or null), basis ("same task", "growth", "kind" or
+  "nothing"). Slaim runs it and writes the results beside each task, so it must be right for all of them
+  and take less than ${SECONDS} seconds.
   It is refused if a task has no row or two. Slaim runs it again whenever these tasks may be placed, for
   they may wait for hours while others end: so it should find in runs by itself what it goes by, rather
   than repeat numbers that you have read there.
@@ -165,7 +176,7 @@ export async function runBriefing(store: Store, { jobId, indices }: Batch, optio
     write_briefing: tool({
       description: "Writes the briefing, and ends your work. If it is refused, the answer says what is wrong: mend that and call it again.",
       inputSchema: z.object({
-        estimate: z.string().describe("One SELECT with a row for each task in pool: idx, kind, memoryMb, basis."),
+        estimate: z.string().describe("One SELECT with a row for each task in pool: idx, kind, memoryMb, minutes, basis."),
         notes: z.array(z.object({ kind: z.string().min(1).max(200), text: z.string().min(1).max(600) })).max(NOTES),
       }),
       execute: async ({ estimate, notes }) => {

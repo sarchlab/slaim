@@ -15,7 +15,7 @@ export const VIEWS = `
   long its owner said it takes, or null), timesRun, and of one that came back cameBackFor (why),
   cameBackFrom (the machine), usedThenMb (its memory at that time), ranThenMinutes and askedThenMinutes
   (the time that Slurm had been asked for). From its briefing, null if it has none: kind,
-  needsMemoryMb (null also if nothing told it), basis.
+  needsMemoryMb and expectedMinutes (each null also if nothing told it), basis.
 - runs: attempts that are over, also of other jobs, the latest 200,000. job, idx, attempt, command, env,
   cores, gpus, machine, outcome (succeeded, failed, cancelled, or why it was stopped), peakMemoryMb (the
   most it was seen to use), bookedMemoryMb, minutes (null if it did not begin), askedMinutes (the time that Slurm was asked for),
@@ -89,32 +89,36 @@ export class Records {
 
   /**
    * Runs an estimate for the tasks, which are of one job. It must have one row for
-   * each of them that waits, with a number or null: an error says what is wrong. Whether the
+   * each of them that waits, with numbers or null: an error says what is wrong. Whether the
    * numbers are good is not looked at.
    */
   async estimate(sql: string, signal: AbortSignal): Promise<Estimate[]> {
-    const columns = ["idx", "kind", "memoryMb", "basis", "id", "attempt"];
+    const columns = ["idx", "kind", "memoryMb", "minutes", "basis", "id", "attempt"];
     const [[jobId, indices]] = [...this.tasks!] as [[number, number[]]];
     const which = `SELECT idx, id, attempt FROM main.tasks WHERE jobId = ${Number(jobId)} AND state = 'queued' AND idx IN (${indices.map(Number).join(", ")})`;
     const { results } = await this.ask({ sql: [sql, which], columns }, SECONDS, signal);
     const waiting = new Map(results[1]!.rows.map((r) => [r.idx, { taskId: r.id as number, attempt: r.attempt as number }]));
     const rows = results[0]!.rows;
     if (rows.length === 0 && waiting.size === 0) return [];
-    const missing = ["idx", "kind", "memoryMb", "basis"].filter((c) => rows.length > 0 && !(c in rows[0]!));
+    const missing = ["idx", "kind", "memoryMb", "minutes", "basis"].filter((c) => rows.length > 0 && !(c in rows[0]!));
     if (missing.length) throw new Error(`it has no column ${missing.join(", ")}`);
     const seen = new Set(rows.map((r) => r.idx));
     const without = [...waiting.keys()].filter((idx) => !seen.has(idx));
-    const bad = rows.filter(({ memoryMb: mb }) => mb !== null && !(typeof mb === "number" && mb > 0 && Number.isFinite(mb)));
+    const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+    const bad = rows.filter(({ memoryMb: mb }) => mb !== null && !(isNumber(mb) && mb > 0));
+    // None, as of tasks that take seconds, is a number too.
+    const badMinutes = rows.filter(({ minutes: m }) => m !== null && !(isNumber(m) && m >= 0));
     const some = (of: unknown[]) => `e.g. idx ${of.slice(0, 5).join(", ")}`;
     const wrong = [
       without.length && `${without.length} waiting tasks have no row, ${some(without)}`,
       rows.length > seen.size && `${rows.length - seen.size} rows are for a task that has another one`,
       bad.length && `${bad.length} rows have a memoryMb that is neither null nor a number above 0, ${some(bad.map((r) => r.idx))}`,
+      badMinutes.length && `${badMinutes.length} rows have minutes that are neither null nor a number from 0 on, ${some(badMinutes.map((r) => r.idx))}`,
     ].filter(Boolean);
     if (wrong.length) throw new Error(wrong.join("; "));
     return rows.flatMap((r) => {
       const task = waiting.get(r.idx!);
-      return task === undefined ? [] : [{ ...task, kind: label(r.kind), memoryMb: r.memoryMb === null ? null : Math.ceil(r.memoryMb as number), basis: label(r.basis) }];
+      return task === undefined ? [] : [{ ...task, kind: label(r.kind), memoryMb: r.memoryMb === null ? null : Math.ceil(r.memoryMb as number), minutes: r.minutes as number | null, basis: label(r.basis) }];
     });
   }
 

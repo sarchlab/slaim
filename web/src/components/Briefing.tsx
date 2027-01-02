@@ -1,7 +1,7 @@
 import { Link } from "wouter";
 import { POLL, useApiQuery } from "../api/hooks.ts";
 import type { JobBriefing, WaitingKind } from "../api/types.ts";
-import { ago, count, sizeRange } from "../format.ts";
+import { ago, count, minutesRange, sizeRange } from "../format.ts";
 import { runPath } from "./agent.tsx";
 import { QueryError, Section } from "./bits.tsx";
 import { DataTable } from "./DataTable.tsx";
@@ -42,10 +42,18 @@ export function Briefing({ path }: { path: string }) {
           rowKey={(k) => k.kind ?? ""}
           empty=""
           columns={[
-            { header: "Kind", title: true, cell: (k) => (k.kind === null ? <span className="muted">not briefed yet</span> : <span style={{ overflowWrap: "anywhere" }}>{k.kind}</span>) },
+            {
+              header: "Kind", title: true,
+              cell: (k) => (
+                <div style={{ overflowWrap: "anywhere" }}>
+                  {k.kind ?? <span className="muted">not briefed yet</span>}
+                  {Object.keys(k.cameBack).length > 0 && <div className="muted">came back: {cameBack(k)}</div>}
+                </div>
+              ),
+            },
             { header: "Waiting", align: "right", cell: (k) => count(k.tasks) },
-            { header: "Came back", cell: (k) => cameBack(k) },
             { header: "Memory", align: "right", nowrap: true, cell: (k) => (k.memoryMb ? sizeRange({ min: k.memoryMb.lowest, max: k.memoryMb.highest }) : k.kind !== null && <span className="muted">not known</span>) },
+            { header: "Time", align: "right", nowrap: true, cell: (k) => (k.minutes ? minutesRange({ min: k.minutes.lowest, max: k.minutes.highest }) : k.kind !== null && <span className="muted">not known</span>) },
           ]}
         />
       )}

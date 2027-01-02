@@ -140,7 +140,7 @@ describe("a run starts", () => {
     policy.emit(added);
     await pass(30);
     expect(runs).toEqual([]);
-    store.addBriefing(1, { runId: store.startAgentRun({ eventIds: [], briefs: 1, provider: "p", model: "m", instructions: "", prompt: "" }), at: Date.now(), estimate: "", notes: [], tasks: [{ taskId: task!.id, attempt: 0, kind: "x", memoryMb: 100, basis: "kind" }] });
+    store.addBriefing(1, { runId: store.startAgentRun({ eventIds: [], briefs: 1, provider: "p", model: "m", instructions: "", prompt: "" }), at: Date.now(), estimate: "", notes: [], tasks: [{ taskId: task!.id, attempt: 0, kind: "x", memoryMb: 100, minutes: null, basis: "kind" }] });
     const briefed: PolicyEvent = { type: "tasks_briefed", jobId: 1, tasks: 1 };
     policy.emit(briefed);
     await pass(0);

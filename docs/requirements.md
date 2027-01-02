@@ -200,8 +200,8 @@ only to hardware safety.
 
 - There are two tiers of models, and neither waits for the other. **Small models** look at the
   waiting tasks, as soon as there is one: each run at up to 100 tasks of one job, eight runs at a
-  time. Of each batch one writes what kinds of tasks it has, how much memory each will need,
-  and what else is special about them. The **policy agent** decides where they run, and is given
+  time. Of each batch one writes what kinds of tasks it has, how much memory each will need, how long
+  each will run, and what else is special about them. The **policy agent** decides where they run, and is given
   only tasks that are briefed.
 - A run of the policy agent is given at most as many waiting tasks as ended in the last six hours,
   but at least 1000. Jobs take turns, and of each job what came back is first. What a run does
@@ -221,9 +221,9 @@ only to hardware safety.
   ("paper deadline Friday") ends with it.
 - How much work a machine has is judged in minutes, of its running and
   pending tasks, by the resource that they need most of. How long a task
-  takes is what its submission says; else the last successful run of the same
-  command; else the median of the program's recent successful runs; else
-  unknown, and the agent sees how many such tasks there are.
+  takes is what its submission says; else what its briefing estimates; else the
+  last successful run of the same command; else the median of the program's recent
+  successful runs; else unknown, and the agent sees how many such tasks there are.
 - The agent's tools, never raw SQL: **enqueue** (a job's queued tasks onto a
   machine, a count in submission order, optionally within a range of indices,
   the memory to book for each of them, and on a partition of a Slurm cluster the

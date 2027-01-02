@@ -32,7 +32,7 @@ function stopped(c: TestCluster, idx: number, memoryMb: number, jobId = 1): void
   c.slaim.store.confirmTaskStart(task.id);
   c.slaim.store.loseTask({ id: task.id, attempt: task.attempt }, "memory_limit", { kill: false, memoryMb });
 }
-const ESTIMATE = "SELECT idx, 'size ' || (env->>'SIZE') AS kind, 100.5 * (env->>'SIZE') AS memoryMb, 'growth' AS basis FROM pool";
+const ESTIMATE = "SELECT idx, 'size ' || (env->>'SIZE') AS kind, 100.5 * (env->>'SIZE') AS memoryMb, (env->>'SIZE') / 4.0 AS minutes, 'growth' AS basis FROM pool";
 const write = (estimate = ESTIMATE, notes: { kind: string; text: string }[] = []): Answer => call(["write_briefing", { estimate, notes }]);
 /** A head whose agent does nothing, and whose small model gives these answers. */
 const withBriefer = (...answers: (Answer | Error)[]) => {
@@ -185,9 +185,9 @@ describe("the records", () => {
     expect((await records.query("SELECT zeroblob(50000000) AS x", { signal: never })).rows).toEqual([{ x: "(50000000 bytes)" }]);
     // Of an estimate only its columns go back to the head, and of those the beginning.
     const all200 = new Records(c.slaim.store.path, new Map([[1, Array.from({ length: 200 }, (_, i) => i)]]));
-    const wide = await all200.estimate("SELECT pool.*, command AS kind, 1 AS memoryMb, 'nothing' AS basis FROM pool", never);
+    const wide = await all200.estimate("SELECT pool.*, command AS kind, 1 AS memoryMb, 1 AS minutes, 'nothing' AS basis FROM pool", never);
     expect([wide.length, wide[0]!.kind.length]).toEqual([200, 100]);
-    await expect(all200.estimate("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 1000000) SELECT i AS idx, hex(zeroblob(90)) AS kind, 1 AS memoryMb, hex(zeroblob(90)) AS basis FROM n", never)).rejects.toThrow("the answer is too long");
+    await expect(all200.estimate("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 1000000) SELECT i AS idx, hex(zeroblob(90)) AS kind, 1 AS memoryMb, 1 AS minutes, hex(zeroblob(90)) AS basis FROM n", never)).rejects.toThrow("the answer is too long");
     // Without end: only killing its process stops it.
     const stop = new AbortController();
     setTimeout(() => stop.abort("enough"), 300);
@@ -200,11 +200,17 @@ describe("the records", () => {
     c.slaim.store.createJob(sized(1));
     const estimate = (sql: string, indices = [0, 1, 2]) => new Records(c.slaim.store.path, new Map([[1, indices]])).estimate(sql, never);
     expect((await estimate(ESTIMATE, [2])).map((e) => e.kind)).toEqual(["size 3"]);
-    expect(await estimate(ESTIMATE)).toEqual([1, 2, 3].map((n, i) => ({ taskId: i + 1, attempt: 0, kind: `size ${n}`, memoryMb: Math.ceil(100.5 * n), basis: "growth" })));
-    await expect(estimate("SELECT idx, 'a' AS kind, 1 AS memoryMb FROM pool")).rejects.toThrow("it has no column basis");
+    expect(await estimate(ESTIMATE)).toEqual([1, 2, 3].map((n, i) => ({ taskId: i + 1, attempt: 0, kind: `size ${n}`, memoryMb: Math.ceil(100.5 * n), minutes: n / 4, basis: "growth" })));
+    await expect(estimate("SELECT idx, 'a' AS kind, 1 AS memoryMb FROM pool")).rejects.toThrow("it has no column minutes, basis");
     await expect(estimate(`${ESTIMATE} WHERE idx > 0`)).rejects.toThrow("1 waiting tasks have no row, e.g. idx 0");
     await expect(estimate(`${ESTIMATE} UNION ALL ${ESTIMATE} WHERE idx = 1`)).rejects.toThrow("1 rows are for a task that has another one");
-    await expect(estimate("SELECT idx, 'a' AS kind, nullif(idx, 1) AS memoryMb, '' AS basis FROM pool")).rejects.toThrow("1 rows have a memoryMb that is neither null nor a number above 0, e.g. idx 0");
+    await expect(estimate("SELECT idx, 'a' AS kind, nullif(idx, 1) AS memoryMb, NULL AS minutes, '' AS basis FROM pool")).rejects.toThrow("1 rows have a memoryMb that is neither null nor a number above 0, e.g. idx 0");
+    // No time at all is a time.
+    const minutes = (sql: string) => estimate(`SELECT idx, 'a' AS kind, NULL AS memoryMb, ${sql} AS minutes, '' AS basis FROM pool`);
+    expect((await minutes("nullif(idx, 1)")).map((e) => e.minutes)).toEqual([0, null, 2]);
+    for (const bad of ["iif(idx = 1, -1, 5)", "iif(idx = 1, 'long', 5)"]) {
+      await expect(minutes(bad), bad).rejects.toThrow("1 rows have minutes that are neither null nor a number from 0 on, e.g. idx 1");
+    }
   });
 
   it("are summed up for some waiting tasks of a job, whatever they are", async () => {
@@ -249,7 +255,7 @@ describe("a briefing", () => {
     const results = JSON.stringify(small.doGenerateCalls[1]!.prompt.at(-1));
     expect(results).toContain('"peakMemoryMb":120');
     expect(results).toContain("access to jobs.token is prohibited");
-    expect(JSON.stringify(small.doGenerateCalls[2]!.prompt.at(-1))).toContain("nothing was written, as the estimate cannot be used: it has no column kind, memoryMb, basis");
+    expect(JSON.stringify(small.doGenerateCalls[2]!.prompt.at(-1))).toContain("nothing was written, as the estimate cannot be used: it has no column kind, memoryMb, minutes, basis");
 
     const [run] = store.listAgentRuns({ limit: 10 }).filter((r) => r.briefs === 1);
     expect(run).toMatchObject({ briefs: 1, attempt: 1, model: "gpt-6-luna", error: null, events: [], changes: [], summary: "A briefing on 2 waiting tasks of 2 kinds, with 1 note." });
@@ -258,8 +264,8 @@ describe("a briefing", () => {
     expect(at).toBeLessThan(run!.startedAt);
     expect(store.briefings(1)).toEqual([{ id: 1, runId: run!.id, at, estimate: ESTIMATE, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }], indices: [1, 2] }]);
     const waiting = [
-      { kind: "size 2", tasks: 1, cameBack: {}, memoryMb: { lowest: 201, median: 201, highest: 201 }, withoutEstimate: 0 },
-      { kind: "size 3", tasks: 1, cameBack: { memory_limit: 1 }, memoryMb: { lowest: 302, median: 302, highest: 302 }, withoutEstimate: 0 },
+      { kind: "size 2", tasks: 1, cameBack: {}, memoryMb: { lowest: 201, median: 201, highest: 201 }, withoutEstimate: 0, minutes: { lowest: 0.5, median: 0.5, highest: 0.5 } },
+      { kind: "size 3", tasks: 1, cameBack: { memory_limit: 1 }, memoryMb: { lowest: 302, median: 302, highest: 302 }, withoutEstimate: 0, minutes: { lowest: 0.75, median: 0.75, highest: 0.75 } },
     ];
     expect(store.waitingByKind(1)).toEqual(waiting);
     expect(await briefed(c)).toEqual([{ type: "tasks_briefed", jobId: 1, tasks: 2 }]);
@@ -282,7 +288,7 @@ describe("a briefing", () => {
     const jobs = JSON.parse(JSON.stringify(snapshot(store, (x) => x).activeJobs)) as any[];
     expect(jobs.find((j) => j.id === 1).waiting).toEqual({
       notes: [{ kind: "all", text: "Memory grows with SIZE.", at: expect.any(String) }],
-      kinds: [{ kind: "size 20", tasks: 2, needMb: 2010 }, { kind: "size 1", tasks: 1, needMb: 101 }],
+      kinds: [{ kind: "size 20", tasks: 2, needMb: 2010, minutes: 5 }, { kind: "size 1", tasks: 1, needMb: 101, minutes: 0.25 }],
       // It came back since: what was written does not hold for it any more.
       notGiven: { notBriefedYet: 1 },
     });
@@ -332,7 +338,7 @@ describe("a briefing", () => {
   });
 
   it("may leave open what a task needs: then what it declares is booked", async () => {
-    const { c } = withBriefer(write("SELECT idx, iif(env->>'SIZE' = '1', 'new', 'large') AS kind, iif(idx > 1, 100 * (env->>'SIZE'), NULL) AS memoryMb, 'nothing' AS basis FROM pool"));
+    const { c } = withBriefer(write("SELECT idx, iif(env->>'SIZE' = '1', 'new', 'large') AS kind, iif(idx > 1, 100 * (env->>'SIZE'), NULL) AS memoryMb, iif(idx = 3, NULL, idx / 3.0) AS minutes, 'nothing' AS basis FROM pool"));
     await addModel(c);
     await c.addMachine("m1");
     const { store } = c.slaim;
@@ -341,8 +347,8 @@ describe("a briefing", () => {
     expect(store.waitingByKind(1).map((k) => [k.kind, k.memoryMb])).toEqual([["large", { lowest: 3000, median: 3000, highest: 4000 }], ["new", null]]);
     // Of the large ones one is not known either.
     expect((JSON.parse(JSON.stringify(snapshot(store, (x) => x).activeJobs)) as any[])[0].waiting.kinds).toEqual([
-      { kind: "large", tasks: 3, needMb: { lowest: 3000, median: 3000, highest: 4000 }, withoutNeedMb: 1 },
-      { kind: "new", tasks: 1 },
+      { kind: "large", tasks: 3, needMb: { lowest: 3000, median: 3000, highest: 4000 }, withoutNeedMb: 1, minutes: { lowest: 0.33, median: 0.33, highest: 0.67 } },
+      { kind: "new", tasks: 1, minutes: 0 },
     ]);
     await tools(c)("enqueue", { entries: [{ machine: "m1", jobId: 1, count: 10 }], reason: "a test" });
     expect(tasksOf(c, 1).map((t) => t.bookedMemoryMb)).toEqual([1000, 1000, 3000, 4000]);
@@ -443,7 +449,7 @@ describe("a briefing", () => {
     startOn(store, store.getTask(ids[1]!)!, "m1");
     store.confirmTaskStart(ids[1]!);
     store.loseTask({ id: ids[1]!, attempt: 0 }, "memory_limit", { kill: false, memoryMb: 9 });
-    const tasks = ids.map((taskId) => ({ taskId, attempt: store.getTask(taskId)!.attempt, kind: "a", memoryMb: 7, basis: "" }));
+    const tasks = ids.map((taskId) => ({ taskId, attempt: store.getTask(taskId)!.attempt, kind: "a", memoryMb: 7, minutes: null, basis: "" }));
     expect(tasks.map((t) => t.attempt)).toEqual([0, 1, 0]);
     expect(store.addBriefing(1, { runId, at, estimate: "", notes: [], tasks })).toBe(2);
     expect(store.waitingByKind(1).map((k) => [k.kind, k.tasks, k.cameBack])).toEqual([["a", 2, { too_large: 1 }], [null, 1, { memory_limit: 1 }]]);
@@ -519,7 +525,7 @@ describe("the briefer", () => {
     const end = async (ok: boolean) => {
       const { batch, done } = open.shift()!;
       const which = new Set(batch.indices);
-      const tasks = store.listTasks({ jobId: batch.jobId, state: "queued", limit: 1000 }).filter((t) => which.has(t.idx)).map((t) => ({ taskId: t.id, attempt: t.attempt, kind: "a", memoryMb: 1, basis: "" }));
+      const tasks = store.listTasks({ jobId: batch.jobId, state: "queued", limit: 1000 }).filter((t) => which.has(t.idx)).map((t) => ({ taskId: t.id, attempt: t.attempt, kind: "a", memoryMb: 1, minutes: null, basis: "" }));
       if (ok) store.addBriefing(batch.jobId, { runId, at: Date.now(), estimate: "", notes: [], tasks });
       done(ok);
       for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -689,7 +695,7 @@ describe("the tasks that the agent is given", () => {
       store.addBriefing(jobId, {
         runId: store.startAgentRun({ eventIds: [], briefs: jobId, provider: "p", model: "m", instructions: "", prompt: "" }), at: Date.now() + i, estimate,
         notes: (notes[i] ?? []).map((text) => ({ kind, text })),
-        tasks: tasks.slice(i * per, (i + 1) * per).map((t, n) => ({ taskId: t.id, attempt: t.attempt, kind, memoryMb: 100 * (n + 1), basis: "kind" })),
+        tasks: tasks.slice(i * per, (i + 1) * per).map((t, n) => ({ taskId: t.id, attempt: t.attempt, kind, memoryMb: 100 * (n + 1), minutes: null, basis: "kind" })),
       }));
   };
   const waiting = (store: Store) => (JSON.parse(JSON.stringify(snapshot(store, (x) => x).activeJobs)) as any[]).map((j) => [j.id, j.waiting]).sort();
@@ -782,19 +788,19 @@ describe("the tasks that the agent is given", () => {
     const { store } = c.slaim;
     store.createJob(sized(1, 1, 1, 1));
     store.createJob(sized(2, 2));
-    const byRuns = "SELECT idx, 'size ' || (env->>'SIZE') AS kind, (SELECT max(peakMemoryMb) FROM runs r WHERE r.env->>'SIZE' = pool.env->>'SIZE') AS memoryMb, 'kind' AS basis FROM pool";
+    const byRuns = "SELECT idx, 'size ' || (env->>'SIZE') AS kind, (SELECT max(peakMemoryMb) FROM runs r WHERE r.env->>'SIZE' = pool.env->>'SIZE') AS memoryMb, (SELECT 1.0 * count(*) FROM runs) AS minutes, 'kind' AS basis FROM pool";
     write(store, 1, ["old"], [], byRuns);
     write(store, 2, ["old"], [], "SELECT idx FROM pool WHERE idx = 0");
     ran(c, { 0: 120, 1: 340 });
     c.slaim.policy.emit({ type: "global_note_changed" });
     await c.slaim.policy.idle();
-    const kinds = (id: number) => store.waitingByKind(id).map((k) => [k.kind, k.memoryMb?.highest]);
-    expect(kinds(1)).toEqual([["size 1", 340]]);
-    expect(kinds(2)).toEqual([["old", 200]]);
+    const kinds = (id: number) => store.waitingByKind(id).map((k) => [k.kind, k.memoryMb?.highest, k.minutes?.highest]);
+    expect(kinds(1)).toEqual([["size 1", 340, 2]]);
+    expect(kinds(2)).toEqual([["old", 200, undefined]]);
     expect(JSON.stringify(own.doGenerateCalls[0]!.prompt)).toContain("size 1");
     // What it is not given is left alone.
     ran(c, { 2: 500 });
     await renewEstimates(store, new Map([[2, [0, 1]]]), (x) => x, never);
-    expect(kinds(1)).toEqual([["size 1", 340]]);
+    expect(kinds(1)).toEqual([["size 1", 340, 2]]);
   });
 });

@@ -56,7 +56,7 @@ CREATE TEMP VIEW pool AS
   SELECT t.jobId AS job, t.idx, t.attempt, t.command, t.env, t.cores, t.gpus, t.diskMb, t.estimateMinutes AS declaredMinutes,
     (SELECT count(*) FROM main.task_events WHERE taskId = t.id AND reason = 'started') AS timesRun,
     b.reason AS cameBackFor, b.machine AS cameBackFrom, round(coalesce(b.memoryMb, b.peakMemoryMb)) AS usedThenMb, round(b.ranMs / 60000.0, 1) AS ranThenMinutes, ${asked("b")} AS askedThenMinutes,
-    s.kind, s.memoryMb AS needsMemoryMb, s.basis
+    s.kind, s.memoryMb AS needsMemoryMb, round(s.minutes, 2) AS expectedMinutes, s.basis
   FROM ${some ? "temp.given g CROSS JOIN main.tasks t ON t.jobId = g.job AND t.idx = g.idx" : "main.tasks t"}
     LEFT JOIN main.task_events b ON b.id = (SELECT max(id) FROM main.task_events WHERE taskId = t.id
       AND reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'too_large', 'access_lost'))
@@ -64,7 +64,7 @@ CREATE TEMP VIEW pool AS
   WHERE t.state = 'queued';
 CREATE TEMP VIEW runs AS
   SELECT t.jobId AS job, t.idx, e.attempt, t.command, t.env, t.cores, t.gpus, e.machine, iif(e.reason = 'exited', e.state, e.reason) AS outcome,
-    round(coalesce(e.peakMemoryMb, e.memoryMb)) AS peakMemoryMb, e.bookedMemoryMb, round(e.ranMs / 60000.0, 1) AS minutes, ${asked("e")} AS askedMinutes, e.exitCode,
+    round(coalesce(e.peakMemoryMb, e.memoryMb)) AS peakMemoryMb, e.bookedMemoryMb, round(e.ranMs / 60000.0, 2) AS minutes, ${asked("e")} AS askedMinutes, e.exitCode,
     iif(e.state = 'failed', t.errorLine, NULL) AS error, iif(e.state = 'failed', t.failureKey, NULL) AS failureKey, datetime(e.at / 1000, 'unixepoch') AS endedAt
   FROM main.task_events e JOIN main.tasks t ON t.id = e.taskId
   WHERE ${ENDED} AND e.id >= (SELECT coalesce(min(id), 0) FROM (SELECT id FROM main.task_events e WHERE ${ENDED} ORDER BY id DESC LIMIT ${ATTEMPTS}));`;
