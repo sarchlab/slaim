@@ -141,7 +141,7 @@ console.log(
     `one pass ${scheduleMs.toFixed(0)} ms (${placements.length} placements). Machine views ${viewsMs.toFixed(0)} ms.`,
 );
 
-const [, snapshotMs] = time(() => snapshot(slaim.store));
+const [, snapshotMs] = time(() => snapshot(slaim.store, (x) => x));
 const [, workMs] = time(() => work(slaim.store));
 console.log(`The state that the policy agent is given, once per run: ${snapshotMs.toFixed(0)} ms; of that, how much work each machine has ${workMs.toFixed(0)} ms.`);
 

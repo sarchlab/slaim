@@ -223,7 +223,7 @@ describe("the database's schema version", () => {
       expect(store.taskHistory(6).map((e) => [e.reason, e.askedMinutes, e.waitedMs])).toEqual([["handed_to_slurm", 60, null], ["time_limit", null, null], ["handed_to_slurm", 1440, null], ["started", 1440, 60000]]);
       expect(store.slurmStarts("cluster", 0, 10)).toEqual([{ at: 63000, jobId: 1, tasks: 1, cores: 2, askedMinutes: 1440, expectedWaitMs: 7000, waitedMs: 60000 }]);
       // What ran out of time before counts too.
-      expect(snapshot(store).activeJobs).toMatchObject([{ id: 1, ranOutOfTime: 1 }]);
+      expect(snapshot(store, (x) => x).activeJobs).toMatchObject([{ id: 1, ranOutOfTime: 1 }]);
       store.deleteMachine("m3");
       expect(Object.keys(store.machineHistory(0).machines).sort()).toEqual(["cluster", "m1"]);
       const notKnown = { cachedInputTokens: null, cacheWriteTokens: null, costUsd: null };

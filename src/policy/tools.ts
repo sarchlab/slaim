@@ -118,9 +118,10 @@ const shownLine = (line: string | null) =>
   line === null || line.length <= SHOWN_LINE ? line : `${line.slice(0, SHOWN_LINE / 2)} … ${line.slice(-SHOWN_LINE / 2)}`.toWellFormed();
 
 /** How a failed task ended: the same, but for numbers and paths, as all that are alike. */
-const errorOf = (store: Store, { taskId }: FailuresThere) => {
+const errorOf = (store: Store, { taskId }: FailuresThere, redact: Redact) => {
   const { exitCode, errorLine } = store.getTask(taskId)!;
-  return { ...(exitCode === null ? {} : { exitCode }), line: shownLine(errorLine) };
+  // Before the cut, which could leave a part of a key that nothing would know for one.
+  return { ...(exitCode === null ? {} : { exitCode }), line: shownLine(redact(errorLine)) };
 };
 
 /** Failures taken together: how many tasks, and when the first and the last of them failed. */
@@ -129,7 +130,7 @@ const together = (of: FailuresThere[]) =>
 const mostFirst = (a: { tasks: number; lastAt: number }, b: { tasks: number; lastAt: number }) => b.tasks - a.tasks || b.lastAt - a.lastAt;
 
 /** On which machines a job's tasks failed, those with the most first, beside how many succeeded there, and the commonest error of each; nothing if none failed on a machine. */
-function failures(store: Store, j: JobSummary) {
+function failures(store: Store, j: JobSummary, redact: Redact) {
   if (!j.taskCounts.failed) return {};
   const there = Map.groupBy(store.failures(j.id).filter((f) => f.machine !== null), (f) => f.machine!);
   const places = [...there].map(([machine, kinds]) => ({ machine, kinds, ...together(kinds) })).sort(mostFirst);
@@ -137,7 +138,7 @@ function failures(store: Store, j: JobSummary) {
   return {
     failures: places.slice(0, SHOWN_PLACES).map(({ machine, kinds, tasks, lastAt }) => {
       const commonest = kinds.sort(mostFirst)[0]!;
-      return { machine, failed: tasks, succeeded: store.countSucceeded(j.id, machine), lastAt: iso(lastAt), commonest: { tasks: commonest.tasks, ...errorOf(store, commonest) } };
+      return { machine, failed: tasks, succeeded: store.countSucceeded(j.id, machine), lastAt: iso(lastAt), commonest: { tasks: commonest.tasks, ...errorOf(store, commonest, redact), exampleTaskId: commonest.taskId } };
     }),
     ...(places.length > SHOWN_PLACES ? { failuresOnOtherMachines: others(places.slice(SHOWN_PLACES)) } : {}),
   };
@@ -147,14 +148,14 @@ function failures(store: Store, j: JobSummary) {
 const SHOWN_FAILURE_GROUPS = 10;
 
 /** A job's failed tasks by error; nothing if none failed. */
-function failureGroups(store: Store, j: JobSummary) {
+function failureGroups(store: Store, j: JobSummary, redact: Redact) {
   if (!j.taskCounts.failed) return {};
   const groups = [...Map.groupBy(store.failures(j.id), (f) => f.key).values()].map((there) => ({ there, ...together(there) })).sort(mostFirst);
   return {
     failureGroups: groups.slice(0, SHOWN_FAILURE_GROUPS).map(({ there, tasks, firstAt, lastAt }) => {
       const places = there.filter((f) => f.machine !== null).sort(mostFirst);
       return {
-        ...errorOf(store, there[0]!), tasks, firstAt: iso(firstAt), lastAt: iso(lastAt),
+        ...errorOf(store, there[0]!, redact), tasks, firstAt: iso(firstAt), lastAt: iso(lastAt),
         ...(places.length ? { machines: Object.fromEntries(places.slice(0, SHOWN_PLACES).map((f) => [f.machine, f.tasks])) } : {}),
         ...(places.length > SHOWN_PLACES ? { otherMachines: others(places.slice(SHOWN_PLACES)) } : {}),
         exampleTaskId: there[0]!.taskId,
@@ -227,7 +228,7 @@ function sentBack(store: Store, skip: number) {
 }
 
 /** A job as the agent sees it, without what was said about it. */
-const jobState = (store: Store, j: JobSummary) => ({
+const jobState = (store: Store, j: JobSummary, redact: Redact) => ({
   id: j.id,
   user: j.user,
   name: j.name,
@@ -246,7 +247,7 @@ const jobState = (store: Store, j: JobSummary) => ({
   perTask: j.taskResources,
   minutesPerTask: minutesPerTask(store, j.id),
   ...outOfTime(store.countOutOfTime(j.id)),
-  ...failures(store, j),
+  ...failures(store, j, redact),
   memoryUsed: memoryUsed(store.taskPeaks(j.id)),
   constraints: { os: j.os, arch: j.arch, labels: j.labels },
   submittedAt: iso(j.createdAt),
@@ -256,9 +257,9 @@ const jobState = (store: Store, j: JobSummary) => ({
 });
 
 /** A job as the agent sees it in lists: with its intent. If that is all that was said about it, its session is added to `shown`. */
-const listedJob = (store: Store, j: JobSummary, shown?: Set<number>) => {
+const listedJob = (store: Store, j: JobSummary, redact: Redact, shown?: Set<number>) => {
   if (j.messages === (j.intent ? 1 : 0)) shown?.add(j.sessionId);
-  return { ...jobState(store, j), intent: j.intent };
+  return { ...jobState(store, j, redact), intent: j.intent };
 };
 
 /** The state lists this many unfinished jobs, the newest, besides those that are asked for; `list_jobs` as many at a time. */
@@ -299,9 +300,9 @@ export function stepEnded(about: Concerned): void {
 }
 
 /** A job that the events are about, as the agent sees it: with its session, which its intent opens. */
-function concernedJob(store: Store, j: JobSummary, about: Concerned) {
-  if (!about.jobs.get(j.id)) return { ...jobState(store, j), ...conversation(store, j.sessionId, j.messages, about.messages, about.shown) };
-  return { ...jobState(store, j), name: LEFT_OUT, intent: LEFT_OUT, failures: undefined };
+function concernedJob(store: Store, j: JobSummary, redact: Redact, about: Concerned) {
+  if (!about.jobs.get(j.id)) return { ...jobState(store, j, redact), ...conversation(store, j.sessionId, j.messages, about.messages, about.shown) };
+  return { ...jobState(store, j, redact), name: LEFT_OUT, intent: LEFT_OUT, failures: undefined };
 }
 
 /** What tasks may use of a machine at most: its size with its caps, without the memory that is kept free, and its free disk of the moment. Rounded down, so that a task may need all that is told. */
@@ -362,7 +363,7 @@ function mismatch(m: Machine, j: Pick<JobSummary, "os" | "arch" | "labels">): st
 }
 
 /** A compact picture of the cluster for the agent, with the jobs and sessions that its events are about, whether or not they are listed anyway; of the tasks sent back without the first so many. */
-export function snapshot(store: Store, about: Concerned = concernedWith(), skipSentBack = 0) {
+export function snapshot(store: Store, redact: Redact, about: Concerned = concernedWith(), skipSentBack = 0) {
   const running = store.runningTasks();
   const queues = store.queues();
   const has = work(store);
@@ -431,7 +432,7 @@ export function snapshot(store: Store, about: Concerned = concernedWith(), skipS
     unfinishedJobs,
     unfinishedJobsNotListed: unfinishedJobs - [...jobs.values()].filter((j) => UNFINISHED_STATES.includes(j.state)).length,
     /** The newest of them, if there are many, and those that the events are about, finished or not. */
-    activeJobs: [...jobs.values()].map((j) => (about.jobs.has(j.id) ? concernedJob(store, j, about) : listedJob(store, j, about.shown))),
+    activeJobs: [...jobs.values()].map((j) => (about.jobs.has(j.id) ? concernedJob(store, j, redact, about) : listedJob(store, j, redact, about.shown))),
     users: store.listUsers().map((u) => ({ login: u.login, isAdmin: u.isAdmin })),
     /** Standalone ones: the newest, if there are many, and those that the events are about. */
     openSessions: [...open.values()].map((s) => sessionState(store, s, about)),
@@ -640,7 +641,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       execute: async ({ skipSentBack }) => {
         const globalNote = store.getGlobalNote();
         about.queriedNotes.add(noteKey(null, globalNote));
-        return { globalNote, ...snapshot(store, concernedWith(about.queried, about.queriedNotes), skipSentBack) };
+        return { globalNote, ...snapshot(store, redact, concernedWith(about.queried, about.queriedNotes), skipSentBack) };
       },
     }),
     list_jobs: tool({
@@ -649,7 +650,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
       execute: async ({ user, afterId = 0 }) => ({
         /** On all pages together. */
         total: store.countJobs({ state: "unfinished", user }),
-        jobs: store.unfinishedJobsAfter(afterId, user, LISTED_JOBS).map((j) => listedJob(store, j, about.queried)),
+        jobs: store.unfinishedJobsAfter(afterId, user, LISTED_JOBS).map((j) => listedJob(store, j, redact, about.queried)),
       }),
     }),
     query_job: tool({
@@ -686,7 +687,7 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         const durations = store.taskDurations(jobId, SHOWN_PROGRAMS);
         const durationsByMachine = store.taskDurationsByMachine(jobId, SHOWN_MACHINES).map(ranThere);
         const memoryByProgram = store.taskPeaks(jobId, { limit: SHOWN_PROGRAMS }).map(({ program, ...p }) => ({ program, ...memoryUsed(p) }));
-        const errors = failureGroups(store, job);
+        const errors = failureGroups(store, job, redact);
         const { intent: _, ...fields } = job;
         if (about.jobs.get(jobId)) return { job: { ...fields, name: LEFT_OUT, intent: LEFT_OUT }, durations, durationsByMachine, memoryByProgram, tasks };
         return { job: fields, ...conversation(store, job.sessionId, job.messages, [], about.queried, QUERIED_MESSAGES), ...errors, durations, durationsByMachine, memoryByProgram, tasks };

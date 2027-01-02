@@ -1,6 +1,7 @@
 /** What the policy agent is shown of a job's failed tasks. */
 import { describe, expect, it } from "vitest";
 import type { KeptOutput } from "../src/executor/types.ts";
+import { redactor, type Redact } from "../src/policy/redact.ts";
 import { agentTools, concernedWith, LEFT_OUT, snapshot } from "../src/policy/tools.ts";
 import { dir, job, newJob, startOn, testCluster, type TestCluster } from "./helpers.ts";
 import { call, say, scripted } from "./model.ts";
@@ -26,11 +27,11 @@ function endedJob({ slaim: { store } }: TestCluster, ends: Record<string, End[]>
   return id;
 }
 const times = (n: number, end: (i: number) => End) => Array.from({ length: n }, (_, i) => end(i));
-const inState = (c: TestCluster, jobId: number) => JSON.parse(JSON.stringify(snapshot(c.slaim.store).activeJobs.find((j) => j.id === jobId)));
-const query = (c: TestCluster, about = concernedWith()) => {
+const inState = (c: TestCluster, jobId: number) => JSON.parse(JSON.stringify(snapshot(c.slaim.store, (x) => x).activeJobs.find((j) => j.id === jobId)));
+const query = (c: TestCluster, about = concernedWith(), redact: Redact = (x) => x) => {
   const { store } = c.slaim;
   const runId = store.startAgentRun({ eventIds: [], provider: "p", model: "m", instructions: "", prompt: "" });
-  const all = agentTools(store, runId, (x) => x, new AbortController().signal, about, { emit: () => {}, queuesChanged: () => {}, killsWaiting: () => {} });
+  const all = agentTools(store, runId, redact, new AbortController().signal, about, { emit: () => {}, queuesChanged: () => {}, killsWaiting: () => {} });
   const ask = async (name: "query_job" | "query_task", input: object): Promise<any> => JSON.parse(JSON.stringify(await (all[name].execute as any)(input, { toolCallId: "t", messages: [], context: {} })));
   return { job: (jobId: number) => ask("query_job", { jobId }), task: (taskId: number) => ask("query_task", { taskId }) };
 };
@@ -83,7 +84,7 @@ describe("the failures of a job, as the policy agent is shown them", () => {
     const id = endedJob(c, { ...machines, "epyc-030": [[200, null], [201, null]] }, 1);
     const state = inState(c, id);
     expect(state.failures.map((f: any) => [f.machine, f.failed])).toEqual([["epyc-020", 10], ["epyc-021", 9], ["epyc-022", 8], ["epyc-023", 7], ["epyc-024", 6]]);
-    expect(state.failures[0].commonest).toEqual({ tasks: 1, exitCode: expect.any(Number), line: null });
+    expect(state.failures[0].commonest).toEqual({ tasks: 1, exitCode: expect.any(Number), line: null, exampleTaskId: expect.any(Number) });
     expect(state.failuresOnOtherMachines).toEqual({ count: 3, tasks: 5 + 4 + 2 });
     const { failureGroups, otherFailures } = await query(c).job(id);
     expect(failureGroups).toHaveLength(10);
@@ -157,11 +158,24 @@ describe("the failures of a job, as the policy agent is shown them", () => {
     expect(JSON.stringify(run)).not.toContain(KEY);
   });
 
+  it("have no part of a key where a long line is cut", async () => {
+    const redact = redactor([KEY]);
+    const c = testCluster();
+    // The cut is after 100 characters, and 100 before the end: in the middle of the key.
+    for (const line of [`${"a".repeat(90)}${KEY}${"b".repeat(150)}`, `${"a".repeat(150)}${KEY}${"b".repeat(90)}`]) {
+      const id = endedJob(c, { "epyc-020": [[1, line]] }, 1);
+      for (const shown of [snapshot(c.slaim.store, redact), await query(c, concernedWith(), redact).job(id)]) {
+        expect(JSON.stringify(shown)).toContain("API key");
+        for (let i = 0; i + 6 <= KEY.length; i++) expect(JSON.stringify(shown)).not.toContain(KEY.slice(i, i + 6));
+      }
+    }
+  });
+
   it("are left out with the other texts of a finished job that may be what the provider refuses", async () => {
     const c = testCluster();
     const id = endedJob(c, { "epyc-020": [[1, "refused words"]] });
     const about = { ...concernedWith(), jobs: new Map([[id, true]]) };
-    const shown = [snapshot(c.slaim.store, about), await query(c, about).job(id), await query(c, about).task(1)];
+    const shown = [snapshot(c.slaim.store, (x) => x, about), await query(c, about).job(id), await query(c, about).task(1)];
     expect(JSON.stringify(shown)).not.toContain("refused words");
     expect(JSON.stringify(shown[0])).toContain(LEFT_OUT);
   });

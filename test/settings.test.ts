@@ -856,7 +856,7 @@ describe("a machine's limits", () => {
 
     const seen = (await c.api("alice", "GET", "/api/machines")).body[0];
     expect(seen).toMatchObject({ usedCores: 3, capacity: { cores: 2 }, queue: { tasks: 3 } });
-    expect((snapshot(c.slaim.store) as any).machines[0]).toMatchObject({ cores: 2, coresInUse: 3 });
+    expect((snapshot(c.slaim.store, (x) => x) as any).machines[0]).toMatchObject({ cores: 2, coresInUse: 3 });
     c.executor.finish(dir("1-0"), 0);
     await c.tick();
     expect(states(c)).toEqual(["succeeded", "running", "running", "pending", "pending", "pending"]);

@@ -105,7 +105,7 @@ describe("state", () => {
     for (let j = 1; j <= 7; j++) store.createJob(newJob(28));
     // Job j has 8 - m tasks in m's queue, so m1 has most; and the older the job, the longer its tasks wait.
     for (let j = 1; j <= 7; j++) for (let m = 1; m <= 7; m++) store.enqueue({ machine: `m${m}`, jobId: j, count: 8 - m, fit: anySize });
-    const state = snapshot(store);
+    const state = snapshot(store, (x) => x);
     const m1 = state.machines.find((m) => m.name === "m1")!.queue as any;
     expect(m1.tasks).toBe(49);
     expect(m1.jobs.map((j: any) => j.jobId)).toEqual([1, 2, 3, 4, 5]);

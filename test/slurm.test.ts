@@ -1417,8 +1417,8 @@ describe("the policy agent", () => {
     const c = await withPartition({}, { capCores: 400 });
     await connect(c, "alice");
     const size = c.login.slurm.partitions.get("batch")!;
-    const starts = () => snapshot(c.slaim.store).machines[0]!.slurm!.latestStarts;
-    expect(snapshot(c.slaim.store).machines[0]!.slurm).not.toHaveProperty("latestStarts");
+    const starts = () => snapshot(c.slaim.store, (x) => x).machines[0]!.slurm!.latestStarts;
+    expect(snapshot(c.slaim.store, (x) => x).machines[0]!.slurm).not.toHaveProperty("latestStarts");
     let last = 0;
     // It begins with the five minutes that count as one time. Each task is begun with, and sent, a moment after the one before.
     vi.setSystemTime(Math.ceil(Date.now() / (5 * MINUTE)) * 5 * MINUTE);
