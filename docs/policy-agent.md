@@ -120,13 +120,13 @@ while they wait for a run.
 
 ### Which tasks a run is given
 
-Those that have a briefing, at most as many as ended in the last six hours, but at least 1000:
-so a run has more than enough to fill the machines, and its cost does not grow with the
-queue. If there are more, the jobs take turns, so that a large one does not hide a small one; of
-each job what came back comes first. What a run does not place comes again after all others, so
-that tasks that fit nowhere for now do not keep the others waiting. The agent is told how many more wait, and gets them in later
-runs. It can put no others in a machine's queue. They stay the same during a run, but for those that it
-takes back from a queue itself, which are added.
+Those that have a briefing, at most as many as ended in the last six hours, but at least 1000: so a
+run has more than enough to fill the machines, and its cost does not grow with the queue. If there
+are more, the jobs take turns, so that a large one does not hide a small one; of each job what came
+back comes first. What a run does not place comes again after all others, so that tasks that fit
+nowhere for now do not keep the others waiting. The agent is told how many more wait, and gets them
+in later runs. It can put no others in a machine's queue. They stay the same during a run, but for
+those that it takes back from a queue itself, which are added.
 
 ## Briefings on the waiting tasks
 
