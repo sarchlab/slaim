@@ -3641,8 +3641,8 @@ export class Store {
   }
 
   /**
-   * Records what a run wrote, in place of the job's last briefing. Tasks that came
-   * back since its `at` are left without one: it does not know why they did.
+   * Records what a run wrote, in place of the job's last briefing. Tasks of which
+   * an attempt ended since its `at` are left without one: it does not know why.
    * Returns for how many waiting tasks it may change what can be done with them:
    * they had none that held for them, no estimate, or a higher one.
    */
@@ -3654,7 +3654,7 @@ export class Store {
         jobId, b.runId, b.at, b.estimate, JSON.stringify(b.notes),
       );
       const json = JSON.stringify(tasks);
-      const known = `NOT EXISTS (SELECT 1 FROM task_events WHERE taskId = value ->> 'taskId' AND at >= ? AND ${SENT_BACK})`;
+      const known = `NOT EXISTS (SELECT 1 FROM task_events WHERE taskId = value ->> 'taskId' AND attempt < value ->> 'attempt' AND at >= ? AND ${SENT_BACK})`;
       const news = this.get<{ n: number }>(
         `SELECT count(*) AS n FROM json_each(?) JOIN tasks t ON t.id = value ->> 'taskId' AND t.attempt = value ->> 'attempt' AND t.state = 'queued'
            LEFT JOIN task_briefings b ON b.taskId = t.id AND b.attempt = t.attempt

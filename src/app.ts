@@ -204,6 +204,7 @@ export function createSlaim(config: Config, deps: Dependencies): Slaim {
       dispatcher.pause();
       sources.closing();
       notifier.closing();
+      void briefer.stop();
       closing.abort();
     },
     /** Call after the HTTP server has closed, so that no request starts new work. */

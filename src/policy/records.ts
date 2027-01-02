@@ -54,6 +54,8 @@ const label = (value: unknown): string => String(value ?? "").slice(0, 100).toWe
  * with a question is thrown as an error, whose message is for the model.
  */
 export class Records {
+  /** When the last question is done: whoever asks, one is worked on at a time, as each may use much memory. */
+  private static last: Promise<unknown> = Promise.resolve();
   private path: string;
 
   /** @param path of the database, which a `Store` has opened before. */
@@ -110,7 +112,13 @@ export class Records {
     return (await this.ask({ jobId, sql: [], summary: true }, SUMMARY_SECONDS, signal)).summary!;
   }
 
-  private async ask(request: Omit<Request, "path">, seconds: number, signal: AbortSignal): Promise<Answer> {
+  private ask(request: Omit<Request, "path">, seconds: number, signal: AbortSignal): Promise<Answer> {
+    const answer = Records.last.then(() => this.askNow(request, seconds, signal));
+    Records.last = answer.catch(() => {});
+    return answer;
+  }
+
+  private async askNow(request: Omit<Request, "path">, seconds: number, signal: AbortSignal): Promise<Answer> {
     signal.throwIfAborted();
     // Nothing of the head's environment is passed on. Killed, as a question that is being worked on does not heed anything less.
     const child = spawn(process.execPath, ["--no-warnings", `--max-old-space-size=${HEAP_MB}`, PROCESS], { env: {}, stdio: ["pipe", "pipe", "pipe"] });

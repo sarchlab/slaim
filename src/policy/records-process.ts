@@ -80,7 +80,7 @@ function open({ path, jobId }: Request): DatabaseSync {
 
   // The columns that the views themselves read are all that may be read of the database, by whatever way.
   const allowed = new Set<string>();
-  const hidden = new Set(db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string));
+  const hidden = new Set(["sqlite_master", ...db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string)]);
   db.setAuthorizer((action, table, column, database) => {
     if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`), hidden.delete(table!);
     return constants.SQLITE_OK;

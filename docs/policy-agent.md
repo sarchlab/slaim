@@ -201,8 +201,9 @@ machine; the tools are fast also on a job of 100,000 tasks,
 and every change is logged with its reason.
 
 The records that the agent and the model for briefings can ask are three views: the jobs, the waiting
-tasks, and the attempts that are over. They can read nothing else of the database, and change
-nothing. Each question runs in a process of its own and is stopped after 20 seconds.
+tasks, and the attempts that are over. They can read nothing of the database that these do not
+show, and change nothing. Questions are worked on one at a time, each in a process of its own,
+and stopped after 20 seconds.
 
 Each entry of a put in a queue is its own transaction, with its own outcome; a take back
 or a move is one transaction. Free disk is checked when a task is about to start, not when

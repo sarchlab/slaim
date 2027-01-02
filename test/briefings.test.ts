@@ -81,6 +81,18 @@ describe("the records", () => {
     ]);
   });
 
+  it("answer one question at a time, and go on after one that failed or was stopped", async () => {
+    const c = testCluster();
+    c.slaim.store.createJob(sized(1));
+    const stop = new AbortController();
+    const order: string[] = [];
+    const ask = (name: string, sql: string, signal = never) =>
+      new Records(c.slaim.store.path).query(sql, { signal }).then(() => order.push(name), (e) => order.push(`${name}: ${e === "enough" ? e : "wrong"}`));
+    setTimeout(() => stop.abort("enough"), 300);
+    await Promise.all([ask("endless", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n", stop.signal), ask("bad", "no SQL"), ask("good", "SELECT 1")]);
+    expect(order).toEqual(["endless: enough", "bad: wrong", "good"]);
+  });
+
   it("show how long Slurm was asked for, also once the task is back", async () => {
     const c = testCluster();
     const { store } = c.slaim;
@@ -109,6 +121,7 @@ describe("the records", () => {
       "SELECT value FROM params",
       "SELECT * FROM main.params",
       "SELECT count(*) FROM main.params",
+      "SELECT count(*) FROM sqlite_master",
       "SELECT hash FROM tokens",
       "SELECT text FROM messages",
       "SELECT (SELECT group_concat(value) FROM params) AS x FROM pool",
@@ -333,12 +346,30 @@ describe("a briefing", () => {
     // Of two at once one counts.
     expect(JSON.stringify(store.getAgentRun(runs[1]!.id)!.steps).match(/is written already/g)).toHaveLength(1);
     expect(store.waitingByKind(1).map((k) => k.memoryMb?.median)).toEqual([101, 201]);
-    // Nor if it needs less now, but not if nothing is different.
+    // The agent hears of a lower estimate too, but not if nothing is different.
     for (const text of ["a", "b"]) {
       store.addMessage(1, { author: "alice", text });
       await brief(c);
     }
     expect(await briefed(c)).toEqual([2, 2, 1].map((tasks) => ({ type: "tasks_briefed", jobId: 1, tasks })));
+  });
+
+  it("holds for tasks that came back meanwhile without having run, and not for those that did run", async () => {
+    const { store } = testCluster().slaim;
+    store.createJob(sized(1, 2, 3));
+    const ids = store.listTasks({ jobId: 1, limit: 10, order: "index" }).map((t) => t.id);
+    const runId = store.startAgentRun({ eventIds: [], briefs: 1, provider: "p", model: "m", instructions: "", prompt: "" });
+    const at = Date.now();
+    await later();
+    store.enqueue({ machine: "m1", jobId: 1, count: 1, indices: [0], fit: anySize });
+    store.returnTooLarge([ids[0]!]);
+    startOn(store, store.getTask(ids[1]!)!, "m1");
+    store.confirmTaskStart(ids[1]!);
+    store.loseTask({ id: ids[1]!, attempt: 0 }, "memory_limit", { kill: false, memoryMb: 9 });
+    const tasks = ids.map((taskId) => ({ taskId, attempt: store.getTask(taskId)!.attempt, kind: "a", memoryMb: 7, basis: "" }));
+    expect(tasks.map((t) => t.attempt)).toEqual([0, 1, 0]);
+    expect(store.addBriefing(1, { runId, at, estimate: "", notes: [], tasks })).toBe(2);
+    expect(store.waitingByKind(1).map((k) => [k.kind, k.tasks, k.cameBack])).toEqual([["a", 2, { too_large: 1 }], [null, 1, { memory_limit: 1 }]]);
   });
 
   it("is tried with the next model if one fails, in the end with the agent's own, and does not count as its failure", async () => {
