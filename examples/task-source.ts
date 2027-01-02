@@ -5,7 +5,8 @@
  *     TOKEN=a-long-random-secret node examples/task-source.ts    # http://127.0.0.1:8421
  *
  * It needs Node.js 24 and nothing else. The pool is the SQLite file pool.db;
- * a new one gets some tasks to begin with.
+ * a new one gets some tasks to begin with. One of the example for the four calls
+ * that Slaim made before version 0.2 does not fit: begin with a new one.
  */
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";

@@ -501,9 +501,11 @@ describe("a run's life", () => {
     const before = pool.calls.length;
     const calls = () => pool.calls.slice(before).map((c) => c.call);
     await look(now);
-    expect(calls()).toEqual(["jobs", "renew"]);
+    // After a start it reads the lists once.
+    const first = ["jobs", "renew", ...(why === "slaim was away" ? ["runs"] : [])];
+    expect(calls()).toEqual(first);
     await look(now);
-    expect(calls()).toEqual(["jobs", "renew", "jobs", "claim"]);
+    expect(calls()).toEqual([...first, "jobs", "claim"]);
     expect(pool.runs()).toMatchObject([{ task: 1, state: "claimed" }, { task: 2, state: "claimed" }]);
     expect((await views(now))[0]).toMatchObject({ errors: {}, runs: { waiting: 1, running: 1 } });
   });
@@ -670,6 +672,78 @@ describe("what slaim has, and what the source says that it has", () => {
     expect(pool.asked("report")).toEqual([{ id: lost.id, outcome: "lost" }]);
     expect(lost.state).toBe("lost");
     expect((await views(again))[0]).toMatchObject({ errors: {}, runs: { waiting: 2 } });
+  });
+
+  it("is read once after a start, as equal numbers do not show that one run was cancelled and another one never came", async () => {
+    const { pool, c } = await started();
+    await stop(c);
+    pool.add("sim", work());
+    pool.cancel(1);
+    pool.db.exec("UPDATE task SET state = 'running' WHERE id = 2");
+    pool.db.exec("INSERT INTO run (id, task, state) VALUES ('never came', 2, 'claimed')");
+    const again = head({ dataDir: c.dataDir, executor: c.executor });
+    await look(again);
+    expect(await taskStates(again, 1)).toEqual(["cancelled"]);
+    expect(pool.asked("report")).toEqual([{ id: "never came", outcome: "lost" }]);
+    await look(again);
+    expect((await views(again))[0]).toMatchObject({ errors: {}, runs: { waiting: 1 } });
+    later(5 * MINUTE);
+    await look(again);
+    expect(pool.asked("runs")).toHaveLength(1);
+  });
+
+  it("is compared beside the renewals, which go on however long that takes, and nothing is claimed before it is over", async () => {
+    const { pool, c } = await twoJobs();
+    pool.cancel(2);
+    const listed = holdAnswer(pool, "runs");
+    later(5 * MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(listed()).toBeDefined());
+    pool.add("other", work({ inputs: {} }));
+    const claims = pool.asked("claim").length;
+    for (let i = 2; i <= 4; i++) {
+      later(5 * MINUTE);
+      const due = Date.now();
+      c.slaim.sources.look();
+      await vi.waitFor(async () => expect((await views(c))[0].contactAt).toBeGreaterThanOrEqual(due));
+      expect(pool.asked("renew").map((r) => r.job)).toEqual(Array(i).fill(["sim", "other"]).flat());
+    }
+    // Also when no renewal is due.
+    later(MINUTE);
+    c.slaim.sources.look();
+    expect([...(c.slaim.sources as unknown as { underWay: Map<string, unknown> }).underWay.keys()]).toEqual(["1/compare"]);
+    expect([pool.asked("claim").length, pool.asked("runs").length]).toEqual([claims, 1]);
+    pool.instead = undefined;
+    listed()!();
+    await c.slaim.sources.settled();
+    expect(await taskStates(c, 3)).toEqual(["running", "cancelled", "queued"]);
+    later(5 * MINUTE);
+    await look(c);
+    await look(c);
+    expect(pool.asked("claim").length).toBeGreaterThan(claims);
+    expect((await views(c))[0]).toMatchObject({ errors: {}, runs: { waiting: 2, running: 1 } });
+  });
+
+  it("is reported to a source no more once that was removed", async () => {
+    const { pool, c, id } = await started();
+    pool.db.prepare("INSERT INTO run (id, task, state) VALUES ('never came', ?, 'claimed')").run(pool.add("sim", work()));
+    const listed = holdAnswer(pool, "runs");
+    later(5 * MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(listed()).toBeDefined());
+    await c.api("alice", "DELETE", `/api/sources/${id}`);
+    listed()!();
+    await c.slaim.sources.settled();
+    expect(pool.asked("report")).toEqual([]);
+  });
+
+  it("is renewed also if the source cannot say which jobs there are", async () => {
+    const { pool, c } = await started();
+    pool.instead = (call, res) => call === "jobs" && !!res.writeHead(500).end("too many");
+    later(5 * MINUTE);
+    await look(c);
+    expect(pool.asked("renew")).toHaveLength(1);
+    expect((await views(c))[0]).toMatchObject({ errors: { renew: "it answered 500: too many" }, runs: { waiting: 1 } });
   });
 
   it("is more by a run that the source still names after slaim told its end: it is lost, or it would be renewed for ever", async () => {
@@ -1086,6 +1160,9 @@ describe("collecting reports across partitions", () => {
     for (let i = 0; i < 6; i++) finish("a");
     sources.look();
     await vi.waitFor(() => expect(pool.asked("renew")).toHaveLength(1));
+    // Its answer is there too, or the next look would begin none.
+    const renewal = (sources as unknown as { underWay: Map<string, unknown> }).underWay;
+    await vi.waitFor(() => expect([...renewal.keys()].some((key) => key.endsWith("/renew"))).toBe(false));
     finish("other");
     revoked.add("1");
     later(5 * MINUTE);
@@ -1370,6 +1447,26 @@ describe("how many runs slaim asks for", () => {
     expect(maxima(pool)).toEqual([10, 100]);
   });
 
+  it.each([["paused", { paused: true }], ["given another token", { token: "another-token-1" }]])("is none once the source was %s, also if it is being asked for its jobs", async (_, change) => {
+    const { pool, c } = await started();
+    pool.add("sim", work());
+    const claims = pool.asked("claim").length;
+    let answer: (() => void) | undefined;
+    pool.instead = (call, res) => {
+      if (call !== "jobs") return;
+      pool.instead = (call, res) => call === "jobs" && !!res.end('{"jobs":[]}');
+      answer = () => res.end(JSON.stringify({ jobs: [{ id: "sim", state: "open", waiting: 1 }] }));
+      return true;
+    };
+    later(MINUTE);
+    c.slaim.sources.look();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    expect((await c.api("alice", "PUT", "/api/sources/1", change)).status).toBe(200);
+    answer!();
+    await c.slaim.sources.settled();
+    expect(pool.asked("claim")).toHaveLength(claims);
+  });
+
   it("is none while the policy agent is off or fails, or the source is paused; what slaim has goes on", async () => {
     const { pool, c } = await cluster(8);
     const status = vi.spyOn(c.slaim.policy, "status", "get");
@@ -1566,6 +1663,20 @@ describe("a user's sources", () => {
 });
 
 describe("a source's token", () => {
+  it("belongs to one source alone: another one would report its runs as lost", async () => {
+    const { pool, c } = await started();
+    const error = "there is a task source with this address and token already: each needs a token of its own";
+    expect(await c.api("bob", "POST", "/api/sources", { name: "Again", url: `${pool.url}/`, token: TOKEN })).toMatchObject({ status: 409, body: { error } });
+    const other = await startSource();
+    const { id } = await add(c, other.url, "bob");
+    // The same token elsewhere is another one, and a source may be given its own once more.
+    for (const [user, source] of [["alice", 1], ["bob", id]]) expect((await c.api(user as string, "PUT", `/api/sources/${source}`, { token: TOKEN })).status).toBe(200);
+    pool.instead = (call, res) => call === "jobs" && !!res.end('{"jobs":[]}');
+    const second = await c.api("bob", "POST", "/api/sources", { name: "Second", url: pool.url, token: "another-token-1" });
+    expect(second.status).toBe(201);
+    expect(await c.api("bob", "PUT", `/api/sources/${second.body.id}`, { token: TOKEN })).toMatchObject({ status: 409, body: { error } });
+  });
+
   it("goes to addresses under the base address only, and along no redirect to others", async () => {
     const seen: Record<string, string | undefined> = {};
     const elsewhere = await serve((req, res) => {

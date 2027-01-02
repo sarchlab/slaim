@@ -263,8 +263,8 @@ export class Sources {
       // Never at the same time as a claim: what slaim has is compared with what the source says that it gave.
       if (!this.underWay.has(`${source.id}/claim`)) this.begin(source, "renew", () => this.renew(source));
       // While a renewal is due, under way or has failed, no more is asked for. When slaim or the service was away, leases may be over:
-      // asked for work, the service would find that and give out again what slaim still has.
-      if (!this.pauses.isOver(`${source.id}/renew`) && !source.errors.renew) this.begin(source, "claim", () => this.claim(source));
+      // asked for work, the service would find that and give out again what slaim still has. Nor is it during a comparison: see above.
+      if (!this.pauses.isOver(`${source.id}/renew`) && !source.errors.renew && !this.underWay.has(`${source.id}/compare`)) this.begin(source, "claim", () => this.claim(source));
       this.report(source);
     }
     if (this.pauses.isOver("close")) {
@@ -382,8 +382,9 @@ export class Sources {
     let left = max;
     try {
       for (const job of jobs) {
-        // A renewal is not to wait. It is also due once the source was removed, as that ends its pauses.
-        if (left === 0 || this.pauses.isOver(`${source.id}/renew`)) break;
+        const now = this.ctx.store.getSource(source.id);
+        // A renewal is not to wait. And what one token is given, another one does not have.
+        if (left === 0 || this.pauses.isOver(`${source.id}/renew`) || !now || now.paused || now.token !== source.token) break;
         const runs = await this.claimRuns(source, job.id, left).catch((e: unknown) => {
           // The source may have given some all the same.
           this.doubt(source, job.id);
@@ -606,44 +607,59 @@ export class Sources {
 
   private async renew(source: Source): Promise<void> {
     const { store } = this.ctx;
-    /** Those of which slaim has runs, or may have. */
-    const jobs = () => new Set([...this.held(source).flatMap(({ job }) => job ?? []), ...(this.unsure.get(source.id) ?? [])]);
+    // The first time since the head started, all lists are to be read: it may have stopped before the answer to a claim came, and equal numbers do not show that.
+    const unsure = this.unsure.get(source.id) ?? new Set(this.held(source).flatMap(({ job }) => job ?? []));
+    this.unsure.set(source.id, unsure);
+    const jobs = new Set([...this.held(source).flatMap(({ job }) => job ?? []), ...unsure]);
     // Without any it is only asked after a failure, to see that it is over.
-    if (jobs().size > 0 || source.errors.renew) {
-      await this.openJobs(source);
-      const errors: Error[] = [];
-      // If one cannot be renewed, the runs of the others are kept all the same.
-      for (const job of jobs()) await this.renewJob(source, job).catch((e: unknown) => errors.push(new Error(`job ${job}: ${reasonOf(e)}`)));
+    if (jobs.size > 0 || source.errors.renew) {
+      const errors: unknown[] = [];
+      await this.openJobs(source).catch((e: unknown) => errors.push(e));
+      // If one cannot be renewed, or the jobs cannot be read, the other runs are kept all the same.
+      for (const job of jobs) await this.renewJob(source, job).catch((e: unknown) => errors.push(new Error(`job ${job}: ${reasonOf(e)}`)));
       if (errors.length > 0) throw errors[0];
       store.noteSourceCall(source.id, "renew", null);
     }
     this.pauses.set(`${source.id}/renew`, RENEW_MS);
+    // Beside the next renewals, as it can take long: many pages, and a report for each run that never came.
+    const key = `${source.id}/compare`;
+    if (unsure.size > 0 && !this.underWay.has(key)) this.track(key, this.compareAll(source, unsure).catch((e: unknown) => this.failed(source, "renew", e)));
   }
 
-  /** Keeps the runs of a job for slaim. If the source counts more of them or fewer than there can be, its list tells which they are. */
+  /** Keeps the runs of a job for slaim. If the source counts more of them or fewer than there can be, its list is to be read. */
   private async renewJob(source: Source, job: string): Promise<void> {
     const had = this.held(source);
     const mine = had.filter((h) => h.job === job);
-    const unsure = this.unsure.get(source.id)?.has(job) ?? false;
-    if (mine.length > 0) {
-      const waiting = mine.filter(({ run }) => !run || waits(run)).length;
-      // What the source is being told the end of, now or before the answer comes, it may have counted or not.
-      const told = ({ run }: Held) => !!run && this.telling.has(run.id);
-      const sure = new Set(mine.filter((h) => !told(h)).map((h) => h.runId));
-      const { taken } = await this.ask(source, `jobs/${encodeURIComponent(job)}/renew`, renewAnswer, { leaseSeconds: LEASE_SECONDS, waiting, running: mine.length - waiting });
-      const least = this.held(source).filter((h) => sure.has(h.runId) && !told(h)).length;
-      // Of a refused run, until the source has been told, slaim does not know the job.
-      const most = mine.length + had.filter((h) => h.job === null).length;
-      if (taken >= least && taken <= most && !unsure) return;
-    } else if (!unsure) return;
-    await this.compare(source, job);
+    if (mine.length === 0) return;
+    const waiting = mine.filter(({ run }) => !run || waits(run)).length;
+    // What the source is being told the end of, now or before the answer comes, it may have counted or not.
+    const told = ({ run }: Held) => !!run && this.telling.has(run.id);
+    const sure = new Set(mine.filter((h) => !told(h)).map((h) => h.runId));
+    const { taken } = await this.ask(source, `jobs/${encodeURIComponent(job)}/renew`, renewAnswer, { leaseSeconds: LEASE_SECONDS, waiting, running: mine.length - waiting });
+    const least = this.held(source).filter((h) => sure.has(h.runId) && !told(h)).length;
+    // Of a refused run, until the source has been told, slaim does not know the job.
+    const most = mine.length + had.filter((h) => h.job === null).length;
+    if (taken < least || taken > most) this.unsure.get(source.id)?.add(job);
+  }
+
+  private async compareAll(source: Source, unsure: Set<string>): Promise<void> {
+    for (const job of [...unsure]) {
+      // First, as a new doubt may come up meanwhile.
+      unsure.delete(job);
+      try {
+        await this.compare(source, job);
+      } catch (e) {
+        unsure.add(job);
+        throw new Error(`job ${job}: ${reasonOf(e)}`);
+      }
+    }
   }
 
   /**
    * Reads which runs of a job are slaim's, as the source sees it. Those that
    * slaim has and the source does not name are cancelled. Those that the
    * source names and slaim does not have never came here: the source is told,
-   * and gives the work out again.
+   * and gives the work out again. Nothing is claimed meanwhile.
    */
   private async compare(source: Source, job: string): Promise<void> {
     const had = new Set(this.held(source).map((h) => h.runId));
@@ -652,10 +668,11 @@ export class Sources {
     this.drop(source, this.held(source).filter((h) => h.job === job && !named.has(h.runId) && !(h.run && this.telling.has(h.run.id))));
     for (const id of named) {
       if (had.has(id)) continue;
+      // A source that was removed is told nothing more.
+      if (!this.ctx.store.getSource(source.id)) return;
       const { body } = await this.call(source, `runs/${encodeURIComponent(id)}/report`, { outcome: "lost" }, [409, 410]);
       void body.dump();
     }
-    this.unsure.get(source.id)?.delete(job);
   }
 
   /** These runs are not slaim's any more. */

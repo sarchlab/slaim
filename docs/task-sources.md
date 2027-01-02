@@ -360,7 +360,8 @@ before it asks for more work.
 
 `GET <base>/jobs/<job>/runs`, and for the pages after the first
 `GET <base>/jobs/<job>/runs?after=<id>`. The request has no body. Slaim asks only if
-`taken` is not what it has, or if it did not get a proper answer to a `claim`.
+`taken` is not what it has, if it did not get a proper answer to a `claim`, or once after
+it was started.
 
 | Field of the answer | Meaning |
 | --- | --- |
@@ -368,8 +369,8 @@ before it asks for more work.
 | `next` | Required. The id of the last run in `runs`, if there are more: Slaim asks for the next page with that as `after`. Null on the last page. |
 
 Name the runs of this job that are Slaim's: you gave them to this token, and they are
-neither reported nor lost nor cancelled. Sort them by `id`, and begin after the one that
-`after` gives.
+neither reported nor lost nor cancelled. Keep to one order, whichever it is, and begin after
+the run that `after` gives, also if that one is over by then.
 
 Once Slaim has all pages, it compares them with what it has:
 
@@ -516,10 +517,13 @@ WHERE task.state = 'open' OR lease.until < now()
 GROUP BY task.job;
 ```
 
-**claim**, in one transaction. First, the runs of this job whose leases have ended,
-whoever had them:
+**claim**, in one transaction. First, lock the job's leases: a `renew` that comes at the same
+time waits, and then does not count what is lost by now. Then the runs of this job whose
+leases have ended, whoever had them:
 
 ```sql
+SELECT FROM lease WHERE job = $1 ORDER BY holder FOR UPDATE;
+
 WITH lost AS (
   UPDATE run SET state = 'lost' FROM task, lease
   WHERE run.state = 'claimed' AND task.id = run.task AND task.job = $1
@@ -588,7 +592,9 @@ lost, and otherwise `open` or, if it was tried often enough, `failed`.
   that side well. Do not let it be filled from outside, e.g. by pull requests from
   forks, or by a form on a public page that takes a command.
 - **The token is a password.** Make it long and random, e.g. with
-  `openssl rand -hex 32`, and give each Slaim user one of their own. Slaim needs at
+  `openssl rand -hex 32`, and give each Slaim user one of their own, and each Slaim another
+  one: by the token you tell apart whose a run is, and a Slaim reports as lost what you name
+  and it does not have. Slaim needs at
   least 8 characters without spaces, quotes and backslashes. It sends the token only
   to addresses below your base address and never shows it again.
 - **The checksums guard the files.** Slaim takes no file that has another SHA-256 than
