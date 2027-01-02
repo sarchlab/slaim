@@ -169,7 +169,7 @@ export function Notifications() {
   return (
     <Section title="Notifications" hint="How Slaim reaches you when you are not on this website.">
       <QueryError error={settings.error} updatedAt={settings.dataUpdatedAt} />
-      {confirm.error && <Notice tone="bad" title="Your mail address is not confirmed" onClose={confirm.reset}>{confirm.error.message}</Notice>}
+      {confirm.error && <Notice tone="bad" title="The link was not taken" onClose={confirm.reset}>{confirm.error.message}</Notice>}
       {settings.data && (
         <div className="rule-list">
           <Webhook hook={settings.data.webhook} />

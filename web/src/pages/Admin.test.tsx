@@ -676,6 +676,7 @@ test("an admin sets up the mail server, whose password goes in and never comes o
 
   await userEvent.type(screen.getByLabelText("Send a test mail to"), "admin@example.com");
   await click("Send");
+  expect(await screen.findByText("The mail did not go out: 535 wrong key")).toBeTruthy();
   expect(await screen.findByText("535 wrong key")).toBeTruthy();
   expect(writes.at(-1)).toEqual({ path: `POST ${MAIL}/test`, body: { to: "admin@example.com" } });
 

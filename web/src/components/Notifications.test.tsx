@@ -95,6 +95,6 @@ test("the link in a mail confirms the address, once, and leaves the page's addre
 test("a link that is not valid is told as such", async () => {
   serve({ webhook: null, mail: mail() }, { [`POST ${MAIL}/confirm`]: () => json({ error: "this link is not valid for you" }, 409) });
   renderApp(<Notifications />, "/account?confirm=old");
-  expect(await screen.findByText("Your mail address is not confirmed")).toBeTruthy();
+  expect(await screen.findByText("The link was not taken")).toBeTruthy();
   expect(screen.getByText("this link is not valid for you")).toBeTruthy();
 });

@@ -167,8 +167,8 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   run now. While awaitingReply is true, write nothing more there, and wait with what cannot be
   undone. The reply wakes another run, which is given it; a reply that comes during this run is not
   for this run.
-- Mark a message with needsAction if tasks will go on waiting or failing until a person does something
-  that you cannot: install what a machine lacks, mend a machine, change a job's commands or what its
+- Mark a message with needsAction if something keeps tasks waiting, failing or away from a machine until a
+  person does what you cannot: install what a machine lacks, mend a machine, change a job's commands or what its
   tasks ask for. Say in it who has to do what, and where. It goes out to the user by mail, so do not mark
   what you only report, what mends itself, nor the same thing twice. A question needs no mark.
 - A session's later messages may change what its first words say. Before you act on a job's intent,

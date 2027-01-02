@@ -33,7 +33,7 @@ function ServerForm({ saved, changes, onClose }: { saved: Saved; changes: string
       <Stack gap="sm" align="flex-start">
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm" w="100%">
           <TextInput label="Server" placeholder="smtp.example.com" value={form.host} autoCapitalize="none" autoCorrect="off" onChange={(e) => set({ host: e.currentTarget.value })} />
-          <NumberInput label="Port" description="Encrypted in any case where there is a password: from the start on 465, else with STARTTLS." inputWrapperOrder={["label", "input", "description"]} value={form.port} min={1} max={65535} allowDecimal={false} hideControls onChange={(port) => set({ port })} />
+          <NumberInput label="Port" description="Encrypted from the start on 465, else with STARTTLS." inputWrapperOrder={["label", "input", "description"]} value={form.port} min={1} max={65535} allowDecimal={false} hideControls onChange={(port) => set({ port })} />
           <TextInput label="Username" placeholder="none" value={form.username} autoCapitalize="none" autoCorrect="off" autoComplete="off" onChange={(e) => set({ username: e.currentTarget.value })} />
           <PasswordInput label="Password" placeholder={keeps ? "leave empty to keep the current one" : "often a key made for SMTP"} value={form.password} autoComplete="new-password" onChange={(e) => set({ password: e.currentTarget.value })} />
           <TextInput label="Sender address" placeholder="slaim@example.com" value={form.from} type="email" autoCapitalize="none" autoCorrect="off" onChange={(e) => set({ from: e.currentTarget.value })} />
@@ -51,12 +51,12 @@ function ServerForm({ saved, changes, onClose }: { saved: Saved; changes: string
 function TestMail({ changes }: { changes: string[] }) {
   const [to, setTo] = useState("");
   const test = useAction({
-    run: () => api<{ ok: boolean; error?: string }>("POST", `${MAIL}/test`, { to: to.trim() }),
-    success: ({ ok }) => (ok ? `The server took the mail to ${to.trim()}: see whether it arrives` : "The mail did not go out: see why below"),
+    run: (to: string) => api<{ ok: boolean; error?: string }>("POST", `${MAIL}/test`, { to }),
+    success: ({ ok, error }, to) => (ok ? `The server took the mail to ${to}: see whether it arrives` : `The mail did not go out: ${error}`),
     invalidates: changes,
   });
   return (
-    <form onSubmit={(e) => (e.preventDefault(), test.mutate())}>
+    <form onSubmit={(e) => (e.preventDefault(), test.mutate(to.trim()))}>
       <Group gap="xs" align="flex-end">
         <TextInput label="Send a test mail to" placeholder="you@example.com" miw={240} value={to} type="email" autoCapitalize="none" autoCorrect="off" onChange={(e) => setTo(e.currentTarget.value)} />
         <Button type="submit" variant="default" disabled={!to.trim()} loading={test.isPending}>Send</Button>

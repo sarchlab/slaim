@@ -37,12 +37,13 @@ const view = async (c: TestCluster, user = "alice") => (await c.api(user, "GET",
 
 /** A service of a user's, which keeps what it was sent. `status` is what it answers. */
 async function startService() {
-  const service = { url: "", status: 200, calls: [] as { headers: Record<string, string>; text: string; body: any }[] };
+  const service = { url: "", status: 200, before: () => {}, calls: [] as { headers: Record<string, string>; text: string; body: any }[] };
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const text = Buffer.concat(chunks).toString();
     service.calls.push({ headers: req.headers as Record<string, string>, text, body: JSON.parse(text) });
+    service.before();
     res.writeHead(service.status, { location: "/elsewhere" }).end("thank you");
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
@@ -101,7 +102,7 @@ describe("a webhook", () => {
     startOn(store, one!, "m1");
     store.finishTask(one!.id, 0);
     store.finishTask(one!.id, 0);
-    await tell(c);
+    // That shows the job as cancelled, but it ended as it did.
     store.cancelJob(1);
     store.closeJob(1);
 
@@ -209,6 +210,20 @@ describe("a webhook", () => {
     await c.api("alice", "PUT", WEBHOOK, { url: other.url });
     await tell(c);
     expect(other.calls).toHaveLength(1);
+  });
+
+  it("that is replaced during a call leaves what was sent to the one that comes after it", async () => {
+    const { c, service } = await hooked();
+    const other = await startService();
+    for (const status of [200, 500]) {
+      await c.api("alice", "PUT", WEBHOOK, { url: service.url });
+      service.status = status;
+      service.before = () => void c.slaim.notifier.setWebhook("alice", other.url);
+      asAgent(c, 1, `answered ${status}`);
+      await tell(c);
+    }
+    expect(other.calls.map((x) => x.body.data.text)).toEqual(["answered 200", "answered 500"]);
+    expect((await view(c)).webhook).toMatchObject({ url: other.url, error: null, waiting: 0 });
   });
 
   it("is sent a test on demand, which tells why it does not work, and ends the pause", async () => {
@@ -371,6 +386,29 @@ describe("mail", () => {
     expect(store.toTell("mail")).toEqual([]);
   });
 
+  it("treats a question as one, also if it is marked as well, and is not sent sooner by confirming an address again", async () => {
+    const { c, server, store } = await confirmed();
+    const [first, second] = [session(c, "wish 1"), session(c, "wish 2")];
+    asAgent(c, first, "one?", { question: true, needsAction: true });
+    asAgent(c, second, "two?", { question: true, needsAction: true });
+    later(5 * MINUTE);
+    await tell(c);
+    expect(server.mails).toEqual([]);
+    store.endSession(first, "withdrawn", "x");
+    later(5 * MINUTE);
+    await tell(c);
+    expect(server.mails.map((m) => m.subject)).toEqual([`Slaim asks about session ${second}`]);
+    await c.api("alice", "PUT", MAIL, { address: ADDRESS });
+    await c.api("alice", "POST", `${MAIL}/confirm`, { code: codeIn(server.mails.pop()!.text) });
+    asAgent(c, 1, "three", { needsAction: true });
+    later(MINUTE);
+    await tell(c);
+    expect(server.mails).toHaveLength(1);
+    later(9 * MINUTE);
+    await tell(c);
+    expect(server.mails).toHaveLength(2);
+  });
+
   it("is cut where messages are long or many, and a name cannot break its subject", async () => {
     const { c, server } = await confirmed();
     asAgent(c, jobSession(c, { name: "a\r\nBcc: eve@example.com" }), "x".repeat(4000), { needsAction: true });
@@ -430,9 +468,24 @@ describe("mail", () => {
     expect((await view(c)).mail.error).toContain("550 no such mailbox");
     expect((await c.api("admin", "GET", "/api/admin/settings")).body.mailStatus.error).toBeNull();
     expect(store.toTell("mail")).toEqual([]);
-    // Nor is one confirmed that cannot be reached.
+    // Nor is one confirmed that cannot be reached. A link that was sent before stays good.
+    await c.api("alice", "PUT", MAIL, { address: "new@example.com" });
     server.refuse["RCPT TO:<x@"] = "550 no such mailbox";
     expect(await c.api("alice", "PUT", MAIL, { address: "x@example.com" })).toMatchObject({ status: 502, body: { error: expect.stringContaining("550 no such mailbox") } });
+    expect((await c.api("alice", "POST", `${MAIL}/confirm`, { code: codeIn(server.mails.pop()!.text) })).body.mail).toMatchObject({ address: "new@example.com", asked: null });
+  });
+
+  it("tells a user only that the server fails, and the admins why, without the password in any form", async () => {
+    const { c, server } = await withServer();
+    c.slaim.settings.update("mail", { username: "me", password: "smtp-key-0123456789" }, "admin");
+    const encoded = ["smtp-key-0123456789", "\0me\0smtp-key-0123456789"].map((x) => Buffer.from(x).toString("base64"));
+    server.refuse["EHLO"] = `554 not for ${encoded.join(" or ")}`;
+    server.refuse["HELO"] = server.refuse["EHLO"]!;
+    const { status, body } = await c.api("alice", "PUT", MAIL, { address: ADDRESS });
+    expect([status, body.error]).toEqual([502, "the mail could not be sent: the mail server does not work: an admin sees why on the Admin page"]);
+    expect((await view(c)).mail).toEqual({ address: null, asked: null, error: null });
+    const { error } = (await c.api("admin", "GET", "/api/admin/settings")).body.mailStatus;
+    expect(error).toContain("554 not for [API key] or [API key]");
   });
 
   it("stops once the user removes the address, or the admin the server; nothing is sent later about the time between", async () => {

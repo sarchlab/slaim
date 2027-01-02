@@ -186,16 +186,22 @@ export class Notifier {
     if (asked.length >= CONFIRM_MAILS) throw new TooManyMails(`you have asked for ${CONFIRM_MAILS} mails in an hour: try again later`);
     this.asked.set(key, [...asked, Date.now()]);
     const code = newSecret("mail");
+    try {
+      await this.send({
+        to: address,
+        subject: "Confirm your address for Slaim",
+        text: [
+          `${user} on ${publicUrl} wants to get Slaim's mail at this address. If that is you, open this link within a day, logged in as ${user}:`,
+          `${publicUrl}/account?confirm=${code}`,
+          "If it is not you, do nothing: no more mail comes.",
+        ].join("\n\n"),
+      });
+    } catch (e) {
+      // What else is wrong with the server is the admins' business.
+      throw e instanceof MailError && e.refused ? e : new Error("the mail server does not work: an admin sees why on the Admin page");
+    }
+    // Only now: a link that was sent before stays good if this one was not.
     store.askMailAddress(user, address, hashToken(code));
-    await this.send({
-      to: address,
-      subject: "Confirm your address for Slaim",
-      text: [
-        `${user} on ${publicUrl} wants to get Slaim's mail at this address. If that is you, open this link within a day, logged in as ${user}:`,
-        `${publicUrl}/account?confirm=${code}`,
-        "If it is not you, do nothing: no more mail comes.",
-      ].join("\n\n"),
-    });
   }
 
   confirmMailAddress(user: string, code: string): boolean {
@@ -237,10 +243,11 @@ export class Notifier {
       if (!hook || !notice) return;
       const error = await this.post(hook, this.nameOf(notice), this.eventOf(notice));
       if (this.stopping.signal.aborted) return;
+      // The user has set another one meanwhile, which is to be told all that waits.
+      if (store.getWebhook(user)?.secret !== hook.secret) continue;
       if (error !== null) {
         store.dropNotices("webhook", user, Date.now() - GIVE_UP_MS);
-        // Another one that was set meanwhile is not to wait for this one's failure.
-        if (store.getWebhook(user)?.secret === hook.secret) this.pauses.longer(`webhook/${user}`, PAUSES_MS);
+        this.pauses.longer(`webhook/${user}`, PAUSES_MS);
         return;
       }
       store.deleteNotice(notice.id);
@@ -253,7 +260,7 @@ export class Notifier {
     return `${messageId === null ? `job-${jobId}` : `message-${messageId}`}-${at}`;
   }
 
-  private eventOf({ messageId, jobId, at }: Notice): object {
+  private eventOf({ messageId, jobId, ended, at }: Notice): object {
     const { store } = this.ctx;
     const timestamp = new Date(at).toISOString();
     if (messageId !== null) {
@@ -261,8 +268,8 @@ export class Notifier {
       const session = store.getSession(sessionId)!;
       return { type: "message", timestamp, data: { id, sessionId, jobId: session.jobId, jobName: session.jobName, text, question, needsAction, at, url: this.page(session) } };
     }
-    const { id, name, sessionId, state, taskCounts } = store.getJobSummary(jobId!)!;
-    return { type: "job.ended", timestamp, data: { id, name, sessionId, state, taskCounts, url: this.page({ id: sessionId, jobId: id }) } };
+    const { id, name, sessionId } = store.getJob(jobId!)!;
+    return { type: "job.ended", timestamp, data: { id, name, sessionId, ...JSON.parse(ended!), url: this.page({ id: sessionId, jobId: id }) } };
   }
 
   /**
@@ -302,8 +309,8 @@ export class Notifier {
       const message = store.getMessage(notice.messageId!)!;
       const session = store.getSession(message.sessionId)!;
       // Somebody has seen it, or nobody can answer any more.
-      if (store.wroteSince(message) || (!message.needsAction && !session.awaitingReply)) store.deleteNotice(notice.id);
-      else if (notice.at <= Date.now() - (message.needsAction ? GATHER_MS : QUESTION_MS)) due.push({ notice, message, session });
+      if (store.wroteSince(message) || (message.question && !session.awaitingReply)) store.deleteNotice(notice.id);
+      else if (notice.at <= Date.now() - (message.question ? QUESTION_MS : GATHER_MS)) due.push({ notice, message, session });
     }
     if (due.length === 0) return;
     let refusal: string | null = null;
@@ -316,6 +323,8 @@ export class Notifier {
         this.pauses.longer("mail", PAUSES_MS);
         return;
       }
+      // The user has confirmed another one meanwhile, to which it can go.
+      if (store.getMailAddress(user)?.address !== to.address) return;
       // That is for its user to mend, so nobody else waits for it.
       refusal = e.message;
     }
@@ -361,7 +370,9 @@ export class Notifier {
     } catch (e) {
       const { code, command, responseCode = 0 } = e as { code?: string; command?: string; responseCode?: number };
       const refused = code === "EENVELOPE" && command === "RCPT TO" && responseCode >= 500;
-      const error = redactor([password])(reasonOf(e)).slice(0, 500);
+      // A server may repeat what it was sent, which is encoded.
+      const sent = [password, password && Buffer.from(password).toString("base64"), password && Buffer.from(`\0${username}\0${password}`).toString("base64")];
+      const error = redactor(sent)(reasonOf(e)).slice(0, 500);
       if (!refused) this.mailStatus = { ...this.mailStatus, error };
       throw new MailError(error, refused);
     } finally {

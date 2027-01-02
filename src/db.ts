@@ -427,7 +427,7 @@ CREATE TABLE IF NOT EXISTS webhooks (    -- where users want to be told what hap
 CREATE TABLE IF NOT EXISTS mail_addresses (
   user TEXT PRIMARY KEY COLLATE NOCASE REFERENCES users(login) ON DELETE CASCADE,
   address TEXT,                    -- to which the user's mail goes; null: none is confirmed
-  sentAt INTEGER,                  -- when the last one went there
+  sentAt INTEGER,                  -- when the last one went out
   error TEXT,                      -- why the last one did not; null: it did
   asked TEXT,                      -- an address that the user has yet to confirm
   askedCode TEXT,                  -- SHA-256 of the code that was sent there
@@ -439,6 +439,7 @@ CREATE TABLE IF NOT EXISTS notices (     -- what users are still to be told: a m
   channel TEXT NOT NULL,           -- 'webhook' | 'mail'
   messageId INTEGER REFERENCES messages(id),
   jobId INTEGER REFERENCES jobs(id),
+  ended TEXT,                      -- of a job's end: its state and taskCounts then, as JSON; it can still be cancelled afterwards
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS notices_user ON notices(channel, user, id);
@@ -897,6 +898,8 @@ export interface Notice {
   user: string;
   messageId: number | null;
   jobId: number | null;
+  /** Of a job's end: how it ended, as JSON. */
+  ended: string | null;
   at: number;
 }
 export type Channel = "webhook" | "mail";
@@ -3439,7 +3442,7 @@ export class Store {
   confirmMailAddress(user: string, codeHash: string, since: number): boolean {
     return (
       this.run(
-        `UPDATE mail_addresses SET address = asked, error = NULL, sentAt = NULL, asked = NULL, askedCode = NULL, askedAt = NULL
+        `UPDATE mail_addresses SET address = asked, error = NULL, asked = NULL, askedCode = NULL, askedAt = NULL
          WHERE user = ? AND askedCode = ? AND askedAt > ?`,
         user, codeHash, since,
       ).changes > 0
@@ -3465,7 +3468,7 @@ export class Store {
 
   /** What a user is still to be told, oldest first. */
   notices(channel: Channel, user: string, limit = -1): Notice[] {
-    return this.all<Notice>("SELECT id, user, messageId, jobId, at FROM notices WHERE channel = ? AND user = ? ORDER BY id LIMIT ?", channel, user, limit);
+    return this.all<Notice>("SELECT id, user, messageId, jobId, ended, at FROM notices WHERE channel = ? AND user = ? ORDER BY id LIMIT ?", channel, user, limit);
   }
 
   countNotices(channel: Channel, user: string): number {
@@ -3492,11 +3495,10 @@ export class Store {
       const goesOn = () => this.get(`SELECT 1 FROM jobs WHERE id = ? AND ${UNFINISHED}`, jobId) !== undefined;
       const before = goesOn();
       const result = change();
-      if (before && !goesOn()) {
-        this.run(
-          "INSERT INTO notices (user, channel, jobId, at) SELECT w.user, 'webhook', j.id, ? FROM jobs j JOIN webhooks w ON w.user = j.user COLLATE NOCASE WHERE j.id = ?",
-          Date.now(), jobId,
-        );
+      const user = before && !goesOn() && this.getWebhook(this.getJob(jobId)!.user)?.user;
+      if (user) {
+        const { state, taskCounts } = this.getJobSummary(jobId)!;
+        this.run("INSERT INTO notices (user, channel, jobId, ended, at) VALUES (?, 'webhook', ?, ?, ?)", user, jobId, JSON.stringify({ state, taskCounts }), Date.now());
       }
       return result;
     });
