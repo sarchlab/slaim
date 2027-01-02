@@ -218,10 +218,13 @@ past=$(printf '%s\\n' ${sq(watch.map((dir) => `${workDir}/${dir}`).join("\n"))} 
   }
 ' | while IFS= read -r names; do
   spare=$(((deadline - $(date +%s)) / 2))
+  # Not through a pipe: what a site's own sacct has started may outlive it, and would keep that open, for the poll to wait on.
+  # The file has lost its name by then, so that none is left behind.
+  file=$(mktemp) && exec 4> "$file" 5< "$file" && rm "$file" || break
   # It does not go by SLURM_CLUSTERS itself.
-  [ "$spare" -gt 0 ] && said=$(timeout -s KILL "$spare" sacct --user="$me" --allocations --name="$names" --starttime=now-7days \\
-    \${SLURM_CLUSTERS:+"--clusters=$SLURM_CLUSTERS"} --parsable2 --noheader --format=JobName,State,Elapsed,Start < /dev/null) || break
-  printf '%s\\n' "$said"
+  [ "$spare" -gt 0 ] && timeout -s KILL "$spare" sacct --user="$me" --allocations --name="$names" --starttime=now-7days \\
+    \${SLURM_CLUSTERS:+"--clusters=$SLURM_CLUSTERS"} --parsable2 --noheader --format=JobName,State,Elapsed,Start < /dev/null >&4 4>&- 5<&- || break
+  cat <&5
 done 2> /dev/null | awk -F'|' -v OFS='|' '{ sub(/ by .*/, "", $2) } $2 ~ /^(${OVER.join("|")})$/') || past=
 jobs="$jobs
 $past"`.trim();

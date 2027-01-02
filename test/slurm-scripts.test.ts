@@ -676,6 +676,16 @@ describe("asking Slurm about tasks", () => {
       }));
     });
 
+    it("does not wait for what an accounting that hangs has started, which not every `timeout` ends too", async () => {
+      const c = await forgotten(1, [], 8000);
+      c.says(`echo '${line("OUT_OF_MEMORY")}'; sleep 20; true`);
+      // As some versions do: it ends the command alone.
+      c.command("timeout", `shift 2; seconds=$1; shift; "$@" & command=$!; { sleep "$seconds"; kill -KILL $command; } > /dev/null 2>&1 & wait $command`);
+      const before = performance.now();
+      expect(await c.status()).toMatchObject({ state: "exited", exitCode: 1 });
+      expect(performance.now() - before).toBeLessThan(6000);
+    });
+
     it("does not take one for live, or for over, of which the accounting has not heard that it ended", async () => {
       for (const state of ["RUNNING", "PENDING"]) {
         const c = await forgotten(null, [line(state)]);
