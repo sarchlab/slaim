@@ -802,7 +802,7 @@ export function createApi(ctx: ApiContext): Hono<Env> {
     store.updateSource({ ...ownSource(c), ...changes });
     return c.json(sourceView(ownSource(c)));
   });
-  /** Asks the source for nothing, to see whether it answers, and tries again at once what had failed. */
+  /** Asks the source for its jobs, to see whether it answers, and tries again at once what had failed. */
   app.post("/api/sources/:id/check", async (c) => {
     await sources.checkNow(ownSource(c));
     return c.json(sourceView(ownSource(c)));
