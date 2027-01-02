@@ -39,8 +39,8 @@ const ATTEMPTS = 200_000;
 /** A question may use so much memory. */
 const MEMORY_BYTES = 1024 ** 3;
 
-/** The attempts of tasks that are over, by the event that ended them. */
-const ENDED = "e.ranMs IS NOT NULL AND e.state <> 'running'";
+/** The attempts of tasks that are over, by the event that ended them, also if they did not get as far as to run. */
+const ENDED = "(e.ranMs IS NOT NULL OR e.reason IN ('start_failed', 'machine_lost', 'process_gone')) AND e.state <> 'running'";
 /** What Slurm was asked for stands with the event that handed the attempt over, not with the one that ended it. */
 const asked = (ended: string) => `(SELECT max(askedMinutes) FROM main.task_events WHERE taskId = ${ended}.taskId AND attempt = ${ended}.attempt)`;
 
@@ -80,7 +80,7 @@ function open({ path, jobId }: Request): DatabaseSync {
 
   // The columns that the views themselves read are all that may be read of the database, by whatever way.
   const allowed = new Set<string>();
-  const hidden = new Set(["sqlite_master", ...db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string)]);
+  const hidden = new Set(["sqlite_master", "sqlite_schema", ...db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string)]);
   db.setAuthorizer((action, table, column, database) => {
     if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`), hidden.delete(table!);
     return constants.SQLITE_OK;
@@ -106,7 +106,7 @@ function open({ path, jobId }: Request): DatabaseSync {
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).toWellFormed()}…` : s);
 /** Of an error the end tells as much as the beginning. */
 const middleCut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n / 2).toWellFormed()} … ${s.slice(-n / 2).toWellFormed()}` : s);
-/** A long text in a row is cut, so that one row can always be shown. Bytes would become a text many times as long. */
+/** Long texts in a row are cut, so that one row can always be shown. Bytes would become a text many times as long. */
 const shortened = (row: Row, n: number): Row =>
   Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? cut(v, n) : v instanceof Uint8Array ? `(${v.length} bytes)` : v]));
 
@@ -118,9 +118,9 @@ function ask(db: DatabaseSync, sql: string, { shown, columns }: Request): Answer
     total++;
     if (!shown) rows.push(shortened(columns ? Object.fromEntries(columns.filter((c) => c in row).map((c) => [c, row[c]!])) : row, 200));
     else if (rows.length < shown.rows && room > 0) {
-      const short = shortened(row, shown.characters / 4);
-      rows.push(short);
+      const short = shortened(row, shown.characters / Math.max(4, Object.keys(row).length));
       room -= JSON.stringify(short).length;
+      if (room > 0 || rows.length === 0) rows.push(short);
     }
   }
   return { rows, total };

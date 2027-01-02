@@ -18,7 +18,7 @@ export const VIEWS = `
   needsMemoryMb (null also if nothing told it), basis.
 - runs: attempts that are over, also of other jobs, the latest 200,000. job, idx, attempt, command, env,
   cores, gpus, machine, outcome (succeeded, failed, cancelled, or why it was stopped), peakMemoryMb (the
-  most it was seen to use), bookedMemoryMb, minutes, askedMinutes (the time that Slurm was asked for),
+  most it was seen to use), bookedMemoryMb, minutes (null if it did not begin), askedMinutes (the time that Slurm was asked for),
   exitCode, error (the last line that a failed task wrote), failureKey (the same for failures whose exit
   code and error are alike), endedAt (UTC).
 - jobs: id, name, user, held (by its owner), submittedAt (UTC).
@@ -51,11 +51,13 @@ const label = (value: unknown): string => String(value ?? "").slice(0, 100).toWe
 
 /**
  * The records of tasks as models may ask about them, in SQL. What is wrong
- * with a question is thrown as an error, whose message is for the model.
+ * with a question is thrown as an error, whose message is for the model. Each
+ * run has its own `Records`, which work on one question at a time, as each
+ * may use much memory: so there are two at most, the agent's and a briefing's.
  */
 export class Records {
-  /** When the last question is done: whoever asks, one is worked on at a time, as each may use much memory. */
-  private static last: Promise<unknown> = Promise.resolve();
+  /** Settles when the last question is done. */
+  private last: Promise<unknown> = Promise.resolve();
   private path: string;
 
   /** @param path of the database, which a `Store` has opened before. */
@@ -73,9 +75,10 @@ export class Records {
   async matching(asked: { jobId: number; where: string }[], signal: AbortSignal): Promise<number[][]> {
     if (asked.length === 0) return [];
     // On lines of its own, as it may end in a comment.
-    const sql = asked.map(({ jobId, where }) => `SELECT idx FROM pool WHERE job = ${Number(jobId)} AND (\n${where}\n) ORDER BY idx`);
+    const sql = asked.map(({ jobId, where }) => `SELECT job, idx FROM pool WHERE job = ${Number(jobId)} AND (\n${where}\n) ORDER BY idx`);
     const { results } = await this.ask({ sql }, SECONDS, signal);
-    return results.map(({ rows }) => rows.map((r) => r.idx).filter((idx): idx is number => Number.isInteger(idx)));
+    // One with a bracket in the wrong place may have met other jobs' tasks.
+    return results.map(({ rows }, i) => rows.filter((r) => r.job === asked[i]!.jobId).map((r) => r.idx as number));
   }
 
   /**
@@ -113,8 +116,8 @@ export class Records {
   }
 
   private ask(request: Omit<Request, "path">, seconds: number, signal: AbortSignal): Promise<Answer> {
-    const answer = Records.last.then(() => this.askNow(request, seconds, signal));
-    Records.last = answer.catch(() => {});
+    const answer = this.last.then(() => this.askNow(request, seconds, signal));
+    this.last = answer.catch(() => {});
     return answer;
   }
 

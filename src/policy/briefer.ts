@@ -101,21 +101,25 @@ End with the tool write_briefing. It takes:
 /** A briefing may take so many steps: the records are asked in small portions. */
 const MAX_STEPS = 40;
 
+/** So many messages of a session are shown, the latest, besides its first. */
+const SHOWN_MESSAGES = 200;
+
 /** What users said that may tell about the job's tasks: in its session, in its owner's others that count now, and in the global note. */
 function said(store: Store, job: JobSummary): string[] {
   const section = (title: string, text: unknown) => ["", `## ${title}`, "", "\"you\" is the policy agent.", "", JSON.stringify(text, null, 1)];
+  const spoken = (sessionId: number, messages: number) => conversation(store, sessionId, messages, [], undefined, SHOWN_MESSAGES);
   const others = [...store.openSessions(), ...store.lastingSessions()].filter((s) => userKey(s.user) === userKey(job.user));
   const note = store.getGlobalNote();
   return [
-    ...(job.messages ? section("What was said in the job's session", conversation(store, job.sessionId, job.messages)) : []),
-    ...(others.length ? section("Other sessions of the job's owner, which are about more than this job or about something else", others.map((s) => conversation(store, s.id, s.messages))) : []),
+    ...(job.messages ? section("What was said in the job's session", spoken(job.sessionId, job.messages)) : []),
+    ...(others.length ? section("Other sessions of the job's owner, which are about more than this job or about something else", others.map((s) => spoken(s.id, s.messages))) : []),
     ...(note ? ["", "## The global note, in which admins say what holds for all", "", note] : []),
   ];
 }
 
 const last = ({ at, estimate, notes }: Briefing): string[] => [
   "", "## The last briefing", "",
-  `It is of ${new Date(at).toISOString()}, and does not know what has happened since. Use what still holds, and mend what does not. What it has from a user and is not said above holds no longer.`,
+  `It is of ${new Date(at).toISOString()}, and does not know what has happened since. Use what still holds, and mend what does not. What it has from a user and is not said above holds no longer, unless messages are left out there.`,
   "", "```sql", estimate, "```", "", ...notes.map((n) => `- ${n.kind}: ${n.text}`),
 ];
 

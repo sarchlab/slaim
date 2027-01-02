@@ -106,7 +106,8 @@ ${VIEWS}
   The briefing has an estimate for each single task, made from what such tasks used before: leave
   memoryMb out, and each is booked that, large ones more than small ones of the same kind. Give
   memoryMb only where you know better, e.g. as many of a kind were stopped all the same. A task without
-  a briefing, or of which it does not know what it needs (a kind without needMb), is booked what it
+  a briefing, or of which it does not know what it needs (a kind without needMb, or so many of one as
+  withoutNeedMb says: needsMemoryMb IS NULL in pool), is booked what it
   declares if you leave memoryMb out, which is only its owner's guess and often far off: for those look
   up what similar tasks used, give memoryMb, and leave some room above. With nothing to go by, book about
   4000 MB, or what is declared if that is less (declaredMemoryMb in query_job), and enqueue only a few of

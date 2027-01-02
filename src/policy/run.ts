@@ -72,6 +72,8 @@ export async function runModel(
         // Nobody sees an answer past a step that could not be recorded: no more steps then.
         stopWhen: [isStepCount(maxSteps), () => unrecorded !== undefined, done],
         abortSignal: signal,
+        // Some tools wait for the records, but what the calls of a step change must be in their order.
+        toolCallConcurrency: 1,
         // A failed call fails the attempt, so that every one is on record; the engine tries again.
         maxRetries: 0,
         onStepEnd: ({ reasoningText, text, content, usage }) => {

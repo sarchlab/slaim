@@ -204,13 +204,14 @@ const waitedInSlurm = ({ expectedWaitMs, waitedMs }: Pick<TaskEvent, "expectedWa
 const SHOWN_KINDS = 40;
 
 /** A kind of waiting tasks as the agent is told it. */
-const kindState = ({ kind, tasks, cameBack, memoryMb }: WaitingKind) => ({
+const kindState = ({ kind, tasks, cameBack, memoryMb, withoutEstimate }: WaitingKind) => ({
   ...(kind === null ? {} : { kind }),
   tasks,
   /** How many of them were sent back, and why they were the last time. */
   ...(Object.keys(cameBack).length ? { cameBack } : {}),
   /** What they need, as the briefing estimates it; nothing if it does not know. */
   ...(memoryMb ? { needMb: memoryMb.lowest === memoryMb.highest ? memoryMb.lowest : memoryMb } : {}),
+  ...(memoryMb && withoutEstimate ? { withoutNeedMb: withoutEstimate } : {}),
 });
 
 /** A job's tasks in the global queue as they are now, and what the briefing says of them; nothing if none waits there. */
@@ -1070,12 +1071,9 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         change("cancel_wakeup", reason, () => (store.cancelWakeup(wakeupId) ? { wakeupId } : `no pending wake-up ${wakeupId}`)),
     }),
   };
-  // The calls of one step are made at once. Some wait for the records, but what they change must be in the order of the calls.
-  let last: Promise<unknown> = Promise.resolve();
   for (const t of Object.values(tools) as { execute?: (...args: unknown[]) => unknown }[]) {
     const execute = t.execute!;
-    const inTurn = async (before: Promise<unknown>, args: unknown[]) => {
-      await before.catch(() => {});
+    t.execute = async (...args) => {
       signal.throwIfAborted();
       try {
         return redact(await execute(...args));
@@ -1083,7 +1081,6 @@ export function agentTools(store: Store, runId: number, redact: Redact, signal: 
         throw new Error(redact((e as Error).message));
       }
     };
-    t.execute = (...args) => (last = inTurn(last, args));
   }
   return tools;
 }

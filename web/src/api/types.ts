@@ -676,6 +676,8 @@ export interface WaitingKind {
   cameBack: Record<string, number>;
   /** What they are estimated to need, in MB, as far as that is known; null if it is of none. */
   memoryMb: { lowest: number; median: number; highest: number } | null;
+  /** Of how many it is not known. */
+  withoutEstimate: number;
 }
 
 /** `GET /api/jobs/:id/briefing`. */

@@ -213,8 +213,8 @@ and every change is logged with its reason.
 
 The records that the agent and the model for briefings can ask are three views: the jobs, the waiting
 tasks, and the attempts that are over. They can read nothing of the database that these do not
-show, and change nothing. Questions are worked on one at a time, each in a process of its own,
-and stopped after 20 seconds.
+show, and change nothing. Each question is worked on in a process of its own, and stopped after
+20 seconds. A run asks one at a time.
 
 Each entry of a put in a queue is its own transaction, with its own outcome; a take back
 or a move is one transaction. Free disk is checked when a task is about to start, not when

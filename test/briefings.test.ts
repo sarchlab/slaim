@@ -86,11 +86,32 @@ describe("the records", () => {
     c.slaim.store.createJob(sized(1));
     const stop = new AbortController();
     const order: string[] = [];
-    const ask = (name: string, sql: string, signal = never) =>
-      new Records(c.slaim.store.path).query(sql, { signal }).then(() => order.push(name), (e) => order.push(`${name}: ${e === "enough" ? e : "wrong"}`));
-    setTimeout(() => stop.abort("enough"), 300);
-    await Promise.all([ask("endless", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n", stop.signal), ask("bad", "no SQL"), ask("good", "SELECT 1")]);
-    expect(order).toEqual(["endless: enough", "bad: wrong", "good"]);
+    const [briefing, agent] = [new Records(c.slaim.store.path), new Records(c.slaim.store.path)];
+    const ask = (name: string, sql: string, signal = never, records = briefing) =>
+      records.query(sql, { signal }).then(() => order.push(name), (e) => order.push(`${name}: ${e === "enough" ? e : "wrong"}`));
+    // What another run asks does not wait for it.
+    const other = ask("of another run", "SELECT 1", never, agent).then(() => stop.abort("enough"));
+    await Promise.all([other, ask("endless", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n", stop.signal), ask("bad", "no SQL"), ask("good", "SELECT 1")]);
+    expect(order).toEqual(["of another run", "endless: enough", "bad: wrong", "good"]);
+  });
+
+  it("show also what did not get as far as to run", async () => {
+    const c = testCluster();
+    const { store } = c.slaim;
+    store.createJob(sized(1));
+    const [task] = tasksOf(c, 1);
+    startOn(store, task!, "m1");
+    store.loseTask({ id: task!.id, attempt: 0 }, "start_failed", { kill: false });
+    store.enqueue({ machine: "m1", jobId: 1, count: 1, fit: anySize });
+    expect((await new Records(store.path).query("SELECT idx, attempt, outcome, minutes FROM runs", { signal: never })).rows).toEqual([{ idx: 0, attempt: 0, outcome: "start_failed", minutes: null }]);
+  });
+
+  it("find no tasks of another job, also by a condition that is no single one", async () => {
+    const c = testCluster();
+    c.slaim.store.createJob(sized(1, 2));
+    c.slaim.store.createJob(sized(1, 2, 3, 4));
+    const records = new Records(c.slaim.store.path);
+    expect(await records.matching([{ jobId: 1, where: "idx = 1) OR (idx = 3" }, { jobId: 2, where: "idx = 3" }], never)).toEqual([[1], [3]]);
   });
 
   it("show how long Slurm was asked for, also once the task is back", async () => {
@@ -122,6 +143,7 @@ describe("the records", () => {
       "SELECT * FROM main.params",
       "SELECT count(*) FROM main.params",
       "SELECT count(*) FROM sqlite_master",
+      "SELECT count(*) FROM sqlite_schema",
       "SELECT hash FROM tokens",
       "SELECT text FROM messages",
       "SELECT (SELECT group_concat(value) FROM params) AS x FROM pool",
@@ -150,6 +172,8 @@ describe("the records", () => {
     const long = await records.query("SELECT command FROM pool ORDER BY idx LIMIT 2", { signal: never });
     expect((long.rows[0]!.command as string).length).toBeLessThan(5000);
     expect(long.rows[1]).toEqual({ command: "./x yyyyyyyyyy" });
+    const broad = await records.query(`SELECT ${Array.from({ length: 300 }, (_, i) => `command AS c${i}`).join(", ")} FROM pool ORDER BY idx`, { signal: never });
+    expect([broad.rows.length, broad.total, JSON.stringify(broad.rows).length < 20_000]).toEqual([1, 200, true]);
     expect((await records.query("SELECT zeroblob(50000000) AS x", { signal: never })).rows).toEqual([{ x: "(50000000 bytes)" }]);
     // Of an estimate only its columns go back to the head, and of those the beginning.
     const wide = await records.estimate(1, "SELECT pool.*, command AS kind, 1 AS memoryMb, 'nothing' AS basis FROM pool", never);
@@ -224,8 +248,8 @@ describe("a briefing", () => {
     expect(at).toBeLessThan(run!.startedAt);
     expect(store.getBriefing(1)).toEqual({ runId: run!.id, at, estimate: ESTIMATE, notes: [{ kind: "size 3", text: "Was stopped for memory on m1." }] });
     const waiting = [
-      { kind: "size 2", tasks: 1, cameBack: {}, memoryMb: { lowest: 201, median: 201, highest: 201 } },
-      { kind: "size 3", tasks: 1, cameBack: { memory_limit: 1 }, memoryMb: { lowest: 302, median: 302, highest: 302 } },
+      { kind: "size 2", tasks: 1, cameBack: {}, memoryMb: { lowest: 201, median: 201, highest: 201 }, withoutEstimate: 0 },
+      { kind: "size 3", tasks: 1, cameBack: { memory_limit: 1 }, memoryMb: { lowest: 302, median: 302, highest: 302 }, withoutEstimate: 0 },
     ];
     expect(store.waitingByKind(1)).toEqual(waiting);
     expect(await briefed(c)).toEqual([{ type: "tasks_briefed", jobId: 1, tasks: 2 }]);
@@ -264,17 +288,21 @@ describe("a briefing", () => {
   });
 
   it("is used in the order of the agent's calls, also when it asks for several things at once", async () => {
-    const c = testCluster();
+    const enqueue = (jobId: number, where: string): [string, object] => ["enqueue", { entries: [{ machine: "m1", jobId, count: 9, where }], reason: "a test" }];
+    const model = scripted(call(enqueue(1, "idx = 0"), enqueue(2, "true"), ["reorder", { jobId: 2, to: "front", reason: "a test" }], enqueue(1, "no such"), ["query", { sql: "SELECT idx FROM pool" }]), say("Done."));
+    const c = testCluster({ model });
     await c.addMachine("m1");
-    c.slaim.store.updateMachine("m1", { draining: true });
-    c.slaim.store.createJob(sized(1, 2));
-    c.slaim.store.createJob(sized(3));
-    const use = tools(c);
-    const enqueue = (jobId: number, where: string) => use("enqueue", { entries: [{ machine: "m1", jobId, count: 9, where }], reason: "a test" });
-    const results = await Promise.all([enqueue(1, "idx = 0"), enqueue(2, "true"), use("reorder", { jobId: 2, to: "front", reason: "a test" }), enqueue(1, "no such"), use("query", { sql: "SELECT idx FROM pool" })]);
-    expect(results.map((r) => r.ok)).toEqual([true, true, true, false, undefined]);
-    expect(results[4].rows).toEqual([{ idx: 1 }]);
-    expect(c.slaim.store.queueOrder("m1", 10).runs.map((r) => r.jobId)).toEqual([2, 1]);
+    const { store } = c.slaim;
+    store.updateMachine("m1", { draining: true });
+    store.createJob(sized(1, 2));
+    store.createJob(sized(3));
+    c.slaim.policy.emit({ type: "job_waiting_long", jobId: 1 });
+    await c.slaim.policy.idle();
+    const calls = store.getAgentRun(1)!.steps[0]!.toolCalls as { tool: string; result?: any }[];
+    expect(calls.map((t) => t.tool)).toEqual(["enqueue", "enqueue", "reorder", "enqueue", "query"]);
+    expect(JSON.stringify(calls[3])).toContain("nothing was put in a queue, as a condition (where) cannot be used");
+    expect(JSON.stringify(calls[4])).toMatch(/"idx":1\}\]/);
+    expect(store.queueOrder("m1", 10).runs.map((r) => r.jobId)).toEqual([2, 1]);
   });
 
   it("does not put a task where its estimate does not fit, and says how many", async () => {
@@ -296,7 +324,11 @@ describe("a briefing", () => {
     store.createJob(sized(1, 20, 30, 40));
     await brief(c);
     expect(store.waitingByKind(1).map((k) => [k.kind, k.memoryMb])).toEqual([["large", { lowest: 3000, median: 3000, highest: 4000 }], ["new", null]]);
-    expect((JSON.parse(JSON.stringify(snapshot(store, (x) => x).activeJobs)) as any[])[0].waiting.kinds[1]).toEqual({ kind: "new", tasks: 1 });
+    // Of the large ones one is not known either.
+    expect((JSON.parse(JSON.stringify(snapshot(store, (x) => x).activeJobs)) as any[])[0].waiting.kinds).toEqual([
+      { kind: "large", tasks: 3, needMb: { lowest: 3000, median: 3000, highest: 4000 }, withoutNeedMb: 1 },
+      { kind: "new", tasks: 1 },
+    ]);
     await tools(c)("enqueue", { entries: [{ machine: "m1", jobId: 1, count: 10 }], reason: "a test" });
     expect(tasksOf(c, 1).map((t) => t.bookedMemoryMb)).toEqual([1000, 1000, 3000, 4000]);
   });
@@ -355,7 +387,7 @@ describe("a briefing", () => {
   });
 
   it("goes by what users said: its owner in sessions that count now, and the admins; and is renewed when that changes", async () => {
-    const { c, small } = withBriefer(write(), write(), write());
+    const { c, small } = withBriefer(write(), write(), write(), write());
     await addModel(c);
     const { store } = c.slaim;
     c.slaim.settings.get = ((get) => (section: any) => (section === "agent" ? { ...(get(section) as object), wakeMinutes: 0 } : get(section)))(c.slaim.settings.get.bind(c.slaim.settings)) as typeof c.slaim.settings.get;
@@ -378,10 +410,32 @@ describe("a briefing", () => {
     await brief(c);
     expect(small.doGenerateCalls).toHaveLength(2);
     store.endSession(lasting, "withdrawn", "by its user");
+    const open = starts("alice", "version 6 needs more");
     await brief(c);
     expect(prompt(2)).not.toContain("a third less");
+    expect(prompt(2)).toContain("version 6 needs more");
+    store.resolveSession(open, "declined", "It is not known yet.", 1);
     await brief(c);
-    expect(small.doGenerateCalls).toHaveLength(3);
+    expect(prompt(3)).not.toContain("version 6 needs more");
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(4);
+  });
+
+  it("is renewed once a task came back from a machine, also if it is placed again by then", async () => {
+    const { c, small } = withBriefer(write(), write());
+    await addModel(c);
+    const { store } = c.slaim;
+    c.slaim.settings.get = ((get) => (section: any) => (section === "agent" ? { ...(get(section) as object), wakeMinutes: 0 } : get(section)))(c.slaim.settings.get.bind(c.slaim.settings)) as typeof c.slaim.settings.get;
+    store.createJob(sized(1, 2));
+    await brief(c);
+    const place = () => store.enqueue({ machine: "m1", jobId: 1, count: 1, indices: [0], fit: anySize });
+    place();
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(1);
+    store.returnTooLarge([tasksOf(c, 1)[0]!.id]);
+    place();
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(2);
   });
 
   it("holds for tasks that came back meanwhile without having run, and not for those that did run", async () => {

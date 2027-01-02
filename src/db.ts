@@ -249,6 +249,7 @@ CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one 
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
 -- Those that call for another look at the task (Store.waitingByKind), and how often a job's were stopped for memory (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE ${SENT_BACK};
+CREATE INDEX IF NOT EXISTS task_events_sent_back_job ON task_events(jobId, at) WHERE ${SENT_BACK};
 CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
 -- How often a job's tasks ran out of time, and where (Store.countOutOfTime, Store.taskDurationsByMachine).
 CREATE INDEX IF NOT EXISTS task_events_time_limit ON task_events(jobId, machine) WHERE reason = 'time_limit';
@@ -834,6 +835,8 @@ export interface WaitingKind {
   cameBack: Record<string, number>;
   /** What they are estimated to need, in MB, as far as that is known; null if it is of none. */
   memoryMb: { lowest: number; median: number; highest: number } | null;
+  /** Of how many it is not known. */
+  withoutEstimate: number;
 }
 
 /** What tasks were seen to use at most, in MB. */
@@ -3628,9 +3631,11 @@ export class Store {
          AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'queued')
          AND (b.at IS NULL
            OR EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND finishedAt >= b.at)
+           -- Also of a task that was placed again since.
+           OR EXISTS (SELECT 1 FROM task_events WHERE jobId = j.id AND at >= b.at AND ${SENT_BACK})
            OR EXISTS (SELECT 1 FROM sessions s WHERE (s.id = j.sessionId OR (s.user = j.user COLLATE NOCASE AND s.status IN ('open', 'lasting')))
              AND EXISTS (SELECT 1 FROM messages WHERE sessionId = s.id AND author IS NOT NULL AND at >= b.at))
-           OR EXISTS (SELECT 1 FROM sessions WHERE user = j.user COLLATE NOCASE AND endedAt >= b.at)
+           OR EXISTS (SELECT 1 FROM sessions WHERE user = j.user COLLATE NOCASE AND (endedAt >= b.at OR (status IN ('done', 'declined') AND resolvedAt >= b.at)))
            OR EXISTS (SELECT 1 FROM tasks t WHERE jobId = j.id AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)))
        ORDER BY j.id`,
       since,
@@ -3687,10 +3692,10 @@ export class Store {
       const cameBack: Record<string, number> = {};
       for (const { why, tasks } of of) if (why !== null) cameBack[why] = (cameBack[why] ?? 0) + tasks;
       const known = of.flatMap((r) => (r.memoryMb === null ? [] : [{ mb: r.memoryMb, tasks: r.tasks }]));
-      const half = known.reduce((n, r) => n + r.tasks, 0) / 2;
+      const estimated = known.reduce((n, r) => n + r.tasks, 0);
       let place = 0;
-      const memoryMb = known.length ? { lowest: known[0]!.mb, median: known.find((r) => (place += r.tasks) >= half)!.mb, highest: known.at(-1)!.mb } : null;
-      return { kind, tasks, cameBack, memoryMb };
+      const memoryMb = known.length ? { lowest: known[0]!.mb, median: known.find((r) => (place += r.tasks) >= estimated / 2)!.mb, highest: known.at(-1)!.mb } : null;
+      return { kind, tasks, cameBack, memoryMb, withoutEstimate: tasks - estimated };
     });
     return kinds.sort((a, b) => Number(a.kind === null) - Number(b.kind === null) || b.tasks - a.tasks);
   }
