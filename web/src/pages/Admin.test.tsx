@@ -156,6 +156,20 @@ test("a model's prices are entered with it, shown, and taken away again", async 
   expect(writes.map((w) => w.body)).toEqual([{ provider, model, baseURL, prices: { input: 3, cachedInput: 0.3, output: 15 } }, { provider, model, baseURL }]);
 });
 
+test("the model for the briefings is a small one, unless another is entered", async () => {
+  const writes = await agentPage([OPENAI, CLAUDE, PLAN], [ADA]);
+  expect(screen.getAllByText(/^Briefings by/).map((e) => e.textContent)).toEqual(["Briefings by gpt-6-luna", "Briefings by the same model", "Briefings by gpt-6-luna"]);
+  await click("Edit model 2");
+  const edit = await form("Model 2");
+  const field = () => edit.getByLabelText("Model for briefings") as HTMLInputElement;
+  expect([field().value, field().placeholder]).toEqual(["", "the same model"]);
+  await userEvent.type(field(), "small-claude");
+  await userEvent.click(edit.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Briefings by small-claude")).toBeTruthy();
+  const { provider, model, baseURL } = CLAUDE;
+  expect(writes).toEqual([{ path: `PUT ${MODELS}/2`, body: { provider, model, baseURL, briefingModel: "small-claude" } }]);
+});
+
 test("a refused model stays in its form, with the server's reason", async () => {
   await agentPage([], [], () => ({ [`POST ${MODELS}`]: () => json({ error: "an API key is needed" }, 400) }));
   await click("Add model");

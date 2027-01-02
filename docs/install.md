@@ -17,7 +17,7 @@ own computer: it needs only Node.js, git and an SSH client.
 
 ## Node.js 24, git and SSH
 
-The head needs Node.js 24 or newer. Look at what there is with `node --version`: the
+The head needs Node.js 24.10 or newer. Look at what there is with `node --version`: the
 packages of many Linux distributions are older. On Debian and Ubuntu, this installs git,
 an SSH client, and Node.js 24 from [NodeSource](https://github.com/nodesource/distributions):
 

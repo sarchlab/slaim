@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { POLL, useApiQuery } from "../api/hooks.ts";
 import type { AgentChange, AgentModel, AgentRunDetail, AgentStep, AgentToolCall, PolicyEvent } from "../api/types.ts";
-import { EventName, PROVIDERS, RunState } from "../components/agent.tsx";
+import { EventName, PROVIDERS, RunState, WhatFor } from "../components/agent.tsx";
 import { CopyBlock, Fact, Notice, Page, QueryError, Section } from "../components/bits.tsx";
 import { DataTable } from "../components/DataTable.tsx";
 import { bytes, count, duration, usd, when } from "../format.ts";
@@ -53,7 +53,7 @@ const Step = ({ step }: { step: AgentStep }) => (
   </div>
 );
 
-/** Everything on record about one run of the policy agent. */
+/** Everything on record about one run of the policy agent, or of the model that writes it a briefing. */
 export function AgentRunPage({ id }: { id: string }) {
   // A finished run does not change any more.
   const [finished, setFinished] = useState(false);
@@ -81,29 +81,35 @@ export function AgentRunPage({ id }: { id: string }) {
             <Fact label={r.provider === "chatgpt" ? "Cost at the API's prices" : "Cost"} value={r.costUsd === null ? "not known" : usd(r.costUsd)} />
           </SimpleGrid>
 
-          <Section title="Woken by">
-            <div className="rule-list">
-              {r.events.map((event, i) => (
-                <div key={i}>
-                  <Text size="sm" fw={600} component="div"><EventName event={event} /></Text>
-                  <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{eventText(event)}</Text>
+          {r.briefs !== null ? (
+            <Section title="What for"><Text size="sm" component="div"><WhatFor run={r} /></Text></Section>
+          ) : (
+            <>
+              <Section title="Woken by">
+                <div className="rule-list">
+                  {r.events.map((event, i) => (
+                    <div key={i}>
+                      <Text size="sm" fw={600} component="div"><EventName event={event} /></Text>
+                      <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{eventText(event)}</Text>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </Section>
+              </Section>
 
-          <Section title="What it changed">
-            <DataTable<AgentChange>
-              rows={r.changes}
-              rowKey={(c) => c.id}
-              empty="Nothing."
-              columns={[
-                { header: "Change", title: true, cell: (c) => words(c.action) },
-                { header: "Details", cell: (c) => <span className="mono" style={{ overflowWrap: "anywhere" }}>{JSON.stringify(c.detail)}</span> },
-                { header: "Reason", cell: (c) => c.reason },
-              ]}
-            />
-          </Section>
+              <Section title="What it changed">
+                <DataTable<AgentChange>
+                  rows={r.changes}
+                  rowKey={(c) => c.id}
+                  empty="Nothing."
+                  columns={[
+                    { header: "Change", title: true, cell: (c) => words(c.action) },
+                    { header: "Details", cell: (c) => <span className="mono" style={{ overflowWrap: "anywhere" }}>{JSON.stringify(c.detail)}</span> },
+                    { header: "Reason", cell: (c) => c.reason },
+                  ]}
+                />
+              </Section>
+            </>
+          )}
 
           <Section title="What it was given" hint="Exactly as sent to the model. The API keys and ChatGPT tokens in use when the run started, and those in use when something was recorded or sent, are blanked out; what was already recorded or in the conversation by then stays as it was.">
             <Long name="instructions" text={r.instructions} open={false} />

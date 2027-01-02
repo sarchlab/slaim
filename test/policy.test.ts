@@ -3,7 +3,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { Store } from "../src/db.ts";
 import { isCount, type PolicyEvent } from "../src/policy/events.ts";
-import { INTERRUPTED } from "../src/policy/agent.ts";
+import { INTERRUPTED } from "../src/policy/run.ts";
 import { PolicyEngine } from "../src/policy/engine.ts";
 import { agentTools, concernedWith, snapshot } from "../src/policy/tools.ts";
 import { anySize, dir, job, newJob, NO_GAPS, putGlobalNote, tempDir, testCluster, turnAgent } from "./helpers.ts";
@@ -160,9 +160,7 @@ describe("query_machine", () => {
     store.updateMachine("m1", { draining: true });
     store.createJob(newJob(10));
     // Tasks 0-1, then 4-5 and 8 of job 1 follow each other in the queue, as after a backfill took 2-3 and 6-7.
-    for (const [firstIndex, lastIndex] of [[0, 1], [4, 5], [8, 8]] as const) {
-      store.enqueue({ machine: "m1", jobId: 1, count: 10, firstIndex, lastIndex, fit: anySize });
-    }
+    for (const indices of [[0, 1], [4, 5], [8]]) store.enqueue({ machine: "m1", jobId: 1, count: 10, indices, fit: anySize });
     const run = (r: { firstIndex: number; lastIndex: number; tasks: number }) => [r.firstIndex, r.lastIndex, r.tasks];
     expect(store.queueOrder("m1", 10).runs.map(run)).toEqual([[0, 1, 2], [4, 5, 2], [8, 8, 1]]);
     const paged = [];
@@ -315,8 +313,8 @@ describe("agent", () => {
           entry("x86", 4), // some too large
           entry("x86", 5), // held by its owner
           entry("fresh", 1), // not probed
-          entry("x86", 1, { firstIndex: 5 }), // none in that range
-          entry("x86", 1, { count: 1, firstIndex: 1 }),
+          entry("x86", 1, { where: "idx >= 5" }), // none that meet it
+          entry("x86", 1, { count: 1, where: "idx >= 1" }),
           entry("x86", 1),
         ],
         reason: "fill x86",
@@ -355,8 +353,8 @@ describe("agent", () => {
       { machine: "x86", jobId: 4, ok: true, tasks: 1, tooLarge: 1, why: `1 of its queued tasks need more than ${has}: they stay queued` },
       { machine: "x86", jobId: 5, ok: false, error: "job 5 is held by its owner until they start it: you are told when they do" },
       { machine: "fresh", jobId: 1, ok: false, error: "fresh has not been probed yet: its size is not known" },
-      { machine: "x86", jobId: 1, ok: false, error: "job 1 has no queued tasks in that range" },
-      { machine: "x86", jobId: 1, ok: true, tasks: 1 },
+      { machine: "x86", jobId: 1, ok: false, error: "job 1 has no queued tasks that meet the condition" },
+      { machine: "x86", jobId: 1, ok: true, tasks: 1, where: "idx >= 1" },
       { machine: "x86", jobId: 1, ok: true, tasks: 2 },
     ].map(({ machine, jobId, ...r }) => ({ machine, jobId, ...r })));
     expect(results(2)).toEqual([
@@ -502,7 +500,7 @@ describe("agent", () => {
     await c.slaim.policy.idle();
     const tools = (model.doGenerateCalls[0]!.tools ?? []).map((t) => t.name).sort();
     expect(tools).toEqual([
-      "cancel_job", "cancel_wakeup", "dequeue", "end_session", "enqueue", "list_jobs", "query_job", "query_machine", "query_session", "query_state", "query_task",
+      "cancel_job", "cancel_wakeup", "dequeue", "end_session", "enqueue", "list_jobs", "query", "query_job", "query_machine", "query_session", "query_state", "query_task",
       "reorder", "resolve_session", "schedule_wakeup", "send_message", "set_global_note", "set_machine_note",
     ]);
   });

@@ -20,6 +20,8 @@ export type PolicyEvent =
   | { type: "job_started"; jobId: number; tasks: number }
   // Tasks joined the global queue: added to an open job, or back from the queue of a machine that was removed.
   | { type: "tasks_queued"; jobId: number; tasks: number }
+  // So many tasks in the global queue now have a briefing that they had not (policy/briefer.ts).
+  | { type: "tasks_briefed"; jobId: number; tasks: number }
   // Tasks ended: on a machine, or in the global queue (`machine` null: cancelled before they were put in a machine's queue).
   | { type: "tasks_finished"; jobId: number; machine: string | null; succeeded: number; failed: number; cancelled: number }
   // Running tasks that were lost with their machine, whose process vanished, that could not be started, or that Slurm ended as their time was up: they are queued again.
@@ -49,7 +51,7 @@ export type PolicyEvent =
   | { type: "wakeup_due"; wakeupId: number; at: number; note: string };
 
 /** The events that count tasks. */
-export const COUNT_EVENTS = ["tasks_queued", "tasks_finished", "tasks_lost", "tasks_returned", "tasks_stopped", "tasks_too_large", "tasks_shut_out"] as const;
+export const COUNT_EVENTS = ["tasks_queued", "tasks_briefed", "tasks_finished", "tasks_lost", "tasks_returned", "tasks_stopped", "tasks_too_large", "tasks_shut_out"] as const;
 export type CountEvent = Extract<PolicyEvent, { type: (typeof COUNT_EVENTS)[number] }>;
 
 export const isCount = (event: PolicyEvent): event is CountEvent => (COUNT_EVENTS as readonly string[]).includes(event.type);
@@ -86,6 +88,7 @@ export function urgency(event: PolicyEvent, queueIsEmpty: () => boolean): "now" 
     case "job_waiting_long":
       return "soon";
     case "tasks_queued":
+    case "tasks_briefed":
       return queueIsEmpty() ? "soon" : "routine";
     case "tasks_finished":
       return "routine";

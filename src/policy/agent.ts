@@ -1,9 +1,8 @@
-import { generateText, isStepCount, type ContentPart, type LanguageModel, type ToolSet } from "ai";
-import { UNFINISHED_STATES, type AgentEvent, type AgentLogEntry, type AgentToolCall, type Store } from "../db.ts";
+import { UNFINISHED_STATES, type AgentEvent, type AgentLogEntry, type Store } from "../db.ts";
 import { isCount, type PolicyEvent } from "./events.ts";
-import { modelError } from "./model.ts";
-import type { Usage } from "./prices.ts";
 import type { Redact } from "./redact.ts";
+import { VIEWS } from "./records.ts";
+import { runModel, type RunOptions } from "./run.ts";
 import { LEFT_OUT, agentTools, concernedWith, noteKey, stepEnded, localTime, sessionState, snapshot, type AgentHooks, type Concerned } from "./tools.ts";
 
 const INSTRUCTIONS = `
@@ -45,7 +44,17 @@ on a machine that was drained or went into error meanwhile, and wait in its queu
 (job_waiting_long).
 Only every few minutes, the interval that the prompt tells, by: tasks that finished, every one,
 counted by job and machine (tasks_finished); tasks that joined the global queue, e.g. added to an
-open job (tasks_queued), but soon if a machine's queue is empty then.
+open job (tasks_queued), and tasks there that now have a briefing (tasks_briefed), both soon if a
+machine's queue is empty then.
+
+A smaller model writes you a briefing on the waiting tasks of each job, a minute or some after they
+came, came back or others of the job ended. The state has it in the job (waiting): by kind of task
+(kinds) how many wait now, how many of these were sent back and why (cameBack; the others never ran),
+and what they are estimated to need (needMb); and notes on whatever is special about some of them.
+What else you want to know of tasks, look up in the records with the tool query, which takes one
+SELECT of SQLite. There are these views:
+
+${VIEWS}
 
 - Keep every machine supplied until you are woken again: in this run, see to it that each has as
   many tasks as fit there at once and a few that wait in its queue, and in all about three intervals
@@ -94,14 +103,24 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   low a one gets a task stopped: when a machine's free memory falls into the reserve, the task started
   last that uses enough is stopped, queued again and starts over. A booking is no limit there: a task
   may use more. It can be one on a partition of Slurm (see below).
-  What a task declares is only its owner's guess, often far off. Go by what similar tasks used at most
-  (memoryUsed of a job; memoryByProgram and the tasks in query_job). Where their commands tell which
-  are larger, book each by those like it, with some room above. Where nothing tells them apart, do not
-  book the highest peak of a few for all of them, which leaves most of the memory idle: book somewhat
-  above what most used (nearer the median than the highest), and place the few that are stopped again
-  with more; a stop costs only the time that one task had run. With nothing to go by, book about
-  4000 MB, or what is declared if that is less, and enqueue only a few of these tasks until their
-  peaks tell; then the rest. The peak of a task that still runs may still rise.
+  The briefing has an estimate for each single task, made from what such tasks used before: leave
+  memoryMb out, and each is booked that, large ones more than small ones of the same kind. Give
+  memoryMb only where you know better, e.g. as many of a kind were stopped all the same. A task without
+  a briefing, or of which it does not know what it needs (a kind without needMb), is booked what it
+  declares if you leave memoryMb out, which is only its owner's guess and often far off: for those look
+  up what similar tasks used, give memoryMb, and leave some room above. With nothing to go by, book about
+  4000 MB, or what is declared if that is less (declaredMemoryMb in query_job), and enqueue only a few of
+  these tasks until their peaks tell; then the rest. The peak of a task that still runs may still rise.
+- Say which tasks an entry of enqueue is to take with its condition (where), on the columns of pool:
+  a kind (kind = '…'), tasks that never ran (timesRun = 0), a variable that a user named
+  (env->>'NAME' = '…'). It takes those that meet it at that moment; what comes later you place when it
+  has come. Go through all kinds: tasks that came back must not keep others of the job waiting that
+  never ran, and a large job has room for both.
+- Tasks whose briefing is not written yet are counted in notBriefed. If someone waits for them, or
+  machines would stand idle until then, look them up yourself and place them now; else leave them: you
+  are woken when they have one (tasks_briefed). The notes may be some minutes old, and were written by a
+  smaller model: before you act on one in a way that cannot be undone, or write to a user about it, check
+  it in the records.
 - A machine shown with slurm is a partition of a Slurm cluster, which others use too. The dispatcher
   hands its tasks to Slurm, up to the machine's cores in all, those that still wait there among them.
   Such a task counts as running, but it waits in Slurm's own queue until Slurm starts it
@@ -132,20 +151,16 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
   times as long as a task is expected to take, at least an hour and at most maxMinutes (null: no limit),
   and for maxMinutes if nothing tells how long it takes, or once its time was up.
 - A task whose time was up may be placed there again if it gets more time. One that ran for maxMinutes
-  (ranMinutes) must not, nor one that was ended well before the time it asked for (askedMinutes), as the
+  (ranThenMinutes) must not, nor one that was ended well before the time it asked for (askedThenMinutes), as the
   partition gives less than that: it would start over and end the same way. Choose a machine without that
   limit, or if there is none leave it queued and say so in its job's session. Place no tasks there that
   take longer than maxMinutes: enqueue leaves out those whose owner said so (estimateMinutes); the others
   are for you to judge. What was handed to Slurm goes on while the partition is unreachable, but how it
   ended may not be known afterwards: a task that is lost then (process_gone) may have run into a limit too.
-- tasksSentBack are queued tasks that were stopped, lost, not started or too large for a machine, each
-  with its history, the last entry last; query_task shows the whole of one. Read it before you place such
-  a task again, and do not repeat what failed. The peak of a task that was stopped is only the least it
-  needs: book clearly more, or take a machine with more free memory. If no machine is large enough,
-  leave it queued and say so in its job's session. If more follow (tasksSentBackNotListed), read
-  them with query_state, skipSentBack set to how many you have read that are still queued. Place such
-  tasks by their index (firstIndex and lastIndex in enqueue): an enqueue by count alone may take some
-  whose history you have not read.
+- Before you place tasks again that came back (cameBack), see that what sent them back does not happen
+  again: more memory, more time, another machine. The notes say what is known of that, pool has it of each
+  (cameBackFor, cameBackFrom, usedThenMb, ranThenMinutes), and query_task shows all that happened to one.
+  If no machine is large enough, leave it queued and say so in its job's session.
 - Pending tasks that wait long may have others before them, or not fit yet: query_machine tells what
   each waits for. Leave them, move them to a machine with more room, or, if the booking is higher than
   such tasks need, take them back and enqueue them with a lower one.
@@ -217,12 +232,6 @@ open job (tasks_queued), but soon if a machine's queue is empty then.
 
 Finish with one or two sentences that summarise what you did and why.
 `.trim();
-
-/** The error of a run that ended because the head did; the provider has not failed. */
-export const INTERRUPTED = "The head stopped during this run.";
-
-/** The error of a run that ended because an admin turned the agent off. */
-export const TURNED_OFF = "The agent was turned off during this run.";
 
 /** The prompt names this many of the changes earlier attempts made, the latest ones. */
 const EARLIER_CHANGES = 200;
@@ -312,7 +321,7 @@ function concerned(store: Store, events: AgentEvent[]): Concerned {
 function eventGiven(store: Store, { event }: AgentEvent, about: Concerned): PolicyEvent | (PolicyEvent & { pendingThere: number }) {
   if (event.type === "session_started" && about.sessions.get(event.sessionId)) return { ...event, text: LEFT_OUT };
   if (event.type === "job_submitted" && about.jobs.get(event.jobId)) return { ...event, intent: LEFT_OUT };
-  if (isCount(event) && event.type !== "tasks_queued" && event.machine !== null) {
+  if (isCount(event) && "machine" in event && event.machine !== null) {
     return { ...event, pendingThere: store.countTasks({ jobId: event.jobId, machine: event.machine, state: "pending" }) };
   }
   return event;
@@ -344,35 +353,10 @@ function prompt(store: Store, events: AgentEvent[], about: Concerned, wakeMinute
   ].join("\n");
 }
 
-/** The tool calls of one step, each with what came back, without API keys; the tools have taken them out of their results. */
-function toolCalls(content: ContentPart<ToolSet>[], tools: ToolSet, redact: Redact): AgentToolCall[] {
-  return content
-    .filter((part) => part.type === "tool-call")
-    .map(({ toolCallId, toolName, input: given }) => {
-      // The model may also have asked for a tool that does not exist.
-      const tool = Object.hasOwn(tools, toolName) ? toolName : redact(toolName);
-      const input = redact(given);
-      const result = content.find((part) => (part.type === "tool-result" || part.type === "tool-error") && part.toolCallId === toolCallId);
-      if (result?.type === "tool-result") return { tool, input, output: result.output };
-      const error = result?.type === "tool-error" ? result.error : "no result";
-      return { tool, input, error: redact(String(error)) };
-    });
-}
-
-export interface AgentOptions {
-  model: LanguageModel;
-  /** For the record. */
-  provider: string;
-  modelName: string;
-  /** What a step costs; null if that cannot be told. */
-  cost: (usage: Usage) => number | null;
+export interface AgentOptions extends RunOptions {
   maxSteps: number;
   /** How often tasks that finish wake it, for the prompt: see the setting. */
   wakeMinutes: number;
-  /** Takes the API keys out of everything that is stored. */
-  redact: Redact;
-  /** Stops the run; the reason is the run's error. */
-  signal: AbortSignal;
   /** What the tools set going outside the database. */
   hooks: AgentHooks;
 }
@@ -383,61 +367,10 @@ export interface AgentOptions {
  * Returns whether it succeeded; only then are the events handled.
  */
 export async function runAgent(store: Store, events: AgentEvent[], options: AgentOptions): Promise<boolean> {
-  const { model, provider, modelName, cost, maxSteps, wakeMinutes, redact, signal, hooks } = options;
+  const { provider, modelName, maxSteps, wakeMinutes, redact, signal, hooks } = options;
   const about = concerned(store, events);
   // The model gets what is recorded: a key someone pasted into a session must not reach another provider.
   const given = { instructions: redact(INSTRUCTIONS), prompt: redact(prompt(store, events, about, wakeMinutes, redact)) };
   const runId = store.startAgentRun({ eventIds: events.map((e) => e.id), provider: redact(provider), model: redact(modelName), ...given });
-
-  const tools = agentTools(store, runId, redact, signal, about, hooks);
-  let steps = 0;
-  let unrecorded: unknown;
-  // Also for a model that does not heed the signal: whatever it answers later, the tools refuse and no step is recorded.
-  const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
-  try {
-    const result = await Promise.race([
-      stopped,
-      generateText({
-        model,
-        ...given,
-        tools,
-        // Nobody sees an answer past a step that could not be recorded: no more steps then.
-        stopWhen: [isStepCount(maxSteps), () => unrecorded !== undefined],
-        abortSignal: signal,
-        // A failed call fails the attempt, so that every one is on record; the engine tries again.
-        maxRetries: 0,
-        onStepEnd: ({ reasoningText, text, content, usage }) => {
-          stepEnded(about);
-          if (signal.aborted) return;
-          try {
-            const used: Usage = {
-              inputTokens: usage.inputTokens ?? null,
-              cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? null,
-              cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
-              outputTokens: usage.outputTokens ?? null,
-            };
-            store.addAgentStep(runId, {
-              step: ++steps,
-              reasoning: redact(reasoningText || null),
-              text: redact(text),
-              toolCalls: toolCalls(content, tools, redact),
-              ...used,
-              costUsd: cost(used),
-            });
-          } catch (e) {
-            unrecorded = e; // the SDK ignores what a callback throws
-          }
-        },
-      }),
-    ]);
-    if (unrecorded !== undefined) throw unrecorded;
-    if (result.finishReason === "tool-calls") throw new Error(`The agent was not done after ${maxSteps} steps, the most a run may take.`);
-    if (result.finishReason !== "stop") throw new Error(`The model did not finish its answer (reason given: ${result.finishReason}).`);
-    store.finishAgentRun(runId, { summary: redact(result.text) });
-    return true;
-  } catch (e) {
-    // The run's error is shown to every user.
-    store.finishAgentRun(runId, { error: signal.aborted ? String(signal.reason) : modelError(e, redact) || "unknown error" });
-    return false;
-  }
+  return runModel(store, runId, options, { ...given, tools: agentTools(store, runId, redact, signal, about, hooks), maxSteps, stepEnded: () => stepEnded(about) });
 }

@@ -728,7 +728,7 @@ describe("several ChatGPT subscriptions", () => {
     expect(await states(c)).toEqual([[ADA.email, "connected"], [BOB.email, "connected"]]);
     expect(await models(c)).toMatchObject([{ id: 1, account: ada }, { id: 2, account: bob }]);
     for (const id of [1, 2]) expect((await c.api("admin", "POST", `${MODELS}/${id}/test`)).body).toEqual({ ok: true });
-    expect(asked()).toEqual(["Bearer access-token-2", "Bearer access-token-4"]);
+    expect(asked()).toEqual([2, 2, 4, 4].map((n) => `Bearer access-token-${n}`)); // one of the two for the briefings
 
     // Each is renewed with its own registration and token, at the same time.
     pass(HOUR);
@@ -1153,6 +1153,16 @@ describe("the limit of the subscription", () => {
     await vi.waitFor(async () => expect((await runs(c))[0]).toMatchObject({ summary: "OK" }));
     expect(openai.to(RESPONSES)).toHaveLength(3);
     expect((await view(c)).restsUntil).toBeNull();
+  });
+
+  it("goes on if OpenAI does not support the small model, which only writes the briefings", async () => {
+    const c = await onPlan();
+    openai.answers.push(says("OK"), refused(400, "unsupported_capability", "model")());
+    expect(await test(c)).toEqual({ ok: false, error: expect.stringMatching(/^gpt-6-luna, which is to write the briefings, did not answer, .*it names "model"\.$/) });
+    expect((await view(c)).restsUntil).toBeNull();
+    openai.answers.push(refused(400, "unsupported_capability", "model")());
+    expect((await test(c)).ok).toBe(false);
+    expect((await view(c)).restsUntil).not.toBeNull();
   });
 
   it.each(refusals)("leaves the work to the next model after %s", async (_, answer, reason) => {

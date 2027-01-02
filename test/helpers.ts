@@ -59,7 +59,7 @@ export const newJob = (n: number, over: Partial<NewJob> = {}): NewJob => ({
 
 /** Puts a queued task in a machine's queue and starts it there, in the database only: what the dispatcher does, without a worker. */
 export function startOn(store: Store, task: Pick<Task, "id" | "jobId" | "idx">, machine: string): void {
-  store.enqueue({ machine, jobId: task.jobId, count: 1, firstIndex: task.idx, lastIndex: task.idx, fit: anySize });
+  store.enqueue({ machine, jobId: task.jobId, count: 1, indices: [task.idx], fit: anySize });
   if (!store.startTask(task.id)) throw new Error(`task ${task.id} could not be started`);
 }
 
@@ -149,6 +149,7 @@ export function testCluster(
     },
     async settle() {
       await slaim.policy.idle();
+      await slaim.briefer.idle();
       await slaim.monitor.settled();
       await slaim.dispatcher.settled();
     },

@@ -49,6 +49,8 @@ export function EventName({ event: e }: { event: PolicyEvent }) {
       return <>start of <JobLink id={e.jobId} />, which was held</>;
     case "tasks_queued":
       return <>{count(e.tasks)} more queued {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /></>;
+    case "tasks_briefed":
+      return <>a briefing on {count(e.tasks)} waiting {e.tasks === 1 ? "task" : "tasks"} of <JobLink id={e.jobId} /></>;
     case "tasks_finished":
       return <>{finishedTasks(e)} of <JobLink id={e.jobId} />{e.machine === null ? " in the global queue" : <> on {e.machine}</>}</>;
     case "tasks_lost":
@@ -92,9 +94,10 @@ function finishedTasks(e: Extract<PolicyEvent, { type: "tasks_finished" }>): str
 
 const SHOWN = 3;
 
-/** The events of a run on a line: the first few, and how many more. */
-export const WokenBy = ({ events }: { events: PolicyEvent[] }) => (
+/** What a run is for, on a line: the briefing it writes, or the first few events that woke the agent, and how many more. */
+export const WhatFor = ({ run: { briefs, events } }: { run: AgentRun }) => (
   <>
+    {briefs !== null && <>to brief the agent on waiting tasks of <JobLink id={briefs} /></>}
     {events.slice(0, SHOWN).map((event, i) => <Fragment key={i}>{i > 0 && ", "}<EventName event={event} /></Fragment>)}
     {events.length > SHOWN && ` and ${events.length - SHOWN} more`}
   </>

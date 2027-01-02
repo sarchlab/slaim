@@ -292,7 +292,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
   };
   let taskCount = 0;
   /** Puts a queued task in a machine's queue. */
-  const enqueue = (jobId: number, t: { idx: number }, machine: string) => store.enqueue({ machine, jobId, count: 1, firstIndex: t.idx, lastIndex: t.idx, fit: ANY });
+  const enqueue = (jobId: number, t: { idx: number }, machine: string) => store.enqueue({ machine, jobId, count: 1, indices: [t.idx], fit: ANY });
   /** Starts a queued task on a machine as the agent and the dispatcher do: through the machine's queue. */
   const start = (jobId: number, t: { id: number; idx: number }, machine: string) => {
     enqueue(jobId, t, machine);
@@ -516,7 +516,7 @@ export function seed(store: Store, now = Date.now()): Seeded {
       // Three tasks of the sweep that need far more memory than their owner declared.
       const [again, heavy, returned] = store.listTasks({ jobId: bigJobId, state: "queued", limit: 3, offset: 2, order: "index" }) as [Task, Task, Task];
       const book = (tasks: Task[], machine: string, memoryMb: number, reason: string) => (runId: number): Actions => {
-        for (const t of tasks) store.enqueue({ machine, jobId: bigJobId, count: 1, firstIndex: t.idx, lastIndex: t.idx, memoryMb, fit: ANY, by: { runId, reason } });
+        for (const t of tasks) store.enqueue({ machine, jobId: bigJobId, count: 1, indices: [t.idx], memoryMb, fit: ANY, by: { runId, reason } });
         return [["enqueue", { machine, jobId: bigJobId, tasks: tasks.length, bookedMemoryMb: memoryMb }, reason]];
       };
       const begin = (...tasks: Task[]) => {

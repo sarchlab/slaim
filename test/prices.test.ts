@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { briefingModel } from "../src/policy/model.ts";
 import { costOf, pricesOf } from "../src/policy/prices.ts";
 
 const apiKey = "sk-test-0123456789";
@@ -14,6 +15,14 @@ describe("the prices of a model", () => {
     expect(pricesOf({ provider: "openai", apiKey, baseURL: "https://proxy.test/v1" })).toBeNull();
     expect(pricesOf({ provider: "openai", apiKey, model: "toString" })).toBeNull();
     expect(pricesOf({ provider: "anthropic", apiKey, model: "gpt-6.2-sol" })).toBeNull();
+    for (const model of ["gpt-6.1-terra", "gpt-6-luna"]) expect(pricesOf({ provider: "chatgpt", account: "a", model }), model).toMatchObject({ long: { above: 272_000 } });
+  });
+
+  it("are, for the model that writes the briefings, its own", () => {
+    const own = { input: 1, output: 2 };
+    expect(pricesOf(briefingModel({ provider: "openai", apiKey, prices: own }))).toMatchObject({ input: 0.1, output: 0.5 });
+    expect(pricesOf(briefingModel({ provider: "openai", apiKey, prices: own, briefingModel: "some-model" }))).toBeNull();
+    expect(pricesOf(briefingModel({ provider: "openai", apiKey, baseURL: "https://proxy.test/v1", model: "own", prices: own }))).toEqual(own);
   });
 });
 

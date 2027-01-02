@@ -15,6 +15,9 @@ const MODELS = `${SETTINGS}/agentModels`;
 
 const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 
+/** The model that writes the briefings if none is chosen, as the server has it (policy/model.ts); null: the agent's own. */
+const smallModelOf = (provider: AgentModel["provider"], baseURL?: string) => (provider === "anthropic" || baseURL ? null : "gpt-6-luna");
+
 const STOPS =
   "The policy agent stops: a run in progress is stopped, and it starts no more. The global queue stands still, so new tasks wait there, while tasks already in machines' queues still start. Sessions and intents get no answer until it has a model again.";
 
@@ -151,6 +154,7 @@ function Entry({ model, place, account, signIn, alsoAt, changes, removing, onNot
       <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm" w="100%">
         <Box miw={0} style={{ overflowWrap: "anywhere" }}>
           <Text fw={600}>{place}. {name}</Text>
+          <Text size="sm" c="dimmed">Briefings by {model.briefingModel ?? smallModelOf(model.provider, model.baseURL) ?? "the same model"}</Text>
           {model.apiKeyHint !== null && <Text size="sm" c="dimmed">API key {model.apiKeyHint}{model.baseURL && `, at ${model.baseURL}`}</Text>}
           {model.prices && <Text size="sm" c="dimmed">Per million tokens: {PRICE_NAMES.filter((p) => model.prices![p] !== undefined).map((p) => `${PRICES[p].toLowerCase()} $${model.prices![p]}`).join(", ")}</Text>}
         </Box>
@@ -207,6 +211,7 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
   const [form, setForm] = useState({
     provider: saved?.provider ?? (chatgpt?.signIn ? "chatgpt" : "openai"),
     model: saved?.model ?? "",
+    briefingModel: saved?.briefingModel ?? "",
     baseURL: saved?.baseURL ?? "",
     apiKey: "",
   });
@@ -223,7 +228,7 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
   // What is left out is not set; a key that is left out stays.
   const submit = () =>
     save.mutate(
-      { provider: form.provider, model: form.model.trim() || undefined, prices: given.length ? Object.fromEntries(given) : undefined, ...(subscription ? {} : { baseURL: form.baseURL.trim() || undefined, apiKey: form.apiKey || undefined }) },
+      { provider: form.provider, model: form.model.trim() || undefined, briefingModel: form.briefingModel.trim() || undefined, prices: given.length ? Object.fromEntries(given) : undefined, ...(subscription ? {} : { baseURL: form.baseURL.trim() || undefined, apiKey: form.apiKey || undefined }) },
       { onSuccess: onClose },
     );
   const hint = saved?.apiKeyHint;
@@ -245,13 +250,23 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
             onChange={(e) => set({ provider: e.currentTarget.value as AgentModel["provider"], apiKey: "" })}
           />
           {!signsIn && (
-            <TextInput
-              label="Model"
-              placeholder={form.provider === "anthropic" ? "required" : DEFAULT_OPENAI_MODEL}
-              value={form.model}
-              autoCapitalize="none"
-              onChange={(e) => set({ model: e.currentTarget.value })}
-            />
+            <>
+              <TextInput
+                label="Model"
+                placeholder={form.provider === "anthropic" ? "required" : DEFAULT_OPENAI_MODEL}
+                value={form.model}
+                autoCapitalize="none"
+                onChange={(e) => set({ model: e.currentTarget.value })}
+              />
+              <TextInput
+                label="Model for briefings"
+                description="A small one will do: it tells the agent about waiting tasks."
+                placeholder={smallModelOf(form.provider, form.baseURL.trim()) ?? "the same model"}
+                value={form.briefingModel}
+                autoCapitalize="none"
+                onChange={(e) => set({ briefingModel: e.currentTarget.value })}
+              />
+            </>
           )}
           {!subscription && (
             <>
@@ -279,7 +294,7 @@ function ModelForm({ label, saved, chatgpt, changes, onClose }: ModelFormProps) 
             component="fieldset"
             labelElement="div"
             label="Prices"
-            description={`In US dollars per million tokens, to show what each run costs. Leave them empty for OpenAI's list prices, which Slaim knows for ${DEFAULT_OPENAI_MODEL}.`}
+            description={`Of the first model, in US dollars per million tokens, to show what each run costs. Leave them empty for OpenAI's list prices, which Slaim knows for ${DEFAULT_OPENAI_MODEL}.`}
             w="100%" p={0} m={0} style={{ border: 0, minWidth: 0 }}
           >
             <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" mt={6}>

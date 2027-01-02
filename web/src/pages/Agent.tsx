@@ -4,7 +4,7 @@ import { Link, useLocation } from "wouter";
 import { api, withQuery } from "../api/client.ts";
 import { useAction, useApiQuery, usePagedQuery } from "../api/hooks.ts";
 import type { AgentRun, AgentStatus, Session, User, Wakeup } from "../api/types.ts";
-import { Failing, runPath, RunState, sessionPath, WokenBy } from "../components/agent.tsx";
+import { Failing, runPath, RunState, sessionPath, WhatFor } from "../components/agent.tsx";
 import { Notice, Page, QueryError, Section, StateChip } from "../components/bits.tsx";
 import { AwaitsReply } from "../components/Conversation.tsx";
 import { DataTable } from "../components/DataTable.tsx";
@@ -37,7 +37,7 @@ function Runs() {
   const goTo = (p: number) => set({ page: p > 1 ? String(p) : null });
   useLastPageAtMost(page, PAGE_SIZE, runs, goTo);
   return (
-    <Section title="Runs" hint="Every attempt of the agent. Open one to see what it was given, each of its steps, and what it changed. The cost is that of its tokens at the API's prices; a ChatGPT subscription is not charged for each run.">
+    <Section title="Runs" hint="Every attempt of the agent, and of the smaller model that briefs it on waiting tasks. Open one to see what it was given, each of its steps, and what it changed. The cost is that of its tokens at the API's prices; a ChatGPT subscription is not charged for each run.">
       {(job || session) && (
         <Group gap={6} className="sub">
           <span>About {[job && `job #${job}`, session && `session #${session}`].filter(Boolean).join(" and ")}</span>
@@ -51,7 +51,7 @@ function Runs() {
         empty={job || session ? "No run was about it." : "The agent has not run yet."}
         columns={[
           { header: "Run", title: true, nowrap: true, cell: (r) => <Link href={runPath(r.id)}>Run #{r.id}</Link> },
-          { header: "Woken by", cell: (r) => <WokenBy events={r.events} /> },
+          { header: "What for", cell: (r) => <WhatFor run={r} /> },
           { header: "State", nowrap: true, cell: (r) => <RunState run={r} /> },
           { header: "Outcome", cell: (r) => (r.error ?? r.summary) && <span className="clamp">{r.error ?? r.summary}</span> },
           { header: "Changes", align: "right", cell: (r) => count(r.changes.length) },

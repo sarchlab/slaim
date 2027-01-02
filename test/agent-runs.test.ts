@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { generateText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { INTERRUPTED } from "../src/policy/agent.ts";
+import { INTERRUPTED } from "../src/policy/run.ts";
 import { agentModel } from "../src/policy/model.ts";
 import { redactor } from "../src/policy/redact.ts";
 import type { ModelSettings } from "../src/settings.ts";
@@ -350,7 +350,7 @@ describe("the record of a run", () => {
     await c.slaim.policy.idle();
 
     const [listed] = await runs(c);
-    expect(Object.keys(listed).sort()).toEqual(["attempt", "cacheWriteTokens", "cachedInputTokens", "changes", "costUsd", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
+    expect(Object.keys(listed).sort()).toEqual(["attempt", "briefs", "cacheWriteTokens", "cachedInputTokens", "changes", "costUsd", "error", "events", "finishedAt", "id", "inputTokens", "model", "outputTokens", "provider", "startedAt", "summary"]);
     expect(listed).toMatchObject({ attempt: 1, provider: "openai", model: "some-model", inputTokens: 200, cachedInputTokens: 60, cacheWriteTokens: 50, outputTokens: 20 });
 
     const run = (await c.api("bob", "GET", "/api/agent/runs/1")).body;

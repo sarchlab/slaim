@@ -14,8 +14,9 @@ queue, however long that takes. The agent is off until an admin gives it a model
 Admin > Policy agent > Models. A model needs a provider and an API key, or a
 [sign-in to ChatGPT](#a-chatgpt-subscription-instead-of-a-key). With "OpenAI-compatible
 API" it is `gpt-6.2-sol` by default; choose "Anthropic API" and a model there, or point
-either of them at a compatible server with a base URL. "Test connection" makes one small
-call to the model.
+either of them at a compatible server with a base URL. A smaller model at the same provider
+writes the [briefings](#briefings-on-the-waiting-tasks). "Test connection" makes one small
+call to each of the two.
 
 A change of these settings applies from the agent's next run; a run in
 progress finishes with the model it started with, also if that is removed
@@ -34,9 +35,10 @@ if all fail, it starts again at the top after a pause (see
 
 Every submission costs a run of the model, or a share of one, as a run is given all that
 came since the last. The Policy agent page shows what each run cost, at the prices of the
-time it ran. For `gpt-6.2-sol` at OpenAI Slaim knows the list prices; for any other model,
-and for a server at a base URL, enter them with the model, in US dollars per
-million tokens. Without prices no cost is shown. A run on a ChatGPT subscription shows
+time it ran. For `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6-luna` at OpenAI Slaim knows the list
+prices; for any other model, and for a server at a base URL, enter them with the model, in US
+dollars per million tokens. They are the prices of the agent's own model: for a briefing by
+another one that Slaim has no prices of, no cost is shown. Nor is there without prices. A run on a ChatGPT subscription shows
 what the API would have charged: the subscription is not charged for each run.
 
 ### API keys
@@ -110,6 +112,41 @@ time (three times the interval), which it can no longer place as freely.
 Events about tasks of the same job on the same machine add up
 while they wait for a run.
 
+## Briefings on the waiting tasks
+
+With thousands of tasks waiting, the agent does not go through them one by one. A smaller
+model first writes it a **briefing** on the waiting tasks of each job, from Slaim's records
+of all tasks that ran before. It has two parts:
+
+- **Kinds and memory.** Each waiting task gets a kind and an estimate of the memory it
+  needs: by what the same task used before, by how memory grows with an argument, or by
+  what tasks of its kind use. Where nothing tells, the estimate stays open.
+- **Notes** on whatever is out of the ordinary: what came back and why, what ran out of
+  time, what fails on which machine and with which error, what was lost with a machine, what
+  the job's owner said about some of the tasks, what is uncertain.
+
+The agent sees the kinds, with how many tasks of each wait, came back and why, and what
+they need; and the notes. From that it decides, task by task or kind by kind, where they
+run. A task is booked its own estimate if the agent gives no other number, and what it
+declares if there is no estimate. What the
+agent wants to know beyond that it looks up in the same records.
+
+Everybody sees the briefing on the job's page while tasks of it wait, and the run that
+wrote it on the Policy agent page.
+
+- A job gets a briefing within seconds after its tasks begin to wait. While they wait it gets
+  a new one when tasks were added or came back, or some of it ended, at most once in the
+  minutes between routine runs.
+- An estimate counts for one attempt: a task that comes back is briefed again. Until then
+  the agent sees it among those that are not briefed yet, and can place it nevertheless,
+  by the records.
+- Briefings are written one at a time, beside the agent's own runs, which never wait for them.
+  If one fails, the next model of the list tries, and in the end the agent's own.
+
+The model is `gpt-6-luna` at OpenAI and with a ChatGPT subscription; at another provider, or
+a server at a base URL, it is the agent's own model. "Model for briefings", in the settings of
+each model, sets another one.
+
 ## What the agent decides
 
 ### How much work a machine has
@@ -128,9 +165,10 @@ tell how much time Slaim asks for if the agent does not decide it (see
 ### How much memory a task gets
 
 The agent decides this too, when it puts the task in
-a machine's queue: above or below what the task declares, by what similar tasks
-were seen to use. The dispatcher goes by that booking, and by the free memory it
-measures.
+a machine's queue: by default what the [briefing](#briefings-on-the-waiting-tasks)
+estimates for the task, be it above or below what the task declares. Without a briefing it
+is what the task declares, if the agent does not say otherwise. The dispatcher goes by that
+booking, and by the free memory it measures.
 
 ### When tasks fail
 
@@ -151,13 +189,19 @@ agent judges. Failed tasks are not run again.
 ### What it can do
 
 The agent's tools: put tasks of a job in a machine's queue (a count, in
-submission order, optionally a range of indices, with the memory to book for
+submission order, optionally only those that meet a condition, such as a kind or a
+variable's value, with the memory to book for
 each and, on a Slurm cluster, the time to ask for), take them back, move a job's
 tasks to the front or the back of a queue, query the state, a job, a machine or a
-session, write notes and messages, schedule wake-ups (once, or every day or some
-weekdays at a time of day), and cancel a job. It never runs a command on a
-machine, and never writes SQL; the tools are fast also on a job of 100,000 tasks,
+session, ask the records with a `SELECT`, write notes and messages, schedule wake-ups (once, or
+every day or some weekdays at a time of day), and cancel a job. It never runs a command on a
+machine; the tools are fast also on a job of 100,000 tasks,
 and every change is logged with its reason.
+
+The records that the agent and the model for briefings can ask are three views: the jobs, the waiting
+tasks, and the attempts that are over. They can read nothing else of the database, and change
+nothing. Each question runs in a process of its own and is stopped after 20 seconds.
+
 Each entry of a put in a queue is its own transaction, with its own outcome; a take back
 or a move is one transaction. Free disk is checked when a task is about to start, not when
 it is put in a queue.
@@ -316,6 +360,10 @@ configured when it started and those configured at the moment something is
 recorded or sent to the model, in its prompt and record and in the notes and
 messages that the agent writes; what is already recorded or already in the
 conversation stays as it is.
+
+The records that the models may ask hold the commands of all jobs and the variables that were
+submitted with them (`env`), with their values: what they ask for goes to the model's provider, and is
+in the record of the run. Put no secret there.
 
 Of a failed task the model's provider is given what its program wrote, as far as the head
 keeps it ([Outputs](how-tasks-run.md#outputs)): with the state the last line of `stderr` of

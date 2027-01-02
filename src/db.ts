@@ -43,6 +43,8 @@ const STEPS = [
    ALTER TABLE tasks ADD COLUMN stdoutBytes INTEGER;`,
   // To 19: the policy agent marks a message that somebody has to act on. It marked none of those that are there.
   "ALTER TABLE messages ADD COLUMN needsAction INTEGER NOT NULL DEFAULT 0;",
+  // To 20: some runs write a briefing instead of making decisions. None of those that are there did.
+  "ALTER TABLE agent_runs ADD COLUMN briefs INTEGER REFERENCES jobs(id);",
 ];
 
 /** Kept in the file as SQLite's `user_version`, which is 0 in those from before versions were counted. */
@@ -245,7 +247,7 @@ CREATE TABLE IF NOT EXISTS task_events (  -- each change of a task's state, one 
   waitedMs INTEGER                 -- how long it did, once Slurm has started it
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(taskId, id);
--- Those that call for another look at the task (Store.tasksSentBack), and how often a job's were stopped for memory (Store.taskPeaks).
+-- Those that call for another look at the task (Store.waitingByKind), and how often a job's were stopped for memory (Store.taskPeaks).
 CREATE INDEX IF NOT EXISTS task_events_sent_back ON task_events(taskId, reason) WHERE ${SENT_BACK};
 CREATE INDEX IF NOT EXISTS task_events_low_memory ON task_events(jobId, taskId) WHERE reason IN ('low_memory', 'memory_limit');
 -- How often a job's tasks ran out of time, and where (Store.countOutOfTime, Store.taskDurationsByMachine).
@@ -320,7 +322,23 @@ CREATE TABLE IF NOT EXISTS agent_runs (     -- one row per attempt; kept for goo
   instructions TEXT NOT NULL,               -- with the prompt, exactly what the model was given
   prompt TEXT NOT NULL,
   summary TEXT,
-  error TEXT                                -- null once finished: the run succeeded
+  error TEXT,                               -- null once finished: the run succeeded
+  briefs INTEGER REFERENCES jobs(id)        -- the run wrote a briefing on this job's waiting tasks (policy/briefer.ts); null: it was the policy agent's own
+);
+CREATE INDEX IF NOT EXISTS agent_runs_briefs ON agent_runs(briefs) WHERE briefs IS NOT NULL;
+CREATE TABLE IF NOT EXISTS briefings (      -- the latest on each job's waiting tasks
+  jobId INTEGER PRIMARY KEY REFERENCES jobs(id),
+  runId INTEGER NOT NULL REFERENCES agent_runs(id),
+  at INTEGER NOT NULL,                      -- when the run began: of what has happened since it may know nothing
+  estimate TEXT NOT NULL,                   -- the SELECT that gave each task its row in task_briefings
+  notes TEXT NOT NULL                       -- JSON: [{kind, text}]
+);
+CREATE TABLE IF NOT EXISTS task_briefings ( -- what the latest briefing that was about a task said of it
+  taskId INTEGER PRIMARY KEY REFERENCES tasks(id),
+  attempt INTEGER NOT NULL,                 -- it holds for this one only: of a task that came back since, it does not know why
+  kind TEXT NOT NULL,
+  memoryMb REAL,                            -- what the task is estimated to need; null if nothing told it
+  basis TEXT NOT NULL                       -- what that goes by, in the model's words
 );
 CREATE TABLE IF NOT EXISTS agent_steps (    -- the model's answers in a run, each written as soon as its tools have run
   runId INTEGER NOT NULL REFERENCES agent_runs(id),
@@ -783,6 +801,41 @@ export interface ByAgent {
   reason: string;
 }
 
+/** What a small model wrote about a job's waiting tasks: see policy/briefer.ts. */
+export interface Briefing {
+  runId: number;
+  /** When that run began. */
+  at: number;
+  /** The SELECT that gave each task its estimate. */
+  estimate: string;
+  notes: BriefingNote[];
+}
+/** What there is to say of a kind of tasks beyond the numbers. */
+export interface BriefingNote {
+  kind: string;
+  text: string;
+}
+
+/** What the briefing says of one task. */
+export interface Estimate {
+  taskId: number;
+  attempt: number;
+  kind: string;
+  /** Null if nothing told it: then what the task declares is booked. */
+  memoryMb: number | null;
+  basis: string;
+}
+
+/** Waiting tasks of a job that the briefing takes for one kind, or that it does not know yet (`kind` null). */
+export interface WaitingKind {
+  kind: string | null;
+  tasks: number;
+  /** How many of them came back after an attempt or from a machine's queue, by why they did last. */
+  cameBack: Record<string, number>;
+  /** What they are estimated to need, in MB, as far as that is known; null if it is of none. */
+  memoryMb: { lowest: number; median: number; highest: number } | null;
+}
+
 /** What tasks were seen to use at most, in MB. */
 export interface TaskPeaks {
   /** Finished tasks whose peak was measured; the next three are of these. */
@@ -988,6 +1041,8 @@ export interface AgentRun {
   /** What the tokens cost at the API's prices of then, in US dollars; null unless it is known of every step. A ChatGPT subscription is not charged for each run. */
   costUsd: number | null;
   changes: AgentLogEntry[];
+  /** The job whose waiting tasks it wrote a briefing on; null if it was a run of the policy agent itself. */
+  briefs: number | null;
 }
 
 export interface AgentToolCall {
@@ -1029,7 +1084,7 @@ export interface AgentEvent {
   event: PolicyEvent;
 }
 
-/** Runs that concern a job, a user or a session: woken by an event about it, or with a change to it. */
+/** Runs that concern a job, a user or a session: woken by an event about it, with a change to it, or that wrote a briefing on it. */
 export interface AgentRunFilter {
   job?: number;
   user?: string;
@@ -1372,11 +1427,16 @@ const taskOf = (dir: string): number => Number.parseInt(dir.split("/").at(-1)!);
 
 /** Of a task: it is on a partition, and Slurm has not been seen to start it. */
 const WAITS_IN_SLURM = "(state = 'running' AND startedAt IS NULL AND machine IN (SELECT name FROM machines WHERE slurm IS NOT NULL))";
-/** Of a task: with this much memory booked for it, or what it declares if that is null, it needs no more than one of a JSON list of what `admits` returns allows. */
+/** Of a task that is put in a queue: what is booked for it, the amount given (null if none is), else what its briefing says, else what it declares. */
+const booking = (given: string) =>
+  `coalesce(${given}, (SELECT b.memoryMb FROM task_briefings b WHERE b.taskId = tasks.id AND b.attempt = tasks.attempt), tasks.memoryMb)`;
+/** Of a task: with this much memory booked for it it needs no more than one of a JSON list of what `admits` returns allows. */
 const fitsOneOf = (memoryMb: string, list: string) =>
-  `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND coalesce(${memoryMb}, memoryMb) <= f.value ->> 'memoryMb'
+  `EXISTS (SELECT 1 FROM json_each(${list}) f WHERE cores <= f.value ->> 'cores' AND ${memoryMb} <= f.value ->> 'memoryMb'
      AND gpus <= f.value ->> 'gpus' AND diskMb <= f.value ->> 'diskMb'
      AND coalesce(estimateMinutes <= f.value ->> 'maxMinutes', 1))`;
+/** Of a task: its index is in a JSON list, which is null if any will do. In two forms, as SQLite looks tasks up by their index only in the first. */
+const among = (list: string, given: unknown[] | undefined) => (given ? `idx IN (SELECT value FROM json_each(${list}))` : `${list} IS NULL`);
 /** What is read of a task (`Store.toTask`). */
 const TASK_COLUMNS = `tasks.*, ${WAITS_IN_SLURM} AS waitsInSlurm`;
 
@@ -1511,10 +1571,13 @@ function stepsFor(path: string): string[] {
 
 export class Store {
   private db: DatabaseSync;
+  /** Of its file. */
+  readonly path: string;
 
   /** Converts a database of an earlier version in place; throws a `SchemaVersionError` if it cannot. */
   constructor(path: string) {
     const steps = stepsFor(path);
+    this.path = path;
     this.db = new DatabaseSync(path);
     // The settings hold the policy agent's API key: the file is for the head's account only.
     chmodSync(path, 0o600);
@@ -2166,24 +2229,6 @@ export class Store {
     return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE taskId = ?", taskId)!.n;
   }
 
-  /**
-   * Tasks in the global queue that had to leave a machine: stopped, lost, not
-   * started, or too large for it. At most `limit` of them after the first
-   * `skip`, those that memory was the reason for first, then the latest; and
-   * how many there are in all (0 also if none is left after those skipped).
-   */
-  tasksSentBack(limit: number, skip = 0): { total: number; tasks: Task[] } {
-    const rows = this.all<Row & { total: number }>(
-      `SELECT t.*, s.total FROM (
-         SELECT e.taskId, max(e.id) AS last, max(e.reason IN ('low_memory', 'memory_limit', 'too_large')) AS memory, count(*) OVER () AS total
-         FROM task_events e JOIN tasks q ON q.id = e.taskId WHERE e.${SENT_BACK} AND q.state = 'queued'
-         GROUP BY e.taskId ORDER BY memory DESC, last DESC LIMIT ? OFFSET ?
-       ) s JOIN tasks t ON t.id = s.taskId ORDER BY s.memory DESC, s.last DESC`,
-      limit, skip,
-    );
-    return { total: rows[0]?.total ?? 0, tasks: rows.map(({ total: _, ...r }) => this.toTask(r)) };
-  }
-
   getTask(id: number): Task | undefined {
     const r = this.get<Row>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`, id);
     return r && this.toTask(r);
@@ -2406,26 +2451,26 @@ export class Store {
   // ---- the machines' queues
 
   /**
-   * Puts up to `count` queued tasks of a job, in submission order and within
-   * the given range of indices, at the end of a machine's queue, and books
-   * `memoryMb` there for each of them, or what the task declares if that is
-   * not given; on a partition Slurm is asked for `askMinutes` for each, if
-   * given. Only those that need no more than one of `fit` allows, by their
+   * Puts up to `count` queued tasks of a job, in submission order and only
+   * those with one of `indices` if given, at the end of a machine's queue, and
+   * books `memoryMb` there for each of them, or if that is not given what its
+   * briefing says, or what it declares if it has none; on a partition Slurm is
+   * asked for `askMinutes` for each, if given. Only those that need no more than one of `fit` allows, by their
    * booking; the others stay queued. Returns how many were put there.
    */
-  enqueue(e: { machine: string; jobId: number; count: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; askMinutes?: number; fit: ReturnType<typeof admits>; by?: ByAgent }): number {
+  enqueue(e: { machine: string; jobId: number; count: number; indices?: number[] | undefined; memoryMb?: number | undefined; askMinutes?: number | undefined; fit: ReturnType<typeof admits>; by?: ByAgent }): number {
     return this.transaction(() => {
       const now = Date.now();
       const waited = this.get("SELECT 1 FROM tasks WHERE jobId = ? AND state = 'pending'", e.jobId) !== undefined;
       const { last } = this.queueEnds(e.machine);
       const tasks = this.run(
-        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = coalesce(?7, memoryMb), askMinutes = ?10
+        `UPDATE tasks SET state = 'pending', machine = ?1, queuePos = ?2 + s.n, enqueuedAt = ?3, bookedMemoryMb = ${booking("?6")}, askMinutes = ?9
          FROM (SELECT id, row_number() OVER (ORDER BY idx) AS n FROM tasks
-               WHERE jobId = ?4 AND state = 'queued' AND idx BETWEEN ?5 AND ?6
-                 AND ${fitsOneOf("?7", "?8")}
-               ORDER BY idx LIMIT ?9) AS s
+               WHERE jobId = ?4 AND state = 'queued' AND ${among("?5", e.indices)}
+                 AND ${fitsOneOf(booking("?6"), "?7")}
+               ORDER BY idx LIMIT ?8) AS s
          WHERE tasks.id = s.id`,
-        e.machine, last, now, e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER,
+        e.machine, last, now, e.jobId, e.indices ? JSON.stringify(e.indices) : null,
         e.memoryMb ?? null, JSON.stringify(e.fit), e.count, e.askMinutes ?? null,
       ).changes;
       if (tasks === 0) return 0;
@@ -2490,32 +2535,18 @@ export class Store {
     return this.get<{ n: number }>("SELECT count(*) AS n FROM task_events WHERE jobId = ? AND reason = 'time_limit'", jobId)!.n;
   }
 
-  /** What a job's tasks were seen to use, of all together or `byProgram` (fingerprint), the programs with the most measured tasks first. */
-  taskPeaks(jobId: number): TaskPeaks;
-  taskPeaks(jobId: number, byProgram: { limit: number }): ({ program: string } & TaskPeaks)[];
-  taskPeaks(jobId: number, byProgram?: { limit: number }): TaskPeaks | ({ program: string } & TaskPeaks)[] {
-    // Read from the index tasks_job_state alone, which has a program's tasks of one state together.
-    const program = byProgram ? "fingerprint" : "''";
-    const rows = this.all<{ program: string } & TaskPeaks>(
-      `WITH finished AS (
-         SELECT program, max(n) AS measured, avg(mb) FILTER (WHERE place IN ((n + 1) / 2, n / 2 + 1)) AS medianMb, max(mb) AS highestMb, count(*) FILTER (WHERE mb > memoryMb) AS aboveDeclared
-         FROM (SELECT ${program} AS program, peakMemoryMb AS mb, memoryMb, row_number() OVER (PARTITION BY ${program} ORDER BY peakMemoryMb) AS place, count(*) OVER (PARTITION BY ${program}) AS n
-               FROM tasks WHERE jobId = ?1 AND ${MEASURED})
-         GROUP BY program
-       ), live AS (
-         SELECT ${program} AS program, max(peakMemoryMb) AS runningMb FROM tasks WHERE jobId = ?1 AND state = 'running' AND peakMemoryMb > 0 GROUP BY 1
-       ), stopped AS (
-         SELECT ${program} AS program, count(*) AS n FROM task_events e JOIN tasks t ON t.id = e.taskId WHERE e.jobId = ?1 AND e.reason IN ('low_memory', 'memory_limit') GROUP BY 1
-       )
-       SELECT p.program, coalesce(f.measured, 0) AS measured, f.medianMb, f.highestMb, coalesce(f.aboveDeclared, 0) AS aboveDeclared, l.runningMb, coalesce(s.n, 0) AS stoppedForMemory
-       FROM (SELECT program FROM finished UNION SELECT program FROM live UNION SELECT program FROM stopped) p
-         LEFT JOIN finished f USING (program) LEFT JOIN live l USING (program) LEFT JOIN stopped s USING (program)
-       ORDER BY measured DESC, p.program LIMIT ?2`,
-      jobId, byProgram?.limit ?? 1,
-    );
-    if (byProgram) return rows;
-    const { program: _, ...all } = rows[0] ?? { program: "", measured: 0, medianMb: null, highestMb: null, aboveDeclared: 0, runningMb: null, stoppedForMemory: 0 };
-    return all;
+  /** What a job's tasks were seen to use. */
+  taskPeaks(jobId: number): TaskPeaks {
+    // Read from the index tasks_job_state alone, which has a job's tasks of one state together.
+    return this.get<TaskPeaks & Row>(
+      `SELECT f.*, (SELECT max(peakMemoryMb) FROM tasks WHERE jobId = ?1 AND state = 'running' AND peakMemoryMb > 0) AS runningMb,
+         (SELECT count(*) FROM task_events WHERE jobId = ?1 AND reason IN ('low_memory', 'memory_limit')) AS stoppedForMemory
+       FROM (
+         SELECT count(*) AS measured, avg(mb) FILTER (WHERE place IN ((n + 1) / 2, n / 2 + 1)) AS medianMb, max(mb) AS highestMb, count(*) FILTER (WHERE mb > memoryMb) AS aboveDeclared
+         FROM (SELECT peakMemoryMb AS mb, memoryMb, row_number() OVER (ORDER BY peakMemoryMb) AS place, count(*) OVER () AS n FROM tasks WHERE jobId = ?1 AND ${MEASURED})
+       ) f`,
+      jobId,
+    )!;
   }
 
   /**
@@ -2602,11 +2633,11 @@ export class Store {
     );
   }
 
-  /** How many queued tasks of a job, within the range of indices, need more than any of `fit` allows, with `memoryMb` booked for each as for `enqueue`. */
-  countTooLarge(e: { jobId: number; firstIndex?: number; lastIndex?: number; memoryMb?: number; fit: ReturnType<typeof admits> }): number {
+  /** How many queued tasks of a job, of those with one of `indices` if given, need more than any of `fit` allows, with the booking of each as for `enqueue`. */
+  countTooLarge(e: { jobId: number; indices?: number[] | undefined; memoryMb?: number | undefined; fit: ReturnType<typeof admits> }): number {
     return this.get<{ n: number }>(
-      `SELECT count(*) AS n FROM tasks WHERE jobId = ?1 AND state = 'queued' AND idx BETWEEN ?2 AND ?3 AND NOT ${fitsOneOf("?4", "?5")}`,
-      e.jobId, e.firstIndex ?? 0, e.lastIndex ?? Number.MAX_SAFE_INTEGER, e.memoryMb ?? null, JSON.stringify(e.fit),
+      `SELECT count(*) AS n FROM tasks WHERE jobId = ?1 AND state = 'queued' AND ${among("?2", e.indices)} AND NOT ${fitsOneOf(booking("?3"), "?4")}`,
+      e.jobId, e.indices ? JSON.stringify(e.indices) : null, e.memoryMb ?? null, JSON.stringify(e.fit),
     )!.n;
   }
 
@@ -3583,6 +3614,77 @@ export class Store {
 
   // ---- policy agent runs and log
 
+  // ---- briefings: what a small model wrote for the policy agent about each job's waiting tasks
+
+  /**
+   * The jobs on whose waiting tasks a briefing is to be written, as there is
+   * none, or something has happened since the last one that it does not know of:
+   * tasks came or came back, or some ended, whose records tell more. Not
+   * those whose briefing is of after `since`, nor those their owners hold.
+   */
+  jobsToBrief(since: number): number[] {
+    return this.all<{ id: number }>(
+      `SELECT j.id FROM jobs j LEFT JOIN briefings b ON b.jobId = j.id
+       WHERE j.held = 0 AND j.cancelled = 0 AND (b.at IS NULL OR b.at <= ?)
+         AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'queued')
+         AND (b.at IS NULL
+           OR EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND finishedAt >= b.at)
+           OR EXISTS (SELECT 1 FROM tasks t WHERE jobId = j.id AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)))
+       ORDER BY j.id`,
+      since,
+    ).map((r) => r.id);
+  }
+
+  getBriefing(jobId: number): Briefing | undefined {
+    const r = this.get<Row>("SELECT runId, at, estimate, notes FROM briefings WHERE jobId = ?", jobId);
+    return r && ({ ...r, notes: JSON.parse(r.notes as string) } as unknown as Briefing);
+  }
+
+  /** Records what a run wrote, in place of the job's last briefing. Returns how many of its waiting tasks had none that held for them. */
+  addBriefing(jobId: number, { tasks, ...b }: Omit<Briefing, "at"> & { tasks: Estimate[] }): number {
+    return this.transaction(() => {
+      this.run(
+        `INSERT INTO briefings (jobId, runId, at, estimate, notes) VALUES (?1, ?2, (SELECT startedAt FROM agent_runs WHERE id = ?2), ?3, ?4)
+         ON CONFLICT (jobId) DO UPDATE SET runId = excluded.runId, at = excluded.at, estimate = excluded.estimate, notes = excluded.notes`,
+        jobId, b.runId, b.estimate, JSON.stringify(b.notes),
+      );
+      const unknown = () => this.get<{ n: number }>(
+        "SELECT count(*) AS n FROM tasks t WHERE jobId = ? AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)",
+        jobId,
+      )!.n;
+      const before = unknown();
+      // Also of those that were put in a queue meanwhile: they may be taken out again.
+      this.run(
+        `INSERT INTO task_briefings (taskId, attempt, kind, memoryMb, basis)
+         SELECT value ->> 'taskId', value ->> 'attempt', value ->> 'kind', value ->> 'memoryMb', value ->> 'basis' FROM json_each(?)
+         WHERE true ON CONFLICT (taskId) DO UPDATE SET attempt = excluded.attempt, kind = excluded.kind, memoryMb = excluded.memoryMb, basis = excluded.basis`,
+        JSON.stringify(tasks),
+      );
+      return before - unknown();
+    });
+  }
+
+  /** A job's tasks in the global queue as they are now, by kind, the largest kinds first and last those that no briefing knows. */
+  waitingByKind(jobId: number): WaitingKind[] {
+    const rows = this.all<{ kind: string | null; why: string | null; memoryMb: number | null; tasks: number }>(
+      `SELECT b.kind, b.memoryMb, (SELECT reason FROM task_events WHERE id = (SELECT max(id) FROM task_events WHERE taskId = t.id AND ${SENT_BACK})) AS why, count(*) AS tasks
+       FROM tasks t LEFT JOIN task_briefings b ON b.taskId = t.id AND b.attempt = t.attempt
+       WHERE t.jobId = ? AND t.state = 'queued' GROUP BY 1, 2, 3 ORDER BY b.memoryMb`,
+      jobId,
+    );
+    const kinds = [...Map.groupBy(rows, (r) => r.kind)].map(([kind, of]): WaitingKind => {
+      const tasks = of.reduce((n, r) => n + r.tasks, 0);
+      const cameBack: Record<string, number> = {};
+      for (const { why, tasks } of of) if (why !== null) cameBack[why] = (cameBack[why] ?? 0) + tasks;
+      const known = of.flatMap((r) => (r.memoryMb === null ? [] : [{ mb: r.memoryMb, tasks: r.tasks }]));
+      const half = known.reduce((n, r) => n + r.tasks, 0) / 2;
+      let place = 0;
+      const memoryMb = known.length ? { lowest: known[0]!.mb, median: known.find((r) => (place += r.tasks) >= half)!.mb, highest: known.at(-1)!.mb } : null;
+      return { kind, tasks, cameBack, memoryMb };
+    });
+    return kinds.sort((a, b) => Number(a.kind === null) - Number(b.kind === null) || b.tasks - a.tasks);
+  }
+
   // ---- the policy agent: the events that wake it, its runs, and what it changed
 
   /**
@@ -3648,15 +3750,17 @@ export class Store {
     });
   }
 
-  /** The runs since the last one that succeeded: failed attempts, and one that may be under way. */
-  private static readonly SINCE_SUCCESS = "id > coalesce((SELECT max(id) FROM agent_runs WHERE finishedAt IS NOT NULL AND error IS NULL), 0)";
+  /** The runs of the policy agent, or of a briefing on this job, since the last one that succeeded: failed attempts, and one that may be under way. */
+  private static readonly sinceSuccess = (briefs: string) =>
+    `briefs IS ${briefs} AND id > coalesce((SELECT max(id) FROM agent_runs WHERE briefs IS ${briefs} AND finishedAt IS NOT NULL AND error IS NULL), 0)`;
 
-  startAgentRun(run: Pick<AgentRunDetail, "provider" | "model" | "instructions" | "prompt"> & { eventIds: number[] }): number {
+  /** `briefs`: the job that it writes a briefing on, if it does. */
+  startAgentRun(run: Pick<AgentRunDetail, "provider" | "model" | "instructions" | "prompt"> & { eventIds: number[]; briefs?: number }): number {
     return this.transaction(() => {
       const { id } = this.run(
-        `INSERT INTO agent_runs (startedAt, attempt, provider, model, instructions, prompt)
-         VALUES (?, (SELECT count(*) + 1 FROM agent_runs WHERE ${Store.SINCE_SUCCESS}), ?, ?, ?, ?)`,
-        Date.now(), run.provider, run.model, run.instructions, run.prompt,
+        `INSERT INTO agent_runs (startedAt, attempt, provider, model, instructions, prompt, briefs)
+         VALUES (?1, (SELECT count(*) + 1 FROM agent_runs WHERE ${Store.sinceSuccess("?6")}), ?2, ?3, ?4, ?5, ?6)`,
+        Date.now(), run.provider, run.model, run.instructions, run.prompt, run.briefs ?? null,
       );
       for (const eventId of run.eventIds) this.run("INSERT INTO agent_run_events (runId, eventId) VALUES (?, ?)", id, eventId);
       return id;
@@ -3685,9 +3789,9 @@ export class Store {
     this.run("UPDATE agent_runs SET finishedAt = ?, error = ? WHERE finishedAt IS NULL", Date.now(), error);
   }
 
-  /** The failed attempts since the last run that succeeded, if any; those with one of the errors `except` do not count. */
+  /** The policy agent's failed attempts since its last run that succeeded, if any; those with one of the errors `except` do not count. */
   agentFailures(...except: string[]): { since: number; attempts: number; error: string } | null {
-    const failed = `FROM agent_runs WHERE ${Store.SINCE_SUCCESS} AND error IS NOT NULL AND error NOT IN (SELECT value FROM json_each(?1))`;
+    const failed = `FROM agent_runs WHERE ${Store.sinceSuccess("NULL")} AND error IS NOT NULL AND error NOT IN (SELECT value FROM json_each(?1))`;
     const r = this.get<{ since: number | null; attempts: number; error: string }>(
       `SELECT min(finishedAt) AS since, count(*) AS attempts, (SELECT error ${failed} ORDER BY id DESC LIMIT 1) AS error ${failed}`,
       JSON.stringify(except),
@@ -3746,11 +3850,11 @@ export class Store {
 
   /** Whether the agent may have changed something because of a session, not only said something, or may be about to: a run in progress may have read it. */
   mayHaveActedOn(sessionId: number): boolean {
-    return this.get("SELECT 1 FROM agent_runs WHERE finishedAt IS NULL") !== undefined || this.changesForSession(sessionId).some((c) => c.action !== "send_message");
+    return this.get("SELECT 1 FROM agent_runs WHERE finishedAt IS NULL AND briefs IS NULL") !== undefined || this.changesForSession(sessionId).some((c) => c.action !== "send_message");
   }
 
   /** The columns of a run as listed: without what it was given, which may be long. */
-  private static readonly RUN_COLUMNS = `id, startedAt, finishedAt, attempt, provider, model, summary, error,
+  private static readonly RUN_COLUMNS = `id, startedAt, finishedAt, attempt, provider, model, summary, error, briefs,
     (SELECT sum(inputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS inputTokens,
     (SELECT sum(cachedInputTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cachedInputTokens,
     (SELECT sum(cacheWriteTokens) FROM agent_steps WHERE runId = agent_runs.id) AS cacheWriteTokens,
@@ -3780,14 +3884,15 @@ export class Store {
     const conditions = ["1"];
     const args: SQLInputValue[] = [];
     /** Runs given an event, or with a change, whose JSON matches; the condition is written for `COLUMN`. */
-    const about = (condition: string, value: SQLInputValue) => {
+    const about = (condition: string, value: SQLInputValue, briefings?: string) => {
       const on = (column: string) => condition.replaceAll("COLUMN", column);
       conditions.push(`id IN (
         SELECT re.runId FROM agent_run_events re JOIN agent_events e ON e.id = re.eventId WHERE ${on("event")}
-        UNION SELECT runId FROM agent_log WHERE ${on("detail")})`);
-      args.push(value, value);
+        UNION SELECT runId FROM agent_log WHERE ${on("detail")}
+        ${briefings === undefined ? "" : `UNION SELECT id FROM agent_runs WHERE ${briefings}`})`);
+      args.push(value, value, ...(briefings === undefined ? [] : [value]));
     };
-    if (job !== undefined) about("json_extract(COLUMN, '$.jobId') = ?", job);
+    if (job !== undefined) about("json_extract(COLUMN, '$.jobId') = ?", job, "briefs = ?");
     if (session !== undefined) about("json_extract(COLUMN, '$.sessionId') = ?", session);
     // What is about a job or a session may not name its owner.
     if (user !== undefined) {
@@ -3795,6 +3900,7 @@ export class Store {
         `coalesce(json_extract(COLUMN, '$.user'), (SELECT user FROM jobs WHERE jobs.id = json_extract(COLUMN, '$.jobId')),
            (SELECT user FROM sessions WHERE sessions.id = json_extract(COLUMN, '$.sessionId'))) = ? COLLATE NOCASE`,
         user,
+        "briefs IN (SELECT id FROM jobs WHERE user = ? COLLATE NOCASE)",
       );
     }
     return { where: conditions.join(" AND "), args };

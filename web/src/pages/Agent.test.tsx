@@ -11,7 +11,7 @@ import { JobDetail } from "./JobDetail.tsx";
 const run = (id: number, change: Partial<AgentRun> = {}): AgentRun => ({
   id, startedAt: 1_800_000_000_000, finishedAt: 1_800_000_042_000, attempt: 1, provider: "openai", model: "some-model",
   events: [{ type: "job_submitted", jobId: 7, sessionId: 70, messageId: 1, user: "alice", intent: "paper deadline" }],
-  summary: `Summary of ${id}`, error: null, inputTokens: 41_200, cachedInputTokens: 30_000, cacheWriteTokens: 1_100, outputTokens: 310, costUsd: 0.0521, changes: [], ...change,
+  summary: `Summary of ${id}`, error: null, inputTokens: 41_200, cachedInputTokens: 30_000, cacheWriteTokens: 1_100, outputTokens: 310, costUsd: 0.0521, changes: [], briefs: null, ...change,
 });
 const detail = (change: Partial<AgentRunDetail> = {}): AgentRunDetail => ({ ...run(3), instructions: "You are the policy agent", prompt: `## Events ${"x".repeat(5000)}`, steps: [], ...change });
 const alice = { login: "alice", isAdmin: false, createdAt: 0 };

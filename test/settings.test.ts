@@ -232,7 +232,7 @@ describe("the policy agent's models", () => {
     expect(await enabled()).toBe(false);
   });
 
-  it("can each be tested with one call, which is not a run", async () => {
+  it("can each be tested with one call, and one to the model that writes the briefings, which are no runs", async () => {
     const good = new MockLanguageModelV4({ doGenerate: async () => answer });
     const asked: string[] = [];
     const c = testCluster({
@@ -242,10 +242,14 @@ describe("the policy agent's models", () => {
     await addModel(c, claude);
     const test = async (id: number) => (await c.api("admin", "POST", `${MODELS}/${id}/test`)).body;
     expect(await test(1)).toEqual({ ok: true });
-    expect(good.doGenerateCalls).toHaveLength(1);
+    expect(good.doGenerateCalls).toHaveLength(2);
     expect(await test(2)).toEqual({ ok: false, error: "no access for [API key], nor for [API key]" });
     expect(asked).toEqual([claude.apiKey]);
     expect(c.slaim.store.listAgentRuns({ limit: 10 })).toEqual([]);
+
+    const small = testCluster({ agentModel: (m) => (m.model === "tiny" ? new MockLanguageModelV4({ doGenerate: async () => Promise.reject(new Error("no such model")) }) : good) });
+    await addModel(small, { ...openai, briefingModel: "tiny" });
+    expect((await small.api("admin", "POST", `${MODELS}/1/test`)).body).toEqual({ ok: false, error: "tiny, which is to write the briefings, did not answer, while the agent's own model did: no such model" });
   });
 });
 

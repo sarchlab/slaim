@@ -1,0 +1,203 @@
+/**
+ * Answers questions about the records, in a process of its own (see
+ * records.ts): one request as JSON on stdin, one answer on stdout. So a slow
+ * question does not hold up the head, and is stopped by killing the process.
+ *
+ * The questions are SQL that a model wrote. They are run on a connection that
+ * cannot write, and may read nothing but the views below: not the settings
+ * with the API keys, no tokens, no messages.
+ */
+import { DatabaseSync, constants, type SQLOutputValue } from "node:sqlite";
+import { text } from "node:stream/consumers";
+
+/** What is asked for: SQL to be run on the database at `path`. */
+export interface Request {
+  path: string;
+  /** Then `pool` holds the waiting tasks of this job only. */
+  jobId?: number | undefined;
+  /** Each one SELECT. All of them see the same state. */
+  sql: string[];
+  /** Show no more than so many rows of each, and of their text. Without it all rows are returned, whole. */
+  shown?: { rows: number; characters: number } | undefined;
+  /** Also sum up the waiting tasks of the job. */
+  summary?: boolean | undefined;
+}
+
+type Row = Record<string, SQLOutputValue>;
+export interface Answer {
+  /** Of each question the rows, and how many there are in all. */
+  results: { rows: Row[]; total: number }[];
+  summary?: string;
+}
+
+/** Earlier attempts beyond the latest so many are left out, so that questions do not take longer and longer. */
+const ATTEMPTS = 200_000;
+/** A question may use so much memory. */
+const MEMORY_BYTES = 1024 ** 3;
+
+/** The attempts of tasks that are over, by the event that ended them. */
+const ENDED = "e.ranMs IS NOT NULL AND e.state <> 'running'";
+
+/**
+ * What models may read. Times are UTC. The prompts explain the columns: see
+ * `VIEWS` in records.ts. What the waiting tasks declare of memory is not
+ * there: often a guess for all alike, the model for briefings took it for the
+ * least that they need, whatever the records said.
+ */
+const views = (jobId: number | undefined) => `
+CREATE TEMP VIEW jobs AS SELECT id, name, user, held, datetime(createdAt / 1000, 'unixepoch') AS submittedAt FROM main.jobs;
+CREATE TEMP VIEW pool AS
+  SELECT t.jobId AS job, t.idx, t.attempt, t.command, t.env, t.cores, t.gpus, t.diskMb, t.estimateMinutes AS declaredMinutes,
+    (SELECT count(*) FROM main.task_events WHERE taskId = t.id AND reason = 'started') AS timesRun,
+    b.reason AS cameBackFor, b.machine AS cameBackFrom, round(coalesce(b.memoryMb, b.peakMemoryMb)) AS usedThenMb, round(b.ranMs / 60000.0, 1) AS ranThenMinutes, b.askedMinutes AS askedThenMinutes,
+    s.kind, s.memoryMb AS needsMemoryMb, s.basis
+  FROM main.tasks t
+    LEFT JOIN main.task_events b ON b.id = (SELECT max(id) FROM main.task_events WHERE taskId = t.id
+      AND reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'too_large', 'access_lost'))
+    LEFT JOIN main.task_briefings s ON s.taskId = t.id AND s.attempt = t.attempt
+  WHERE t.state = 'queued'${jobId === undefined ? "" : ` AND t.jobId = ${Number(jobId)}`};
+CREATE TEMP VIEW runs AS
+  SELECT t.jobId AS job, t.idx, e.attempt, t.command, t.env, t.cores, t.gpus, e.machine, iif(e.reason = 'exited', e.state, e.reason) AS outcome,
+    round(coalesce(e.peakMemoryMb, e.memoryMb)) AS peakMemoryMb, e.bookedMemoryMb, round(e.ranMs / 60000.0, 1) AS minutes, e.askedMinutes, e.exitCode,
+    iif(e.state = 'failed', t.errorLine, NULL) AS error, iif(e.state = 'failed', t.failureKey, NULL) AS failureKey, datetime(e.at / 1000, 'unixepoch') AS endedAt
+  FROM main.task_events e JOIN main.tasks t ON t.id = e.taskId
+  WHERE ${ENDED} AND e.id >= (SELECT coalesce(min(id), 0) FROM (SELECT id FROM main.task_events e WHERE ${ENDED} ORDER BY id DESC LIMIT ${ATTEMPTS}));`;
+
+/** Opens the database so that only the views can be read, and nothing written. */
+function open({ path, jobId }: Request): DatabaseSync {
+  const db = new DatabaseSync(path, { readOnly: true });
+  // What does not fit in memory would go to files, which a service may not be able to write.
+  db.exec(`PRAGMA temp_store = MEMORY; PRAGMA hard_heap_limit = ${MEMORY_BYTES}; PRAGMA busy_timeout = 5000;`);
+  db.exec(views(jobId));
+  // All questions see the same state.
+  db.exec("BEGIN");
+
+  // The columns that the views themselves read are all that may be read of the database, by whatever way.
+  const allowed = new Set<string>();
+  db.setAuthorizer((action, table, column, database) => {
+    if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`);
+    return constants.SQLITE_OK;
+  });
+  for (const view of ["jobs", "pool", "runs"]) db.prepare(`SELECT * FROM ${view}`);
+  db.setAuthorizer((action, a, b, database) => {
+    switch (action) {
+      case constants.SQLITE_SELECT:
+      case constants.SQLITE_RECURSIVE:
+        return constants.SQLITE_OK;
+      case constants.SQLITE_FUNCTION:
+        return b === "load_extension" ? constants.SQLITE_DENY : constants.SQLITE_OK;
+      case constants.SQLITE_READ:
+        // Without a column only the number of rows is read. What `json_each` and the like return comes from what was read.
+        return b === "" || database === "temp" || a === "json_each" || a === "json_tree" || allowed.has(`${a}.${b}`) ? constants.SQLITE_OK : constants.SQLITE_DENY;
+      default:
+        return constants.SQLITE_DENY;
+    }
+  });
+  return db;
+}
+
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).toWellFormed()}…` : s);
+/** Of an error the end tells as much as the beginning. */
+const middleCut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n / 2).toWellFormed()} … ${s.slice(-n / 2).toWellFormed()}` : s);
+/** A long text in a row is cut, so that one row can always be shown. */
+const shortened = (row: Row, n: number): Row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "string" ? cut(v, n) : v]));
+
+function ask(db: DatabaseSync, sql: string, shown: Request["shown"]): Answer["results"][number] {
+  const rows: Row[] = [];
+  let total = 0;
+  let room = shown?.characters ?? Infinity;
+  for (const row of db.prepare(sql).iterate() as Iterable<Row>) {
+    total++;
+    if (!shown) rows.push(row);
+    else if (rows.length < shown.rows && room > 0) {
+      const short = shortened(row, shown.characters / 4);
+      rows.push(short);
+      room -= JSON.stringify(short).length;
+    }
+  }
+  return { rows, total };
+}
+
+// ---- the summary: facts that a program can say of any job's waiting tasks, without knowing what they are
+
+const SHOWN = { command: 600, value: 60, example: 24, tasks: 15, errors: 10, variables: 40 };
+
+const table = (head: string[], rows: (string | number | null)[][]) =>
+  [head, head.map(() => "---"), ...rows].map((r) => `| ${r.map((x) => String(x ?? "").replaceAll(/\s+/g, " ").replaceAll("|", "\\|")).join(" | ")} |`).join("\n");
+
+function summary(db: DatabaseSync, jobId: number): string {
+  const all = (sql: string, ...args: number[]) => db.prepare(sql).all(...args) as Row[];
+  /** How many tasks have each value of each variable; with `only` of these variables. */
+  const values = (from: string, only?: Set<string>) => {
+    const of = new Map<string, Map<string, number>>();
+    for (const { env } of db.prepare(`SELECT env FROM ${from}`).iterate() as Iterable<{ env: string }>) {
+      for (const [name, value] of Object.entries(JSON.parse(env) as Record<string, string>)) {
+        if (only && !only.has(name)) continue;
+        let counts = of.get(name);
+        if (!counts) of.set(name, (counts = new Map()));
+        counts.set(value, (counts.get(value) ?? 0) + 1);
+      }
+    }
+    return of;
+  };
+
+  const { tasks, fresh, commands, unlike } = all(
+    "SELECT count(*) AS tasks, sum(timesRun = 0) AS fresh, count(DISTINCT command) AS commands, count(DISTINCT cores || ' ' || gpus) AS unlike FROM pool",
+  )[0] as { tasks: number; fresh: number; commands: number; unlike: number };
+  const { cores, gpus } = all("SELECT cores, gpus FROM pool LIMIT 1")[0] ?? {};
+  const here = values("pool");
+  const varying = [...here].filter(([, counts]) => counts.size > 1 || [...counts.values()][0]! < tasks).sort((a, b) => a[1].size - b[1].size).slice(0, SHOWN.variables);
+  const before = values("runs", new Set(varying.map(([name]) => name)));
+  // Those that can stand in a table of examples.
+  const short = varying.map(([name]) => name).filter((name) => [...here.get(name)!.keys()].every((v) => v.length <= SHOWN.value)).slice(0, 12);
+  // Spread over the job, the same each time.
+  const some = (which: string) => all(`SELECT * FROM pool WHERE ${which} ORDER BY (idx * 7919) % 100003 LIMIT ${SHOWN.tasks}`);
+
+  const back = all("SELECT cameBackFor, cameBackFrom, count(*) AS n, min(usedThenMb) AS low, max(usedThenMb) AS high, min(ranThenMinutes) AS short, max(ranThenMinutes) AS long FROM pool WHERE cameBackFor IS NOT NULL GROUP BY 1, 2 ORDER BY n DESC");
+  const outcomes = all("SELECT outcome, machine, count(*) AS n, max(endedAt) AS latest FROM runs WHERE job = ? GROUP BY 1, 2 ORDER BY 2, n DESC", jobId);
+  const errors = all(`SELECT error, exitCode, count(*) AS n, group_concat(DISTINCT machine) AS machines, max(endedAt) AS latest, max(idx) AS example FROM runs WHERE job = ? AND outcome = 'failed' GROUP BY failureKey ORDER BY n DESC LIMIT ${SHOWN.errors}`, jobId);
+  const range = (low: SQLOutputValue | undefined, high: SQLOutputValue | undefined) => (low == null ? "" : low === high ? `${low}` : `${low} to ${high}`);
+
+  return [
+    `${tasks} tasks of job ${jobId} wait, ${fresh} of them never ran. They have ${commands === 1 ? "one and the same command" : `${commands} different commands`}, and ${unlike === 1 ? `each asks for ${cores} cores and ${gpus} GPUs` : "ask for different numbers of cores and GPUs"}.`,
+    "",
+    commands === 1 ? "The command, its beginning:" : "One of the commands, its beginning:",
+    "",
+    "```",
+    cut((all("SELECT command FROM pool ORDER BY idx LIMIT 1")[0]?.command as string | undefined) ?? "", SHOWN.command),
+    "```",
+    ...(varying.length
+      ? [
+          "", "Variables in `env` that differ between them, and how many of their values also occur in `runs`:", "",
+          table(["Variable", "Different values", "Also in runs", "Commonest (tasks)"], varying.map(([name, counts]) => [
+            name, counts.size, [...counts.keys()].filter((v) => before.get(name)?.has(v)).length,
+            [...counts].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([v, n]) => `${cut(v, SHOWN.example)} (${n})`).join(", "),
+          ])),
+        ]
+      : []),
+    ...(back.length
+      ? ["", "Those that came back, by why and from where:", "", table(["Why", "Machine", "Tasks", "Memory then (MB)", "Had run (minutes)"], back.map((r) => [r.cameBackFor, r.cameBackFrom, r.n, range(r.low, r.high), range(r.short, r.long)] as (string | number | null)[]))]
+      : []),
+    ...(outcomes.length
+      ? ["", "How all attempts of this job ended so far, by machine:", "", table(["Machine", "Outcomes", "Latest"], [...Map.groupBy(outcomes, (r) => r.machine)].map(([machine, of]) => [machine as string, of.map((r) => `${r.outcome} ${r.n}`).join(", "), of.map((r) => String(r.latest)).sort().at(-1)!]))]
+      : []),
+    ...(errors.length
+      ? ["", "Its failed tasks, by the last line that they wrote, those together in which it differs only in numbers, paths and the like:", "", table(["Last line", "Exit code", "Tasks", "Machines", "Latest", "One of them (idx)"], errors.map((r) => [middleCut(String(r.error ?? ""), 200), r.exitCode, r.n, cut(String(r.machines), 200), r.latest, r.example] as (string | number | null)[]))]
+      : []),
+    "", "Some of the waiting tasks:", "",
+    table(["idx", ...(commands === 1 ? [] : ["command"]), ...short, "timesRun", "cameBackFor", "usedThenMb"], [...some("timesRun > 0"), ...some("timesRun = 0")].map((r) => {
+      const env = JSON.parse(r.env as string) as Record<string, string>;
+      return [r.idx, ...(commands === 1 ? [] : [cut(r.command as string, 120)]), ...short.map((name) => env[name] ?? null), r.timesRun, r.cameBackFor, r.usedThenMb] as (string | number | null)[];
+    })),
+  ].join("\n");
+}
+
+const request = JSON.parse(await text(process.stdin)) as Request;
+let answer: Answer | { error: string };
+try {
+  const db = open(request);
+  answer = { results: request.sql.map((sql) => ask(db, sql, request.shown)), ...(request.summary ? { summary: summary(db, request.jobId!) } : {}) };
+} catch (e) {
+  answer = { error: (e as Error).message };
+}
+process.stdout.write(JSON.stringify(answer));

@@ -54,7 +54,7 @@ The server is one Node.js process on one machine, the head, with a SQLite databa
 
 ## Try it
 
-With Node.js 24 or newer, git and an SSH client:
+With Node.js 24.10 or newer, git and an SSH client:
 
 ```sh
 git clone --branch v0.1.4 https://github.com/sarchlab/slaim && cd slaim
@@ -70,7 +70,7 @@ workers and the agent's model are fakes.
 
 ## Install
 
-This is the short path, for a head on Linux with git, an SSH client, and Node.js 24 at
+This is the short path, for a head on Linux with git, an SSH client, and Node.js 24.10 or newer at
 `/usr/bin/node`. [docs/install.md](docs/install.md) explains each step, and what to do on macOS.
 
 ```sh

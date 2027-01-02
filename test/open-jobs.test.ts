@@ -309,7 +309,7 @@ function everyKindOfJob(store: Store): void {
         store.cancelTask(t.id);
         continue;
       }
-      store.enqueue({ machine: "m1", jobId, count: 1, firstIndex: t.idx, lastIndex: t.idx, fit });
+      store.enqueue({ machine: "m1", jobId, count: 1, indices: [t.idx], fit });
       if (t.command === "pending") continue;
       store.startTask(t.id);
       if (t.command !== "running") store.finishTask(t.id, t.command === "failed" ? 1 : 0);
