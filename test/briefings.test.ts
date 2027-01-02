@@ -354,6 +354,36 @@ describe("a briefing", () => {
     expect(await briefed(c)).toEqual([2, 2, 1].map((tasks) => ({ type: "tasks_briefed", jobId: 1, tasks })));
   });
 
+  it("goes by what users said: its owner in sessions that count now, and the admins; and is renewed when that changes", async () => {
+    const { c, small } = withBriefer(write(), write(), write());
+    await addModel(c);
+    const { store } = c.slaim;
+    c.slaim.settings.get = ((get) => (section: any) => (section === "agent" ? { ...(get(section) as object), wakeMinutes: 0 } : get(section)))(c.slaim.settings.get.bind(c.slaim.settings)) as typeof c.slaim.settings.get;
+    const starts = (user: string, text: string) => store.startSession(user, { text, token: null }).sessionId;
+    store.resolveSession(starts("alice", "what runs now?"), "done", "Nothing.", 1);
+    const lasting = starts("Alice", "version 5 needs a third less");
+    store.resolveSession(lasting, "lasting", "The briefings go by it.", 1);
+    starts("bob", "mine need more");
+    store.setGlobalNote("All simulators need less at night.");
+    store.createJob({ ...sized(1), intent: "small ones" });
+    const prompt = (n: number) => (small.doGenerateCalls[n]!.prompt[1] as any).content[0].text as string;
+    await brief(c);
+    for (const part of ["small ones", "version 5 needs a third less", "All simulators need less at night."]) expect(prompt(0), part).toContain(part);
+    for (const part of ["what runs now?", "mine need more"]) expect(prompt(0), part).not.toContain(part);
+
+    store.addMessage(lasting, { author: "alice", text: "no, a quarter" });
+    await brief(c);
+    expect(prompt(1)).toContain("no, a quarter");
+    starts("bob", "and more");
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(2);
+    store.endSession(lasting, "withdrawn", "by its user");
+    await brief(c);
+    expect(prompt(2)).not.toContain("a third less");
+    await brief(c);
+    expect(small.doGenerateCalls).toHaveLength(3);
+  });
+
   it("holds for tasks that came back meanwhile without having run, and not for those that did run", async () => {
     const { store } = testCluster().slaim;
     store.createJob(sized(1, 2, 3));

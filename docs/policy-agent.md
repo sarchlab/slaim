@@ -120,10 +120,11 @@ of all tasks that ran before. It has two parts:
 
 - **Kinds and memory.** Each waiting task gets a kind and an estimate of the memory it
   needs: by what the same task used before, by how memory grows with an argument, or by
-  what tasks of its kind use. Where nothing tells, the estimate stays open.
+  what tasks of its kind use. Where nothing tells, the estimate stays open. What users say
+  of it counts too, see below.
 - **Notes** on whatever is out of the ordinary: what came back and why, what ran out of
   time, what fails on which machine and with which error, what was lost with a machine, what
-  the job's owner said about some of the tasks, what is uncertain.
+  users said about some of the tasks, what is uncertain.
 
 The agent sees the kinds, with how many tasks of each wait, came back and why, and what
 they need; and the notes. From that it decides, task by task or kind by kind, where they
@@ -136,14 +137,24 @@ wrote it on the Policy agent page.
 
 - A job gets a briefing when its tasks begin to wait, in turn with other jobs: Slaim looks
   every 10 seconds, and writing one takes some minutes. While tasks wait it gets a new one
-  when some were added, came back or ended, or a user wrote in its session, at most once in
-  the minutes between routine runs.
+  when some were added, came back or ended, or what was said about it changed, at most once
+  in the minutes between routine runs.
 - An estimate counts for one attempt: a task that comes back is briefed again. Until then
   the agent sees it among those that are not briefed yet, and can place it nevertheless,
   by the records.
 - Briefings are written one at a time, beside the agent's own runs, which never wait for them.
   If one fails, or has no answer after 20 minutes, the next model of the list tries, and in
   the end the agent's own.
+
+The records do not know that a program has changed. If a new version needs less memory, or
+more, say so in plain words, such as "version 5 uses about a third less memory":
+
+- in the job's intent, or later as a message on its page, for that job;
+- in a session that you start on the Policy agent page, for all your jobs, until you end it;
+- in the global note, as an admin, for all jobs. A change of it counts from the next briefing.
+
+The estimates follow, and a note says so. Once tasks of the new version have run, what they
+used counts.
 
 The model is `gpt-6-luna` at OpenAI and with a ChatGPT subscription; at another provider, or
 a server at a base URL, it is the agent's own model. "Model for briefings", in the settings of

@@ -3618,8 +3618,8 @@ export class Store {
    * The jobs on whose waiting tasks a briefing is to be written, as there is
    * none, or something has happened since the last one that it does not know of:
    * tasks came or came back, or some ended, whose records tell more, or its
-   * session goes on. Not those whose briefing is of after `since`, nor those
-   * their owners hold.
+   * session goes on, or another one of its owner's goes on or has ended. Not
+   * those whose briefing is of after `since`, nor those their owners hold.
    */
   jobsToBrief(since: number): number[] {
     return this.all<{ id: number }>(
@@ -3628,7 +3628,9 @@ export class Store {
          AND EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND state = 'queued')
          AND (b.at IS NULL
            OR EXISTS (SELECT 1 FROM tasks WHERE jobId = j.id AND finishedAt >= b.at)
-           OR EXISTS (SELECT 1 FROM messages WHERE sessionId = j.sessionId AND author IS NOT NULL AND at >= b.at)
+           OR EXISTS (SELECT 1 FROM sessions s WHERE (s.id = j.sessionId OR (s.user = j.user COLLATE NOCASE AND s.status IN ('open', 'lasting')))
+             AND EXISTS (SELECT 1 FROM messages WHERE sessionId = s.id AND author IS NOT NULL AND at >= b.at))
+           OR EXISTS (SELECT 1 FROM sessions WHERE user = j.user COLLATE NOCASE AND endedAt >= b.at)
            OR EXISTS (SELECT 1 FROM tasks t WHERE jobId = j.id AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM task_briefings WHERE taskId = t.id AND attempt = t.attempt)))
        ORDER BY j.id`,
       since,

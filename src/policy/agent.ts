@@ -173,7 +173,9 @@ ${VIEWS}
   holds. What other users want stays their own session.
 - Answer every open standalone session with resolve_session, in words its user understands; one
   whose awaitingReply is true not yet, only after the reply. If it must also hold for later jobs or
-  at later times, it is lasting. Decline what your tools cannot do.
+  at later times, it is lasting; so is one that tells what its user's tasks need, such as that a new
+  version uses less memory: the briefings go by it as long as it is in force. Decline what your tools
+  cannot do.
 - Answer a message if it needs an answer; none to thanks. What it changes about a session in force,
   say in a new answer with resolve_session.
 - Ask (send_message with question) only if the answer would change what you do: one short message,
