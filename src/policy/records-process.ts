@@ -40,7 +40,7 @@ const ATTEMPTS = 200_000;
 const MEMORY_BYTES = 1024 ** 3;
 
 /** The attempts of tasks that are over, by the event that ended them, also if they did not get as far as to run. */
-const ENDED = "(e.ranMs IS NOT NULL OR e.reason IN ('start_failed', 'machine_lost', 'process_gone')) AND e.state <> 'running'";
+const ENDED = "(e.ranMs IS NOT NULL OR e.reason IN ('start_failed', 'low_memory', 'machine_lost', 'process_gone', 'time_limit', 'memory_limit', 'exited', 'input_missing')) AND e.state <> 'running'";
 /** What Slurm was asked for stands with the event that handed the attempt over, not with the one that ended it. */
 const asked = (ended: string) => `(SELECT max(askedMinutes) FROM main.task_events WHERE taskId = ${ended}.taskId AND attempt = ${ended}.attempt)`;
 
@@ -80,9 +80,9 @@ function open({ path, jobId }: Request): DatabaseSync {
 
   // The columns that the views themselves read are all that may be read of the database, by whatever way.
   const allowed = new Set<string>();
-  const hidden = new Set(["sqlite_master", "sqlite_schema", ...db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => t.name as string)]);
+  const hidden = new Set(["sqlite_master", "sqlite_schema", ...db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((t) => (t.name as string).toLowerCase())]);
   db.setAuthorizer((action, table, column, database) => {
-    if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`), hidden.delete(table!);
+    if (action === constants.SQLITE_READ && database === "main") allowed.add(`${table}.${column}`), hidden.delete(table!.toLowerCase());
     return constants.SQLITE_OK;
   });
   for (const view of ["jobs", "pool", "runs"]) db.prepare(`SELECT * FROM ${view}`);
@@ -95,7 +95,7 @@ function open({ path, jobId }: Request): DatabaseSync {
         return b === "load_extension" ? constants.SQLITE_DENY : constants.SQLITE_OK;
       case constants.SQLITE_READ:
         // Without a column only the number of rows is read. What `json_each` and the like return comes from what was read.
-        return (b === "" && !hidden.has(a!)) || database === "temp" || a === "json_each" || a === "json_tree" || allowed.has(`${a}.${b}`) ? constants.SQLITE_OK : constants.SQLITE_DENY;
+        return (b === "" && !hidden.has(a!.toLowerCase())) || database === "temp" || a === "json_each" || a === "json_tree" || allowed.has(`${a}.${b}`) ? constants.SQLITE_OK : constants.SQLITE_DENY;
       default:
         return constants.SQLITE_DENY;
     }

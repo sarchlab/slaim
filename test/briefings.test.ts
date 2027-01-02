@@ -102,8 +102,12 @@ describe("the records", () => {
     const [task] = tasksOf(c, 1);
     startOn(store, task!, "m1");
     store.loseTask({ id: task!.id, attempt: 0 }, "start_failed", { kill: false });
-    store.enqueue({ machine: "m1", jobId: 1, count: 1, fit: anySize });
-    expect((await new Records(store.path).query("SELECT idx, attempt, outcome, minutes FROM runs", { signal: never })).rows).toEqual([{ idx: 0, attempt: 0, outcome: "start_failed", minutes: null }]);
+    startOn(store, tasksOf(c, 1)[0]!, "m1");
+    store.failUnstarted({ id: task!.id, attempt: 1 }, "no input file in.txt");
+    expect((await new Records(store.path).query("SELECT attempt, outcome, minutes, error FROM runs ORDER BY attempt", { signal: never })).rows).toEqual([
+      { attempt: 0, outcome: "start_failed", minutes: null, error: null },
+      { attempt: 1, outcome: "input_missing", minutes: null, error: "no input file in.txt" },
+    ]);
   });
 
   it("find no tasks of another job, also by a condition that is no single one", async () => {
@@ -144,6 +148,8 @@ describe("the records", () => {
       "SELECT count(*) FROM main.params",
       "SELECT count(*) FROM sqlite_master",
       "SELECT count(*) FROM sqlite_schema",
+      "SELECT count(*) FROM SQLITE_SCHEMA",
+      "SELECT count(*) FROM main.PARAMS",
       "SELECT hash FROM tokens",
       "SELECT text FROM messages",
       "SELECT (SELECT group_concat(value) FROM params) AS x FROM pool",
